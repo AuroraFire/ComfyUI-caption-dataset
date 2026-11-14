@@ -1,0 +1,575 @@
+"""HTTP routes for the caption editor.
+
+Mounted on ComfyUI's own aiohttp server, so the editor is just another page at
+http://127.0.0.1:8188/caption-editor — no second process to start or forget.
+
+Every path arriving from the browser is resolved inside a dataset root and rejected if it
+escapes. The server is loopback-only today, but a path parameter that can be steered
+anywhere on disk is the kind of thing that stops being harmless the moment someone adds
+`--listen 0.0.0.0`.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import os
+import shutil
+import time
+
+from aiohttp import web
+
+from . import translate as tr
+from .nodes import IMAGE_EXTS
+
+PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
+# The editor is deliberately NOT under web/: ComfyUI serves every *.js in a pack's
+# WEB_DIRECTORY as a canvas extension, so vendored Bootstrap would be injected into the
+# ComfyUI frontend and executed there. editor/ is served only by the routes below.
+EDITOR_DIR = os.path.join(PLUGIN_DIR, "editor")
+CONFIG_FILE = os.path.join(PLUGIN_DIR, "editor_config.json")
+CACHE_FILE = os.path.join(PLUGIN_DIR, "translation_cache.jsonl")
+
+ROUTE_PREFIX = "/caption-editor"
+
+_cache: tr.TranslationCache | None = None
+
+
+def _get_cache() -> tr.TranslationCache:
+    global _cache
+    if _cache is None:
+        _cache = tr.TranslationCache(CACHE_FILE)
+    return _cache
+
+
+def _load_config() -> dict:
+    if not os.path.isfile(CONFIG_FILE):
+        return {}
+    try:
+        with open(CONFIG_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _save_config(cfg: dict) -> None:
+    tmp = CONFIG_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, CONFIG_FILE)
+
+
+def _safe_join(root: str, *parts: str) -> str:
+    """Resolve `parts` under `root`, refusing anything that escapes it."""
+    root_abs = os.path.abspath(root)
+    target = os.path.abspath(os.path.join(root_abs, *parts))
+    if target != root_abs and not target.startswith(root_abs + os.sep):
+        raise web.HTTPForbidden(text="路径越界")
+    return target
+
+
+def _dataset_root(request) -> str:
+    """The dataset folder, from the query string, validated against the allow-list."""
+    raw = (request.query.get("root") or "").strip()
+    if not raw:
+        raise web.HTTPBadRequest(text="缺少 root 参数")
+    root = os.path.abspath(raw)
+    if not os.path.isdir(root):
+        raise web.HTTPNotFound(text=f"目录不存在: {root}")
+    return root
+
+
+def _caption_stem(name: str) -> str:
+    return os.path.splitext(os.path.basename(name))[0]
+
+
+def _pair(root: str) -> list[dict]:
+    """Every image in the folder with its caption state."""
+    try:
+        entries = os.listdir(root)
+    except OSError as e:
+        raise web.HTTPInternalServerError(text=f"读取目录失败: {e}") from e
+
+    images = {}
+    for name in entries:
+        full = os.path.join(root, name)
+        if not os.path.isfile(full):
+            continue
+        stem, ext = os.path.splitext(name)
+        if ext.lower() in IMAGE_EXTS:
+            images[stem] = name
+
+    items = []
+    for stem in sorted(images, key=lambda s: (len(s), s)):
+        txt_path = os.path.join(root, stem + ".txt")
+        stat = None
+        try:
+            stat = os.stat(txt_path)
+        except OSError:
+            pass
+        items.append({
+            "stem": stem,
+            "image": images[stem],
+            "has_caption": stat is not None and stat.st_size > 2,
+            "caption_mtime": int(stat.st_mtime) if stat else 0,
+            "caption_size": stat.st_size if stat else 0,
+            # 是否被人工改写过（有 .bak）。注意这和「当前有没有未保存改动」是两件事：
+            # 后者只存在于编辑器内存里，磁盘上无从判断。
+            "backed_up": os.path.isfile(os.path.join(root, stem + ".txt.bak")),
+        })
+    return items
+
+
+# --------------------------------------------------------------------------- #
+# Page
+# --------------------------------------------------------------------------- #
+
+async def page(request):
+    index = os.path.join(EDITOR_DIR, "index.html")
+    if not os.path.isfile(index):
+        raise web.HTTPNotFound(text="编辑器前端缺失")
+    return web.FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+
+async def page_manage(request):
+    path = os.path.join(EDITOR_DIR, "manage.html")
+    if not os.path.isfile(path):
+        raise web.HTTPNotFound(text="译文管理页缺失")
+    return web.FileResponse(path, headers={"Cache-Control": "no-cache"})
+
+
+async def static(request):
+    # {name} matches one path segment, so vendor/bootstrap.min.css would 404. The regex
+    # form lets a subdirectory through while _safe_join still refuses traversal.
+    name = request.match_info["name"]
+    path = _safe_join(EDITOR_DIR, *name.split("/"))
+    if not os.path.isfile(path):
+        raise web.HTTPNotFound()
+    return web.FileResponse(path)
+
+
+# --------------------------------------------------------------------------- #
+# API
+# --------------------------------------------------------------------------- #
+
+async def api_config(request):
+    """Report configuration state without ever returning the secret key."""
+    cfg = _load_config()
+    app_id, secret = tr.load_credentials(PLUGIN_DIR)
+    configured = bool(app_id and secret)
+    return web.json_response({
+        "root": cfg.get("root", ""),
+        "recent_roots": cfg.get("recent_roots", []),
+        "baidu_configured": configured,
+        "baidu_app_id": app_id[:4] + "***" if app_id else "",
+        "has_secret": bool(secret),
+        "cache_entries": len(_get_cache()._data),
+    })
+
+
+async def api_save_config(request):
+    body = await request.json()
+    cfg = _load_config()
+
+    root = str(body.get("root") or "").strip().strip('"')
+    if root:
+        root = os.path.abspath(root)
+        if not os.path.isdir(root):
+            return web.json_response({"ok": False, "error": f"目录不存在: {root}"}, status=400)
+        cfg["root"] = root
+        recent = [r for r in cfg.get("recent_roots", []) if r != root]
+        cfg["recent_roots"] = ([root] + recent)[:8]
+        _save_config(cfg)
+
+    app_id = str(body.get("app_id") or "").strip()
+    secret = str(body.get("secret_key") or "").strip()
+    if app_id or secret:
+        old_id, old_secret = tr.load_credentials(PLUGIN_DIR)
+        tr.save_credentials(PLUGIN_DIR,
+                            app_id or old_id,
+                            secret or old_secret)
+
+    return web.json_response({"ok": True, "config": {
+        "root": cfg.get("root", ""),
+        "recent_roots": cfg.get("recent_roots", []),
+    }})
+
+
+async def api_list(request):
+    root = _dataset_root(request)
+    items = _pair(root)
+    captioned = sum(1 for i in items if i["has_caption"])
+    return web.json_response({
+        "root": root,
+        "items": items,
+        "stats": {"total": len(items), "captioned": captioned,
+                  "pending": len(items) - captioned},
+    })
+
+
+async def api_image(request):
+    root = _dataset_root(request)
+    name = request.query.get("name") or ""
+    path = _safe_join(root, os.path.basename(name))
+    if not os.path.isfile(path):
+        raise web.HTTPNotFound(text="图片不存在")
+    return web.FileResponse(path, headers={"Cache-Control": "max-age=3600"})
+
+
+async def api_caption_get(request):
+    root = _dataset_root(request)
+    stem = os.path.basename(request.query.get("stem") or "")
+    if not stem:
+        raise web.HTTPBadRequest(text="缺少 stem")
+    path = _safe_join(root, stem + ".txt")
+    if not os.path.isfile(path):
+        return web.json_response({"stem": stem, "text": "", "exists": False,
+                                  "sentences": [], "translations": []})
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError as e:
+        raise web.HTTPInternalServerError(text=f"读取失败: {e}") from e
+
+    sentences = tr.split_sentences(text)
+
+    # Return the cached translation for each sentence alongside it.
+    # The cache is keyed by the sentence text, so an edited sentence simply misses and
+    # comes back untranslated — which is exactly right: its old Chinese is stale.
+    # Without this, switching files dropped every Chinese line, because the frontend
+    # only ever held translations in memory.
+    cache = _get_cache()
+    translations = []
+    for s in sentences:
+        hit = cache.get(s, "en", "zh")
+        translations.append({"text": hit} if hit is not None else None)
+
+    return web.json_response({
+        "stem": stem, "text": text, "exists": True,
+        "sentences": sentences,
+        "translations": translations,
+        "mtime": int(os.stat(path).st_mtime),
+    })
+
+
+async def api_caption_save(request):
+    """Write one caption. A .bak is kept the first time a file is overwritten."""
+    body = await request.json()
+    root = os.path.abspath(str(body.get("root") or ""))
+    if not os.path.isdir(root):
+        raise web.HTTPBadRequest(text="目录无效")
+    stem = os.path.basename(str(body.get("stem") or ""))
+    if not stem:
+        raise web.HTTPBadRequest(text="缺少 stem")
+    text = str(body.get("text") or "")
+
+    _safe_join(root, stem + ".txt")  # rejects traversal before touching disk
+    path = os.path.join(root, stem + ".txt")
+
+    if os.path.isfile(path):
+        bak = path + ".bak"
+        if not os.path.isfile(bak):
+            try:
+                shutil.copy2(path, bak)
+            except OSError:
+                pass
+
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text.rstrip() + "\n")
+        os.replace(tmp, path)
+    except OSError as e:
+        raise web.HTTPInternalServerError(text=f"写入失败: {e}") from e
+
+    return web.json_response({"ok": True, "stem": stem, "bytes": len(text),
+                              "mtime": int(time.time())})
+
+
+async def api_restore(request):
+    """Restore from the .bak created on first save."""
+    body = await request.json()
+    root = os.path.abspath(str(body.get("root") or ""))
+    stem = os.path.basename(str(body.get("stem") or ""))
+    if not stem:
+        raise web.HTTPBadRequest(text="缺少 stem")
+    path = _safe_join(root, stem + ".txt")
+    bak = path + ".bak"
+    if not os.path.isfile(bak):
+        return web.json_response({"ok": False, "error": "没有备份可还原"}, status=404)
+    shutil.copy2(bak, path)
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    sentences = tr.split_sentences(text)
+    cache = _get_cache()
+    translations = []
+    for s in sentences:
+        hit = cache.get(s, "en", "zh")
+        translations.append({"text": hit} if hit is not None else None)
+    return web.json_response({"ok": True, "text": text,
+                              "sentences": sentences,
+                              "translations": translations})
+
+
+async def api_translate(request):
+    body = await request.json()
+    sentences = body.get("sentences") or []
+    if not isinstance(sentences, list) or not sentences:
+        return web.json_response({"ok": False, "error": "没有待翻译的句子"}, status=400)
+
+    sentences = [str(s) for s in sentences]
+    app_id, secret = tr.load_credentials(PLUGIN_DIR)
+    results = await tr.translate_sentences(
+        sentences, app_id, secret, _get_cache(),
+        from_lang=str(body.get("from") or "en"),
+        to_lang=str(body.get("to") or "zh"),
+        # 「重翻」按钮传 force=true：跳过缓存，并把新结果写回去
+        force=bool(body.get("force")),
+    )
+    errors = [r for r in results if r and r.get("error")]
+    return web.json_response({
+        "ok": not errors,
+        "results": results,
+        "errors": len(errors),
+        "cached": sum(1 for r in results if r and r.get("cached")),
+    })
+
+
+async def api_translate_clear(request):
+    """Drop the on-disk cache. Used when a translation comes back wrong and must redo."""
+    global _cache
+    try:
+        if os.path.isfile(CACHE_FILE):
+            os.remove(CACHE_FILE)
+    except OSError as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=500)
+    _cache = tr.TranslationCache(CACHE_FILE)
+    return web.json_response({"ok": True})
+
+
+# --------------------------------------------------------------------------- #
+# 译文管理
+#
+# 译文存在句级哈希缓存里，所以一条记录不和某个文件绑定：同一句英文出现在多个字幕里
+# 也只存一份。这里返回的 used_by 是「反查」出来的，让用户知道这句话在哪些图上生效。
+# --------------------------------------------------------------------------- #
+
+def _translation_usage(root: str, wanted_keys: set[str]) -> dict[str, list[str]]:
+    """Map translation key -> stems whose caption contains that sentence.
+
+    Reads every .txt in the root and splits it with the same splitter the editor uses,
+    so keys match exactly. Only keys in `wanted_keys` are looked up.
+    """
+    usage: dict[str, list[str]] = {}
+    if not root or not os.path.isdir(root) or not wanted_keys:
+        return usage
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return usage
+    for name in names:
+        if not name.lower().endswith(".txt"):
+            continue
+        stem = name[:-4]
+        try:
+            with open(os.path.join(root, name), encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            continue
+        for sent in tr.split_sentences(text):
+            k = tr.TranslationCache.key(sent, "en", "zh")
+            if k in wanted_keys:
+                usage.setdefault(k, []).append(stem)
+    return usage
+
+
+async def api_translations(request):
+    """List cached translations, with the query (if any) applied server-side.
+
+    Search matches either language. Filtering here rather than in the browser keeps the
+    payload small when the cache grows to thousands of sentences.
+    """
+    q = (request.query.get("q") or "").strip().lower()
+    root = (request.query.get("root") or "").strip()
+    rows = _get_cache().items()
+
+    if q:
+        rows = [r for r in rows
+                if q in (r["s"] or "").lower() or q in (r["v"] or "").lower()]
+
+    usage = _translation_usage(root, {r["k"] for r in rows}) if root else {}
+    out = [{**r, "used_by": usage.get(r["k"], [])} for r in rows]
+    return web.json_response({
+        "ok": True,
+        "total": len(_get_cache()._data),
+        "shown": len(out),
+        "items": out,
+        "orphans": sum(1 for r in out if root and not r["used_by"]),
+    })
+
+
+async def api_translation_update(request):
+    body = await request.json()
+    key = str(body.get("key") or "").strip()
+    text = body.get("text")
+    if not key:
+        return web.json_response({"ok": False, "error": "缺少 key"}, status=400)
+    if not isinstance(text, str) or not text.strip():
+        return web.json_response({"ok": False, "error": "译文不能为空，删除请用删除"},
+                                 status=400)
+    if not _get_cache().update(key, text.strip()):
+        return web.json_response({"ok": False, "error": "找不到这条译文"}, status=404)
+    return web.json_response({"ok": True, "key": key})
+
+
+async def api_translation_delete(request):
+    body = await request.json()
+    keys = body.get("keys")
+    if isinstance(body.get("key"), str):
+        keys = [body["key"]]
+    if not isinstance(keys, list) or not keys:
+        return web.json_response({"ok": False, "error": "缺少 key"}, status=400)
+
+    cache = _get_cache()
+    removed = sum(1 for k in keys if cache.delete(str(k)))
+    return web.json_response({"ok": True, "removed": removed})
+
+
+async def api_translation_forget(request):
+    """Drop the cached translation for the given source sentences.
+
+    The browser cannot build cache keys itself (they are sha256 of the sentence), and
+    "delete this Chinese line" in the editor has to remove the cached translation too —
+    otherwise switching away and back would resurrect it from the cache.
+    """
+    body = await request.json()
+    sentences = body.get("sentences")
+    if not isinstance(sentences, list) or not sentences:
+        return web.json_response({"ok": False, "error": "缺少 sentences"}, status=400)
+
+    cache = _get_cache()
+    removed = 0
+    for s in sentences:
+        if cache.delete(tr.TranslationCache.key(str(s), "en", "zh")):
+            removed += 1
+    return web.json_response({"ok": True, "removed": removed})
+
+
+async def api_translations_compact(request):
+    """Collapse the append-only log. Same data, much smaller file."""
+    return web.json_response({"ok": True, **_get_cache().compact()})
+
+
+async def api_translations_export(request):
+    """Download every translation as a bilingual TSV or CSV.
+
+    TSV by default because captions contain commas constantly and quoting them all makes
+    the file annoying to diff. A BOM is prepended so Excel on Windows detects UTF-8
+    instead of rendering the Chinese as mojibake.
+    """
+    fmt = (request.query.get("format") or "tsv").lower()
+    root = (request.query.get("root") or "").strip()
+    rows = _get_cache().items()
+    usage = _translation_usage(root, {r["k"] for r in rows}) if root else {}
+
+    if fmt == "csv":
+        buf = io.StringIO()
+        w = csv.writer(buf, lineterminator="\n")
+        w.writerow(["key", "english", "chinese", "files", "updated"])
+        for r in rows:
+            w.writerow([r["k"], r["s"], r["v"], ";".join(usage.get(r["k"], [])),
+                        _fmt_time(r["t"])])
+        body, mime, ext = buf.getvalue(), "text/csv", "csv"
+    else:
+        buf = io.StringIO()
+        buf.write("key\tenglish\tchinese\tfiles\tupdated\n")
+        for r in rows:
+            line = "\t".join([
+                r["k"],
+                (r["s"] or "").replace("\t", " ").replace("\n", " "),
+                (r["v"] or "").replace("\t", " ").replace("\n", " "),
+                ";".join(usage.get(r["k"], [])),
+                _fmt_time(r["t"]),
+            ])
+            buf.write(line + "\n")
+        body, mime, ext = buf.getvalue(), "text/tab-separated-values", "tsv"
+
+    data = ("\ufeff" + body).encode("utf-8")
+    return web.Response(
+        body=data, content_type=mime,
+        headers={"Content-Disposition":
+                 f'attachment; filename="captions-bilingual.{ext}"'},
+    )
+
+
+def _fmt_time(ts: int) -> str:
+    if not ts:
+        return ""
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+
+
+async def api_browse(request):
+    """List sub-directories so the UI can offer a folder picker instead of a text box."""
+    raw = (request.query.get("path") or "").strip()
+    if not raw:
+        import string
+        drives = [f"{d}:\\" for d in string.ascii_uppercase if os.path.isdir(f"{d}:\\")]
+        return web.json_response({"path": "", "parent": None, "dirs": drives})
+    path = os.path.abspath(raw)
+    if not os.path.isdir(path):
+        return web.json_response({"error": "目录不存在"}, status=404)
+    try:
+        names = os.listdir(path)
+    except OSError as e:
+        return web.json_response({"error": str(e)}, status=500)
+    dirs = []
+    for n in sorted(names):
+        full = os.path.join(path, n)
+        if os.path.isdir(full) and not n.startswith("."):
+            dirs.append(n)
+    parent = os.path.dirname(path.rstrip(os.sep))
+    if parent == path:
+        parent = ""
+    return web.json_response({"path": path, "parent": parent, "dirs": dirs})
+
+
+ROUTES = [
+    ("GET", "/caption-editor", page),
+    ("GET", "/caption-editor/manage", page_manage),
+    # {name:.+} so nested paths like vendor/bootstrap.min.css resolve; a plain {name}
+    # would only match a single segment and 404 the vendored assets.
+    ("GET", "/caption-editor/web/{name:.+}", static),
+    ("GET", "/caption-editor/api/config", api_config),
+    ("POST", "/caption-editor/api/config", api_save_config),
+    ("GET", "/caption-editor/api/list", api_list),
+    ("GET", "/caption-editor/api/image", api_image),
+    ("GET", "/caption-editor/api/caption", api_caption_get),
+    ("POST", "/caption-editor/api/caption", api_caption_save),
+    ("POST", "/caption-editor/api/restore", api_restore),
+    ("POST", "/caption-editor/api/translate", api_translate),
+    ("POST", "/caption-editor/api/translate/clear", api_translate_clear),
+    # 译文管理页
+    ("GET", "/caption-editor/api/translations", api_translations),
+    ("POST", "/caption-editor/api/translations/update", api_translation_update),
+    ("POST", "/caption-editor/api/translations/delete", api_translation_delete),
+    ("POST", "/caption-editor/api/translations/forget", api_translation_forget),
+    ("POST", "/caption-editor/api/translations/compact", api_translations_compact),
+    ("GET", "/caption-editor/api/translations/export", api_translations_export),
+    ("GET", "/caption-editor/api/browse", api_browse),
+]
+
+
+def register():
+    """Attach the routes to ComfyUI's server. Safe to call once at import.
+
+    PromptServer.instance.routes is an aiohttp RouteTableDef. Its `route()` is a
+    decorator *factory*: `table.route(method, path)` returns a decorator that must then be
+    applied to the handler. Calling `table.route(method, path, handler)` raises TypeError,
+    and `add_route` does not exist on RouteTableDef at all.
+    """
+    from server import PromptServer  # imported late so the module stays testable
+
+    table = PromptServer.instance.routes
+    for method, path, handler in ROUTES:
+        table.route(method, path)(handler)

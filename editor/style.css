@@ -1,0 +1,598 @@
+/* 散文字幕编辑器 — 三栏布局，尽量把纵向空间留给文本
+ *
+ * 主题用 CSS 变量而不是两套选择器：Bootstrap 5.3 在 <html data-bs-theme> 上
+ * 切它自己的颜色，这里补自定义区域的变量。新增颜色一律走变量，
+ * 否则深色模式下会出现白底深字这种割裂。
+ */
+
+:root {
+  --ce-page-bg: #f6f7f9;
+  --ce-panel-bg: #ffffff;
+  --ce-image-bg: #e9ecef;
+  --ce-border: #e3e6ea;
+  --ce-border-strong: #b6c2cf;
+  --ce-hover-bg: #eef2f7;
+  --ce-en-text: #1c1f23;
+  --ce-zh-text: #495057;
+  --ce-muted: #adb5bd;
+  --ce-idx: #98a2ad;
+  --ce-dot-pending: #dee2e6;
+  --ce-preview-bg: #f1f3f5;
+  --ce-mark-bg: #fff3a3;
+  --ce-mark-fg: #1c1f23;
+  --ce-textarea-bg: #ffffff;
+  --ce-textarea-border: #ced4da;
+  --ce-shadow: rgba(0, 0, 0, .15);
+}
+
+[data-bs-theme="dark"] {
+  --ce-page-bg: #1a1a1e;
+  --ce-panel-bg: #232327;
+  --ce-image-bg: #141417;
+  --ce-border: #34343a;
+  --ce-border-strong: #4a4a52;
+  --ce-hover-bg: #2d2d33;
+  --ce-en-text: #e6e6ea;
+  --ce-zh-text: #b9bcc4;
+  --ce-muted: #74777f;
+  --ce-idx: #6c7079;
+  --ce-dot-pending: #45454d;
+  --ce-preview-bg: #2d2d33;
+  --ce-mark-bg: #7a6a1f;
+  --ce-mark-fg: #f5e9a8;
+  --ce-textarea-bg: #2a2a30;
+  --ce-textarea-border: #44444c;
+  --ce-shadow: rgba(0, 0, 0, .5);
+}
+
+html, body {
+  height: 100%;
+}
+
+body {
+  background: var(--ce-page-bg);
+  font-size: 14px;
+  /* 主题切换时给一个短过渡，避免生硬跳色 */
+  transition: background-color .15s ease;
+}
+
+.card {
+  background: var(--ce-panel-bg);
+  border-color: var(--ce-border);
+}
+
+.card-header,
+.card-footer {
+  background: var(--ce-panel-bg);
+  border-color: var(--ce-border);
+}
+
+.file-list {
+  max-height: calc(100vh - 140px);
+  max-height: var(--ce-pane-h);
+  overflow-y: auto;
+}
+
+.file-list .list-group-item {
+  padding: .35rem .6rem;
+  font-size: 13px;
+  cursor: pointer;
+  border-left: 3px solid transparent;
+  background: var(--ce-panel-bg);
+  color: inherit;
+}
+
+.file-list .list-group-item:hover {
+  background: var(--ce-hover-bg);
+}
+
+.file-list .list-group-item.active {
+  background: #0d6efd;
+  border-left-color: #0a58ca;
+  color: #fff;
+}
+
+.file-list .dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-right: .4rem;
+  vertical-align: middle;
+}
+
+.dot.done { background: #198754; }
+.dot.pending { background: var(--ce-dot-pending); }
+/* 橙 = 有未保存的改动。保存后由 JS 换回 done/pending，所以它是个瞬时状态，
+   不是「这个文件历史上被改过」的永久标记。 */
+.dot.unsaved { background: #fd7e14; }
+
+.active .dot { box-shadow: 0 0 0 2px rgba(255,255,255,.4); }
+
+.image-pane {
+  max-height: calc(100vh - 140px);
+  max-height: var(--ce-pane-h);
+  overflow: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  background: var(--ce-image-bg);
+}
+
+.image-pane img {
+  max-width: 100%;
+  height: auto;
+  box-shadow: 0 2px 10px var(--ce-shadow);
+}
+
+.editor-scroll {
+  max-height: calc(100vh - 220px);
+  overflow-y: auto;
+}
+
+/* 一句话 = 英文 + 中文，成对出现 */
+.sent-pair {
+  border: 1px solid var(--ce-border);
+  border-radius: 6px;
+  margin-bottom: .5rem;
+  background: var(--ce-panel-bg);
+  transition: border-color .12s, box-shadow .12s;
+}
+
+.sent-pair:hover {
+  border-color: var(--ce-border-strong);
+}
+
+.sent-pair.selected {
+  border-color: #0d6efd;
+  box-shadow: 0 0 0 2px rgba(13,110,253,.15);
+}
+
+.sent-pair.has-error {
+  border-color: #dc3545;
+}
+
+.sent-en {
+  padding: .45rem .6rem .3rem;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--ce-en-text);
+  user-select: text;
+}
+
+.sent-en .idx {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--ce-idx);
+  margin-right: .35rem;
+  user-select: none;
+}
+
+/* 选中替换：英文里被选中的片段高亮 */
+.sent-en mark {
+  background: var(--ce-mark-bg);
+  color: var(--ce-mark-fg);
+  padding: 0 .1em;
+  border-radius: 2px;
+}
+
+/* 单词级点选
+ *
+ * 每个词是一个 span.word。悬浮变橙给「可以点」的反馈，点中后变实心，
+ * 这样不依赖拖拽也能精确选到一个词。间隔用 padding 而不是 margin：
+ * margin 会让悬浮区之间出现缝隙，鼠标划过时高亮闪烁。
+ */
+.sent-en .word {
+  border-radius: 3px;
+  padding: 0 .08em;
+  cursor: pointer;
+  transition: background-color .1s ease;
+}
+
+.sent-en .word:hover {
+  background: #fd7e14;
+  color: #fff;
+}
+
+.sent-en .word.picked {
+  background: #fd7e14;
+  color: #fff;
+  box-shadow: 0 0 0 1px #c85f00;
+}
+
+/* 深色模式下橙色底配白字对比度够，但悬浮色稍暗一点免得刺眼 */
+[data-bs-theme="dark"] .sent-en .word:hover,
+[data-bs-theme="dark"] .sent-en .word.picked {
+  background: #e8701a;
+  color: #1a1a1e;
+}
+
+.sent-zh {
+  border-top: 1px dashed var(--ce-border);
+  padding: .3rem .6rem .45rem;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ce-zh-text);
+  min-height: 2.1rem;
+}
+
+.sent-zh textarea {
+  width: 100%;
+  border: 1px solid var(--ce-textarea-border);
+  border-radius: 4px;
+  padding: .3rem .4rem;
+  font-size: 13.5px;
+  line-height: 1.6;
+  resize: vertical;
+  min-height: 2.2rem;
+  font-family: inherit;
+  background: var(--ce-textarea-bg);
+  color: inherit;
+}
+
+.sent-zh textarea:focus {
+  outline: none;
+  border-color: #0d6efd;
+}
+
+.sent-zh .zh-placeholder {
+  color: var(--ce-muted);
+  font-size: 12.5px;
+}
+
+.sent-zh .zh-error {
+  color: #dc3545;
+  font-size: 12.5px;
+}
+
+.pair-actions {
+  display: flex;
+  gap: .25rem;
+  padding: 0 .6rem .35rem;
+  opacity: 0;
+  transition: opacity .12s;
+}
+
+.sent-pair:hover .pair-actions,
+.sent-pair.selected .pair-actions {
+  opacity: 1;
+}
+
+.pair-actions .btn {
+  --bs-btn-padding-y: .05rem;
+  --bs-btn-padding-x: .35rem;
+  --bs-btn-font-size: 11.5px;
+}
+
+/* 原文整体编辑模式 */
+.raw-editor {
+  width: 100%;
+  min-height: 320px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  border: 1px solid var(--ce-textarea-border);
+  border-radius: 6px;
+  padding: .6rem;
+  background: var(--ce-textarea-bg);
+  color: inherit;
+}
+
+.browse-list {
+  max-height: 50vh;
+  overflow-y: auto;
+}
+
+.browse-list .list-group-item {
+  padding: .3rem .6rem;
+  font-size: 13px;
+  cursor: pointer;
+  background: var(--ce-panel-bg);
+  color: inherit;
+  border-color: var(--ce-border);
+}
+
+.browse-list .list-group-item:hover {
+  background: var(--ce-hover-bg);
+}
+
+.unsaved-flag {
+  color: #fd7e14;
+  font-weight: 600;
+}
+
+/* 弹窗里的原文预览：长句自动折行，带底色区分 */
+.replace-preview {
+  padding: .45rem .6rem;
+  border-radius: 4px;
+  background: var(--ce-preview-bg);
+  border: 1px solid var(--ce-border);
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ce-en-text);
+  max-height: 9rem;
+  overflow-y: auto;
+  word-break: break-word;
+  user-select: text;
+}
+
+/* 未保存标记在选中行上要更显眼：橙色 + 白描边。
+ *
+ * 之前选中行把橙点调成浅黄，理由是对比度 —— 代价是同一个状态出现两种颜色，
+ * 会被当成两种状态（用户确实问过「黄灯绿灯是什么」）。保持橙色，用描边解决。 */
+.file-list .list-group-item.active .dot.unsaved {
+  background: #fd7e14;
+  box-shadow: 0 0 0 2px #fff;
+}
+
+/* ================================================================== */
+/* 译文管理页                                                          */
+/* ================================================================== */
+
+.manage-page .table {
+  --bs-table-bg: transparent;
+  --bs-table-hover-bg: var(--ce-hover-bg);
+  color: inherit;
+  font-size: 13px;
+}
+
+.manage-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--ce-panel-bg);
+  border-bottom: 1px solid var(--ce-border);
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--ce-zh-text);
+  white-space: nowrap;
+}
+
+.manage-table td {
+  border-color: var(--ce-border);
+  vertical-align: top;
+}
+
+.cell-en {
+  color: var(--ce-en-text);
+  font-family: Georgia, "Times New Roman", serif;
+  line-height: 1.5;
+  word-break: break-word;
+  /* 长句默认截断，悬停看全文。
+     -webkit-line-clamp 需要 display:-webkit-box；这个组合只能放在 td 里面的
+     div 上——直接用在 table-cell 上会让宽度塌缩，整句竖排成一个字母一列。 */
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cell-zh {
+  color: var(--ce-zh-text);
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.cell-zh .zh-view {
+  cursor: text;
+  display: block;
+  padding: .15rem .25rem;
+  border-radius: 3px;
+  border: 1px dashed transparent;
+}
+
+.cell-zh .zh-view:hover {
+  border-color: var(--ce-border-strong);
+  background: var(--ce-preview-bg);
+}
+
+.cell-zh .zh-edit {
+  background: var(--ce-textarea-bg);
+  color: inherit;
+  border-color: var(--ce-textarea-border);
+  font-size: 13px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.cell-use {
+  line-height: 1.9;
+}
+
+.use-chip {
+  display: inline-block;
+  padding: 0 .4rem;
+  margin: 0 .2rem .15rem 0;
+  border: 1px solid var(--ce-border-strong);
+  border-radius: 1rem;
+  background: transparent;
+  color: var(--ce-zh-text);
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  cursor: pointer;
+  line-height: 1.6;
+}
+
+.use-chip:hover {
+  background: var(--ce-hover-bg);
+  color: var(--ce-en-text);
+}
+
+.use-more {
+  font-size: 11px;
+  color: var(--ce-muted);
+  margin-left: .15rem;
+}
+
+.tag-orphan {
+  display: inline-block;
+  padding: 0 .45rem;
+  border-radius: 1rem;
+  font-size: 11px;
+  background: rgba(253, 126, 20, .16);
+  color: #b35c00;
+  border: 1px solid rgba(253, 126, 20, .4);
+}
+
+[data-bs-theme="dark"] .tag-orphan {
+  color: #ffb066;
+  background: rgba(253, 126, 20, .2);
+}
+
+.cell-time {
+  font-size: 11.5px;
+  color: var(--ce-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 991.98px) {
+  /* 窄屏：把「用在」和时间压成小字，英文行数收一行 */
+  .cell-en {
+    -webkit-line-clamp: 2;
+  }
+
+  .manage-page .container-fluid {
+    padding-left: .5rem;
+    padding-right: .5rem;
+  }
+}
+
+@media (max-width: 575.98px) {
+  /* 手机上表格横向滚动而不是把列挤成一条线 */
+  .manage-table {
+    min-width: 680px;
+  }
+}
+
+/* ================================================================== */
+/* 响应式                                                              */
+/*                                                                     */
+/* 断点跟随 index.html 的 col-lg / col-xl：                             */
+/*  - ≥1200px：文件 2 / 图片 4 / 文本 6，图片给足                       */
+/*  - 992–1199px：文件 2 / 图片 3 / 文本 7，文本优先（浮层常见宽度）     */
+/*  - <992px：三块堆叠，文件列表变成横向滚动条                          */
+/*  - <576px：手机竖屏，按钮收成图标、操作条常驻                        */
+/*                                                                     */
+/* 用 CSS 变量调高度基准，因为原来各处写死 calc(100vh - 140px)，        */
+/* 堆叠后需要把视口高度按模块切分，写死值会算错。                       */
+/* ================================================================== */
+
+:root {
+  --ce-nav-h: 48px;
+  --ce-pane-h: calc(100vh - 140px);
+}
+
+@media (max-width: 991.98px) {
+  /* 堆叠后每一块不再各占满屏，靠内容自然撑开，限制图片高度 */
+  :root {
+    --ce-pane-h: auto;
+  }
+
+  .file-list {
+    max-height: 132px;
+    display: flex;
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+  }
+
+  .file-list .list-group-item {
+    flex: 0 0 auto;
+    border-left: none;
+    border-bottom: 3px solid transparent;
+    padding: .3rem .55rem;
+    white-space: nowrap;
+  }
+
+  .file-list .list-group-item.active {
+    border-left-color: transparent;
+    border-bottom-color: #0a58ca;
+  }
+
+  /* 堆叠后图片不该占满屏，但 42vh 在 900px 宽的平板上会把图压得比容器还小，
+     留下大片空白。用 min(56vh, 图片自然高度) 让图自己决定，只兜一个上限。 */
+  .image-pane {
+    max-height: 56vh;
+    padding: .25rem 0;
+  }
+
+  .image-pane img {
+    max-height: 56vh;
+    width: auto;
+    max-width: 100%;
+  }
+
+  /* 堆叠后整页一起滚，内部再套滚动区会在手机上出现「滚不动」的错觉 */
+  .editor-scroll {
+    max-height: none;
+    overflow-y: visible;
+  }
+
+  /* 手机上三栏卡片之间的间距缩小，屏幕太宝贵 */
+  .container-fluid.py-2 {
+    padding-top: .25rem !important;
+  }
+}
+
+@media (max-width: 575.98px) {
+  :root {
+    --ce-nav-h: 44px;
+  }
+
+  /* 手机上标题挤掉操作按钮（左 188 + 右 283 > 405 会换行成两行），
+     所以藏标题——「← 画布」本身就说明了这是哪一页。 */
+  .navbar-brand {
+    display: none;
+  }
+
+  /* 导航栏按钮收窄，避免挤成两行（曾把 nav 撑到 73px） */
+  .navbar .btn {
+    --bs-btn-padding-x: .4rem;
+    --bs-btn-padding-y: .15rem;
+    --bs-btn-font-size: 11.5px;
+    white-space: nowrap;
+  }
+
+  .navbar .badge {
+    font-size: 10px;
+    padding: .15rem .3rem;
+  }
+
+  /* 状态栏（保存状态 + 字数）贴底，长列表滚动时始终能看到自己改到哪 */
+  .card-footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    background: var(--ce-panel-bg);
+    border-top: 1px solid var(--ce-border);
+  }
+
+  .sent-en {
+    font-size: 14px;
+  }
+
+  /* 触屏上 hover 出不来，操作条常驻 */
+  .pair-actions {
+    opacity: 1;
+  }
+}
+
+/* 触屏设备（含平板）：hover 不可靠，操作条直接可见 */
+@media (hover: none) {
+  .pair-actions {
+    opacity: 1;
+  }
+}
+
+/* 尊重系统的「减少动态效果」偏好 */
+@media (prefers-reduced-motion: reduce) {
+  body,
+  .sent-pair,
+  .pair-actions {
+    transition: none;
+  }
+}

@@ -1,0 +1,390 @@
+"""Verify routes.py builds its handlers and path guards without needing a live server.
+
+Route registration needs ComfyUI's aiohttp app, but everything that decides whether a
+request is safe — path containment, listing, caption read/write — is plain Python and can
+be exercised directly with fake requests.
+
+    .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_routes.py
+"""
+
+import asyncio
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+failures = []
+
+
+def check(name, cond, detail=""):
+    if cond:
+        print(f"  ok   {name}")
+    else:
+        print(f"  FAIL {name}  {detail}")
+        failures.append(name)
+
+
+# routes.py imports .nodes and aiohttp; load it as a package-relative module by faking
+# the package so relative imports resolve.
+import types
+
+pkg = types.ModuleType("cdpack")
+pkg.__path__ = [HERE]
+sys.modules["cdpack"] = pkg
+
+for name in ("nodes", "translate", "routes"):
+    spec = importlib.util.spec_from_file_location(f"cdpack.{name}",
+                                                 os.path.join(HERE, f"{name}.py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[f"cdpack.{name}"] = mod
+    setattr(pkg, name, mod)
+    spec.loader.exec_module(mod)
+
+routes = sys.modules["cdpack.routes"]
+tr = sys.modules["cdpack.translate"]
+
+
+class FakeRequest:
+    def __init__(self, query=None, body=None):
+        self.query = query or {}
+        self._body = body or {}
+        self.match_info = {}
+
+    async def json(self):
+        return self._body
+
+
+class Resp:
+    def __init__(self, payload, status=200):
+        self.payload = payload
+        self.status = status
+        self.text = json.dumps(payload, ensure_ascii=False)
+
+
+def call(handler, request):
+    """Run a handler; normalise aiohttp responses and raised exceptions to (status, body)."""
+    try:
+        result = asyncio.run(handler(request))
+    except Exception as e:
+        cls = type(e).__name__
+        # aiohttp's HTTPException carries .status and .text
+        status = getattr(e, "status", 500)
+        return (status, getattr(e, "text", str(e)), cls)
+
+    if hasattr(result, "text") and hasattr(result, "status"):
+        try:
+            return (result.status, json.loads(result.text), None)
+        except Exception:
+            return (result.status, result.text, None)
+    return (200, result, None)
+
+
+print("=" * 68)
+print("1. 路由表完整性")
+
+ROUTES = routes.ROUTES
+paths = {p for _, p, _ in ROUTES}
+check("页面路由存在", "/caption-editor" in paths)
+# 必须用 {name:.+} 才能匹配 vendor/bootstrap.min.css 这样的多段路径
+check("静态资源路由存在", "/caption-editor/web/{name:.+}" in paths)
+for need in ("/caption-editor/api/config", "/caption-editor/api/list",
+             "/caption-editor/api/image", "/caption-editor/api/caption",
+             "/caption-editor/api/translate", "/caption-editor/api/browse"):
+    check(f"接口 {need}", need in paths)
+
+methods = {(m, p) for m, p, _ in ROUTES}
+check("字幕支持 GET", ("GET", "/caption-editor/api/caption") in methods)
+check("字幕支持 POST", ("POST", "/caption-editor/api/caption") in methods)
+
+print("\n2. 路径越界防护（核心安全项）")
+
+tmp = tempfile.mkdtemp(prefix="cd_routes_")
+dataset = os.path.join(tmp, "dataset")
+os.makedirs(dataset)
+secret_outside = os.path.join(tmp, "outside.txt")
+with open(secret_outside, "w", encoding="utf-8") as f:
+    f.write("SHOULD NOT BE READ")
+
+try:
+    # 正常路径可以通过
+    inside = routes._safe_join(dataset, "001.txt")
+    check("目录内路径放行", inside.startswith(os.path.abspath(dataset)))
+
+    # ../ 穿越必须被拒
+    for bad in ("../outside.txt", "..\\outside.txt", "../../etc/passwd"):
+        try:
+            routes._safe_join(dataset, bad)
+            check(f"拒绝 {bad}", False, "没有抛异常")
+        except Exception as e:
+            check(f"拒绝 {bad}", type(e).__name__.endswith("Forbidden"), type(e).__name__)
+
+    # 绝对路径不能被当成合法相对路径逃逸
+    try:
+        out = routes._safe_join(dataset, "C:\\Windows\\win.ini")
+        check("拒绝绝对路径逃逸", False, out)
+    except Exception as e:
+        check("拒绝绝对路径逃逸", True)
+
+    print("\n3. 文件清单与配对统计")
+
+    import torch  # noqa: F401  (nodes.py 依赖)
+    from PIL import Image
+
+    for stem in ("001", "002", "003"):
+        Image.new("RGB", (32, 32), "red").save(os.path.join(dataset, f"{stem}.png"))
+    with open(os.path.join(dataset, "001.txt"), "w", encoding="utf-8") as f:
+        f.write("A caption.\n")
+    with open(os.path.join(dataset, "002.txt"), "w", encoding="utf-8") as f:
+        f.write("")  # 空文件 = 未完成
+
+    req = FakeRequest({"root": dataset})
+    status, body, err = call(routes.api_list, req)
+    check("清单一览 200", status == 200, f"{status} {err}")
+    check("识别出 3 张图", len(body.get("items", [])) == 3, str(len(body.get("items", []))))
+    stats = body.get("stats", {})
+    check("已标注 1 张", stats.get("captioned") == 1, str(stats))
+    check("待标注 2 张", stats.get("pending") == 2, str(stats))
+
+    # backed_up 只说明磁盘上有 .bak（历史上保存过），不代表当前有未保存改动。
+    # 曾经这里叫 edited，前端拿它当橙灯，结果保存后反而变橙——语义正好相反。
+    items_by_stem = {i["stem"]: i for i in body.get("items", [])}
+    check("初次列出的文件没有 .bak", items_by_stem["001"]["backed_up"] is False,
+          str(items_by_stem["001"]))
+    check("列表不再返回 edited 字段", "edited" not in items_by_stem["001"],
+          str(items_by_stem["001"].keys()))
+
+    print("\n4. 字幕读写")
+
+    status, body, err = call(routes.api_caption_get,
+                             FakeRequest({"root": dataset, "stem": "001"}))
+    check("读取已有字幕", status == 200 and body.get("text", "").startswith("A caption"),
+          str(body)[:80])
+    check("返回切句结果", isinstance(body.get("sentences"), list), str(body.get("sentences")))
+
+    status, body, err = call(routes.api_caption_get,
+                             FakeRequest({"root": dataset, "stem": "999"}))
+    check("读取不存在的返回空", status == 200 and body.get("exists") is False, str(body))
+
+    # 写入
+    new_text = "One sentence. Two sentence."
+    status, body, err = call(routes.api_caption_save, FakeRequest(body={
+        "root": dataset, "stem": "002", "text": new_text,
+    }))
+    check("保存成功", status == 200 and body.get("ok"), f"{status} {body}")
+
+    written = open(os.path.join(dataset, "002.txt"), encoding="utf-8").read()
+    check("内容正确", written.strip() == new_text, repr(written))
+    check("以换行结尾", written.endswith("\n"), repr(written[-3:]))
+
+    # 覆盖时留备份。002.txt 原本是空文件，所以 .bak 为空是正确的；
+    # 换成 001（有内容）来验证备份真的存住了旧文本。
+    before_001 = open(os.path.join(dataset, "001.txt"), encoding="utf-8").read()
+    status, _, _ = call(routes.api_caption_save, FakeRequest(body={
+        "root": dataset, "stem": "001", "text": "Replaced 001.",
+    }))
+    bak = os.path.join(dataset, "001.txt.bak")
+    check("首次覆盖生成 .bak", os.path.isfile(bak))
+
+    # 保存后 backed_up 应变 true
+    status, body, _ = call(routes.api_list, FakeRequest({"root": dataset}))
+    after = {i["stem"]: i for i in body.get("items", [])}
+    check("保存后 backed_up 为 true", after["001"]["backed_up"] is True,
+          str(after["001"]))
+    if os.path.isfile(bak):
+        check(".bak 是旧内容", open(bak, encoding="utf-8").read() == before_001,
+              repr(open(bak, encoding="utf-8").read()))
+
+    # 备份不被第二次保存覆盖
+    call(routes.api_caption_save, FakeRequest(body={
+        "root": dataset, "stem": "001", "text": "Third time.",
+    }))
+    check(".bak 保留最早版本",
+          open(bak, encoding="utf-8").read() == before_001,
+          repr(open(bak, encoding="utf-8").read()))
+
+    # 还原
+    status, body, err = call(routes.api_restore,
+                             FakeRequest(body={"root": dataset, "stem": "001"}))
+    check("还原成功", status == 200 and body.get("ok"), str(body)[:80])
+    check("还原后内容为最初版",
+          open(os.path.join(dataset, "001.txt"), encoding="utf-8").read() == before_001,
+          repr(open(os.path.join(dataset, "001.txt"), encoding="utf-8").read()))
+
+    print("\n4b. 读取字幕时带回缓存译文")
+
+    # 曾经的问题：translations 只活在前端内存里，切文件就整份清空，中文全丢。
+    # 现在 api_caption_get 顺带返回缓存命中的译文。
+    # 把缓存重定向到临时目录，别往用户真实的 translation_cache.jsonl 里塞测试数据。
+    real_cache_file = routes.CACHE_FILE
+    routes.CACHE_FILE = os.path.join(tmp, "cache.jsonl")
+    routes._cache = None
+    try:
+        cache = routes._get_cache()
+        cache.put_source("A caption.", "en", "zh", "一条字幕。")
+        status, body, err = call(routes.api_caption_get,
+                                 FakeRequest({"root": dataset, "stem": "001"}))
+        check("返回 translations 数组", isinstance(body.get("translations"), list),
+              str(body)[:120])
+        trans = body.get("translations") or []
+        check("长度与句子数一致", len(trans) == len(body.get("sentences") or []),
+              f"{len(trans)} vs {len(body.get('sentences') or [])}")
+        if trans:
+            check("命中缓存的句子带回译文",
+                  trans[0] and trans[0].get("text") == "一条字幕。", str(trans[0]))
+        check("未命中的句子留 None",
+              len(trans) < 2 or trans[1] is None, str(trans))
+
+        # 逐句哈希命中：改了英文就查不到旧译文，这是期望行为
+        check("改过的句子不会误配旧译文",
+              cache.get("A caption. (edited)", "en", "zh") is None)
+    finally:
+        routes.CACHE_FILE = real_cache_file
+        routes._cache = None
+
+    print("\n6. 译文管理接口")
+
+    routes.CACHE_FILE = os.path.join(tmp, "mgr_cache.jsonl")
+    routes._cache = None
+    try:
+        cache = routes._get_cache()
+        cache.put_source("A caption.", "en", "zh", "一条字幕。")
+        cache.put_source("Another line.", "en", "zh", "另一行。")
+
+        # 列表：001.txt 里只有 "A caption."，所以它应该被标为「用在 001」
+        status, body, err = call(routes.api_translations,
+                                 FakeRequest({"root": dataset}))
+        check("列表接口 200", status == 200, f"{status} {err}")
+        check("返回 1 条以上", len(body.get("items") or []) >= 2,
+              str(len(body.get("items") or [])))
+        by_s = {r["s"]: r for r in body.get("items") or []}
+        check("反查到使用文件",
+              by_s.get("A caption.", {}).get("used_by") == ["001"],
+              str(by_s.get("A caption.", {}).get("used_by")))
+        check("无引用的标为孤立",
+              by_s.get("Another line.", {}).get("used_by") == [],
+              str(by_s.get("Another line.", {}).get("used_by")))
+        check("统计孤立数", body.get("orphans") == 1, str(body.get("orphans")))
+
+        # 搜索：英文、中文各命中一次
+        status, body_en, _ = call(routes.api_translations,
+                                  FakeRequest({"root": dataset, "q": "another"}))
+        check("英文搜索命中", len(body_en.get("items") or []) == 1,
+              str(len(body_en.get("items") or [])))
+        status, body_zh, _ = call(routes.api_translations,
+                                  FakeRequest({"root": dataset, "q": "另一行"}))
+        check("中文搜索命中", len(body_zh.get("items") or []) == 1,
+              str(len(body_zh.get("items") or [])))
+        status, body_none, _ = call(routes.api_translations,
+                                    FakeRequest({"root": dataset, "q": "zzzzz"}))
+        check("搜不到返回空", (body_none.get("items") or []) == [],
+              str(body_none.get("items")))
+
+        # 编辑
+        k = tr.TranslationCache.key("A caption.", "en", "zh")
+        status, body, err = call(routes.api_translation_update, FakeRequest(body={
+            "key": k, "text": "改过的译文"}))
+        check("编辑接口 200", status == 200 and body.get("ok"), f"{status} {body}")
+        check("编辑生效", cache.get("A caption.", "en", "zh") == "改过的译文",
+              str(cache.get("A caption.", "en", "zh")))
+
+        # 空译文要拒绝（删除请走删除接口）
+        status, body, _ = call(routes.api_translation_update, FakeRequest(body={
+            "key": k, "text": "   "}))
+        check("空译文被拒", status == 400, str(status))
+
+        # 不存在的 key
+        status, body, _ = call(routes.api_translation_update, FakeRequest(body={
+            "key": "nope", "text": "x"}))
+        check("未知 key 返回 404", status == 404, str(status))
+
+        # 删除
+        status, body, _ = call(routes.api_translation_delete,
+                               FakeRequest(body={"key": k}))
+        check("删除接口 200", status == 200 and body.get("removed") == 1, str(body))
+        check("删除后缓存里没有", cache.get("A caption.", "en", "zh") is None)
+
+        status, body, _ = call(routes.api_translation_delete,
+                               FakeRequest(body={"keys": ["a", "b", "c"]}))
+        check("批量删除不存在的 key 返回 0", body.get("removed") == 0, str(body))
+
+        # 按句子失效：编辑器「清中文」用这个，因为浏览器算不出 sha256 键
+        cache.put_source("Forget me.", "en", "zh", "忘掉我。")
+        check("失效前缓存里有", cache.get("Forget me.", "en", "zh") == "忘掉我。")
+        status, body, _ = call(routes.api_translation_forget,
+                               FakeRequest(body={"sentences": ["Forget me."]}))
+        check("forget 接口 200", status == 200 and body.get("removed") == 1, str(body))
+        check("forget 后缓存里没有", cache.get("Forget me.", "en", "zh") is None)
+        status, body, _ = call(routes.api_translation_forget,
+                               FakeRequest(body={"sentences": ["Never existed."]}))
+        check("forget 不存在的句子返回 0", body.get("removed") == 0, str(body))
+        status, body, _ = call(routes.api_translation_forget, FakeRequest(body={}))
+        check("forget 缺少 sentences 返回 400", status == 400, str(status))
+
+        # 压缩
+        for _ in range(4):
+            cache.put_source("Another line.", "en", "zh", "另一行。")
+        status, body, _ = call(routes.api_translations_compact, FakeRequest())
+        check("压缩接口 200", status == 200 and body.get("ok"), str(body))
+        check("压缩有丢弃", body.get("dropped", 0) > 0, str(body))
+
+        # 导出：两种格式都要带 BOM（Excel 打开中文才不乱码）
+        for fmt, need in (("tsv", ".tsv"), ("csv", ".csv")):
+            resp = asyncio.run(routes.api_translations_export(
+                FakeRequest({"format": fmt, "root": dataset})))
+            raw = resp.body if isinstance(resp.body, bytes) else b""
+            check(f"导出 {fmt} 有内容", len(raw) > 0, str(len(raw)))
+            check(f"导出 {fmt} 带 BOM 与表头",
+                  raw.startswith(b"\xef\xbb\xbf") and b"english" in raw,
+                  str(raw[:20]))
+            check(f"导出 {fmt} 含中文",
+                  "另一行".encode("utf-8") in raw, "中文缺失")
+            check(f"导出 {fmt} 附件名",
+                  need in (resp.headers.get("Content-Disposition") or ""),
+                  str(resp.headers.get("Content-Disposition")))
+    finally:
+        routes.CACHE_FILE = real_cache_file
+        routes._cache = None
+
+    print("\n7. 管理页路由")
+    check("管理页路由存在",
+          ("GET", "/caption-editor/manage") in {(m, p) for m, p, _ in routes.ROUTES})
+    for need in ("/caption-editor/api/translations",
+                 "/caption-editor/api/translations/update",
+                 "/caption-editor/api/translations/delete",
+                 "/caption-editor/api/translations/compact",
+                 "/caption-editor/api/translations/export"):
+        check(f"接口 {need}", need in {p for _, p, _ in routes.ROUTES})
+
+    print("\n8. 越界请求被拒")
+
+    status, body, err = call(routes.api_caption_get,
+                             FakeRequest({"root": dataset, "stem": "../outside"}))
+    got_ok = status == 200 and body.get("text", "").startswith("SHOULD NOT")
+    check("stem 穿越被拦", not got_ok, f"status={status} body={str(body)[:100]}")
+
+    status, body, err = call(routes.api_list, FakeRequest({"root": tmp + "_nope"}))
+    check("不存在的目录报错", status >= 400, str(status))
+
+    print("\n9. 配置接口不泄露密钥")
+
+    status, body, err = call(routes.api_config, FakeRequest())
+    blob = json.dumps(body, ensure_ascii=False)
+    check("返回 200", status == 200, str(status))
+    check("不含明文字段 secret_key", "secret_key" not in blob, blob[:150])
+    check("仅返回是否已配置", "baidu_configured" in body, blob[:150])
+
+finally:
+    shutil.rmtree(tmp, ignore_errors=True)
+
+print("\n" + "=" * 68)
+if failures:
+    print(f"失败 {len(failures)} 项: {', '.join(failures)}")
+    sys.exit(1)
+print("全部通过")

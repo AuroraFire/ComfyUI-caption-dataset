@@ -1,0 +1,8 @@
+# 统一用 LF。本插件同时被 Python（读源码）和浏览器（加载 JS/CSS）读取，
+# CRLF 会在 git diff 里制造整文件级别的噪声，跨平台同步时也容易出问题。
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.safetensors binary
+*.pyc binary

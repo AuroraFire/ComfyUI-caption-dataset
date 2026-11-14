@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 运行时状态与凭据 —— 绝不入库
+# baidu_config.json 存着百度 APP ID 和明文密钥
+baidu_config.json
+editor_config.json
+translation_cache.jsonl
+*.bak
+*.tmp
+
+# 编辑器保存时可能产生的临时文件
+*.orig
+*.rej
+.DS_Store
+Thumbs.db

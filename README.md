@@ -1,0 +1,90 @@
+# ComfyUI-caption-dataset
+
+批量生图字幕（数据集 caption）工具：断点续跑 + 散文式提示词的翻译对照编辑器。
+
+## 组成
+
+### 节点（`nodes.py`）
+
+| 节点 | 作用 |
+|---|---|
+| `CaptionDatasetLoader` | 按文件系统状态断点续跑：非空 `.txt` 视为已完成，跳过 |
+| `SaveCaptionText` | 整文件覆盖（上游 `SaveStringToTextNode` 是 append，会越跑越长） |
+| `CaptionProgressReport` | 输出已标注 / 待标注数量 |
+
+进度不存游标文件，**以磁盘为准**。删掉某个 `.txt` 就重新排队那一张。
+
+### 字幕编辑器（`editor/`，挂在 ComfyUI 自己的 8188 端口）
+
+- `/caption-editor` — 三栏编辑器：文件列表 / 图片 / 英文-中文逐句对照
+- `/caption-editor/manage` — 译文管理：搜索、编辑、删除、导出台账
+
+入口：画布上可拖拽的「字幕编辑器」浮动按钮，或 `Ctrl+Alt+E`。
+编辑器以全屏浮层 iframe 嵌在 ComfyUI 内，**不会打开外部浏览器**
+（Desktop 是 Electron，`window.open` 会被交给系统浏览器，所以弃用）。
+
+画布扩展只有 `js/caption_editor_hotkey.js` 一个文件。`WEB_DIRECTORY` 必须指向
+`./js`，否则 `editor/vendor/` 里的 Bootstrap 会被注入到 ComfyUI 前端执行。
+
+## 翻译
+
+- 百度翻译 API，签名 `MD5(appid + q + salt + secret)`
+- 免费额度约 1 QPS，`guard()` 串行化请求
+- **句级磁盘缓存在 `translation_cache.jsonl`**，key 是 `sha256("en\x00zh\x00" + 句子)[:32]`
+  - 同一句出现在多张图里只花一次钱
+  - 改了英文词，哈希变了，旧中文自动失效（不会误配）
+  - `force=true`（「重翻」）跳过缓存并把新结果写回
+- 译文**不写回 `.txt`**，字幕文件只存英文，中文纯粹是校对辅助
+
+凭据存在 `baidu_config.json`（已 gitignore），API 只返回是否已配置，不返回密钥。
+
+## 编辑器状态语义
+
+| 灯 | 含义 |
+|---|---|
+| 🟠 橙 | 有未保存的改动（英文与磁盘不一致） |
+| 🟢 绿 | 已保存 |
+| ⚪ 灰 | 还没有字幕 |
+
+橙色是瞬时状态。撤销回原状会自动变绿（比对 `savedText`）。
+
+每句的三个操作：
+
+- **清中文** — 只清译文，英文保留；同时调 `/api/translations/forget` 让缓存失效
+- **删整句** — 英文+中文一起删，有确认框
+- **重翻这句** — 强制忽略缓存
+
+## 踩过的坑
+
+1. **`RouteTableDef.route()` 是装饰器工厂**：`table.route(m, p)(handler)`。
+   传三个参数报 `TypeError`，`add_route` 根本不存在。
+2. **静态资源要用 `{name:.+}`**：`{name}` 只匹配单段，`vendor/bootstrap.min.css` 会 404。
+3. **httpx 用 `status_code` 不是 `status`**；`Response.json()` 不接受 `content_type`
+   （那是 requests 的参数）。
+4. **Electron 不支持 `window.prompt()`**：调用直接返回 null，表现为「点了没反应」。
+   一律用 Bootstrap 弹窗。
+5. **`window.open()` 会开系统浏览器**：改用同页全屏浮层 + iframe。
+6. **`beforeunload` 会拦住程序化导航**：离开前必须先 `allowLeave = true` 并移除监听，
+   否则导航永远挂着（IAB 里表现为 `ERR_ABORTED`）。
+7. **file list 的橙灯语义**：曾经用「磁盘上有 `.bak`」表示橙，结果点保存反而变橙。
+   `.bak` 只说明历史上保存过，与「当前有没有未保存改动」是两件事。
+8. **`-webkit-line-clamp` 不能直接用在 `<td>` 上**：配 `max-width:0` 会让 table-cell
+   宽度塌缩，整句竖排成一个字母一行。要套一层 div。
+9. **正则没有 `.split` 方法**：`en.split(WORD_SPLIT)`，不是 `WORD_SPLIT.split(en)`。
+10. **`custom_nodes/` 被 ComfyUI 主仓 gitignore**：本仓库是独立 git 仓库，
+    必须在插件目录里 `git init` 才有版本控制。
+
+## 测试
+
+```bash
+# 用 ComfyUI 的 venv
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_editor.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_routes.py
+```
+
+`test_editor.py` 覆盖切句、缓存、百度签名、HTTP 错误路径、缓存管理；
+`test_routes.py` 覆盖路径越界防护、字幕读写、`.bak` 语义、译文管理接口、导出格式。
+
+两者都用假 client，不联网、不消耗百度额度。
+
+`test_nodes.py` 需要一个已存在的测试目录 `kambo_test`，默认跑不起来是正常的。

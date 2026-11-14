@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>译文管理</title>
+<link rel="stylesheet" href="/caption-editor/web/vendor/bootstrap.min.css">
+<link rel="stylesheet" href="/caption-editor/web/style.css">
+<script>
+  // 与编辑器一致：首帧前定主题，避免深色用户闪白
+  (function () {
+    try {
+      var saved = localStorage.getItem('captionEditor.theme');
+      if (saved === 'dark' || saved === 'light') {
+        document.documentElement.setAttribute('data-bs-theme', saved);
+        return;
+      }
+    } catch (e) { /* 隐私模式 */ }
+    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      document.documentElement.setAttribute('data-bs-theme', 'dark');
+    }
+  })();
+</script>
+</head>
+<body class="manage-page">
+
+<nav class="navbar navbar-dark bg-dark sticky-top">
+  <div class="container-fluid flex-wrap gap-2">
+    <div class="d-flex align-items-center gap-2">
+      <button class="btn btn-sm btn-outline-light" id="btnBack" title="返回字幕编辑器">← 编辑器</button>
+      <span class="navbar-brand mb-0">译文管理</span>
+    </div>
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      <span class="badge text-bg-secondary" id="statBadge">加载中</span>
+      <button class="btn btn-sm btn-outline-light" id="btnTheme" title="切换深色/浅色">🌙</button>
+    </div>
+  </div>
+</nav>
+
+<div class="container-fluid py-2">
+
+  <!-- 工具条：搜索 + 批量操作 -->
+  <div class="card mb-2">
+    <div class="card-body py-2">
+      <div class="row g-2 align-items-center">
+        <div class="col-12 col-lg-5">
+          <div class="input-group input-group-sm">
+            <span class="input-group-text">🔍</span>
+            <input type="search" class="form-control" id="searchInput"
+                   placeholder="搜索英文或中文…（回车搜索）">
+            <button class="btn btn-outline-secondary" id="btnClearSearch">清空</button>
+          </div>
+        </div>
+
+        <div class="col-12 col-lg-4">
+          <div class="btn-group btn-group-sm w-100" role="group">
+            <input type="checkbox" class="btn-check" id="chkOnlyOrphans" autocomplete="off">
+            <label class="btn btn-outline-secondary" for="chkOnlyOrphans" title="当前数据集里已经用不到的译文">
+              仅孤立
+            </label>
+
+            <input type="checkbox" class="btn-check" id="chkSelectAll" autocomplete="off">
+            <label class="btn btn-outline-secondary" for="chkSelectAll">全选</label>
+          </div>
+        </div>
+
+        <div class="col-12 col-lg-3">
+          <div class="d-flex gap-1 justify-content-lg-end flex-wrap">
+            <button class="btn btn-sm btn-outline-primary" id="btnExportTsv">导出 TSV</button>
+            <button class="btn btn-sm btn-outline-primary" id="btnExportCsv">CSV</button>
+            <button class="btn btn-sm btn-outline-warning" id="btnCompact"
+                    title="把同一句的重复记录合并，文件变小">压缩</button>
+            <button class="btn btn-sm btn-outline-danger" id="btnDeleteSelected" disabled>
+              删除选中
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 列表 -->
+  <div class="card">
+    <div class="card-header py-1 d-flex justify-content-between align-items-center">
+      <small class="fw-bold">译文条目</small>
+      <small class="text-muted" id="countLabel"></small>
+    </div>
+    <div class="card-body p-0">
+      <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0 manage-table">
+          <thead>
+            <tr>
+              <th style="width:36px"></th>
+              <th style="width:22%">英文原句</th>
+              <th style="width:30%">中文译文</th>
+              <th style="width:14%">用在</th>
+              <th style="width:11%">更新时间</th>
+              <th style="width:70px"></th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div id="emptyHint" class="p-4 text-center text-muted small d-none"></div>
+    </div>
+  </div>
+
+</div>
+
+<div class="toast-container position-fixed bottom-0 end-0 p-3" id="toastBox"></div>
+
+<script src="/caption-editor/web/vendor/bootstrap.bundle.min.js"></script>
+<script src="/caption-editor/web/manage.js"></script>
+</body>
+</html>

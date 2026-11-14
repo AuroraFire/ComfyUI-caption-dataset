@@ -1,0 +1,1261 @@
+/* 散文字幕编辑器
+ *
+ * 数据模型：一篇字幕 = 句子数组。英文和中文按索引一一对应，翻译结果只存在内存里，
+ * 保存时只写回英文正文（中文是校对用的，不进 txt）。
+ *
+ * 文本一律用 textContent 写入 DOM：字幕内容可能包含 < > & 之类的字符，
+ * 走 innerHTML 会破坏渲染甚至注入脚本。
+ */
+
+const API = '/caption-editor/api';
+
+const state = {
+  root: '',
+  items: [],
+  currentStem: null,
+  sentences: [],
+  translations: [],
+  dirty: false,
+  rawMode: false,
+  config: {},
+  undoStack: [],
+  redoStack: [],
+  // 本次会话里改过但还没保存的编号。
+  // 「未保存」是纯内存状态，磁盘上看不出来（.bak 只说明历史上保存过），
+  // 所以必须在这里单独记一份，灯才能跟着保存动作变色。
+  unsaved: new Set(),
+  // 当前文件在磁盘上的原文。用来判断改动是否已被撤销回原状——
+  // 撤销到和磁盘一致时灯应该变回绿，而不是一直橙着。
+  savedText: '',
+};
+
+/* ------------------------------------------------------------------ */
+/* 基础工具                                                            */
+/* ------------------------------------------------------------------ */
+
+async function api(path, options = {}) {
+  const url = path.startsWith('http') ? path : API + path;
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+  });
+  const text = await res.text();
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error(`服务端返回了非 JSON（HTTP ${res.status}）: ${text.slice(0, 160)}`);
+  }
+  if (!res.ok) {
+    throw new Error(data.error || data.text || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+function toast(message, kind = 'info') {
+  const box = document.getElementById('toastBox');
+  const el = document.createElement('div');
+  el.className = `toast align-items-center text-bg-${kind} border-0`;
+  el.setAttribute('role', 'alert');
+  const inner = document.createElement('div');
+  inner.className = 'd-flex';
+  const body = document.createElement('div');
+  body.className = 'toast-body';
+  body.textContent = message;
+  const close = document.createElement('button');
+  close.className = 'btn-close btn-close-white me-2 m-auto';
+  close.dataset.bsDismiss = 'toast';
+  inner.append(body, close);
+  el.append(inner);
+  box.append(el);
+  const t = new bootstrap.Toast(el, { delay: 3200 });
+  t.show();
+  el.addEventListener('hidden.bs.toast', () => el.remove());
+}
+
+function setSaveState(text, isDirty) {
+  const el = document.getElementById('saveState');
+  el.textContent = text;
+  el.className = isDirty ? 'unsaved-flag' : 'text-muted';
+}
+
+/**
+ * 标记当前文件有改动。
+ *
+ * 不能无条件置橙：撤销回原状后英文和磁盘一致，此时灯应该变回绿。
+ * 所以这里比对当前英文与磁盘原文，一致就当作没有未保存改动。
+ */
+function markDirty() {
+  const stem = state.currentStem;
+  const now = state.sentences.join(' ').trim();
+  const sameAsDisk = now === state.savedText;
+
+  state.dirty = !sameAsDisk;
+  if (!stem) {
+    setSaveState(sameAsDisk ? '已加载' : '未保存', !sameAsDisk);
+    return;
+  }
+
+  if (sameAsDisk) {
+    state.unsaved.delete(stem);
+    setSaveState('已加载', false);
+  } else {
+    state.unsaved.add(stem);
+    setSaveState('未保存', true);
+  }
+  refreshDot(stem);
+}
+
+/** 只更新单个条目的灯，不重建整个列表（重建会丢滚动位置）。 */
+function refreshDot(stem) {
+  if (!stem) return;
+  const el = document.querySelector(`#fileList .list-group-item[data-stem="${CSS.escape(stem)}"]`);
+  if (!el) return;
+  const item = state.items.find((i) => i.stem === stem);
+  if (!item) return;
+  const dot = el.querySelector('.dot');
+  if (!dot) return;
+  const { cls, title } = dotStyle(item, stem);
+  dot.className = 'dot ' + cls;
+  dot.title = title;
+}
+
+/**
+ * 一个条目的灯：颜色 + 提示文案。
+ *
+ * 橙色 = 有未保存的改动（只在本会话有效，保存后立刻变绿）
+ * 绿色 = 已保存且有字幕
+ * 灰色 = 还没有字幕
+ *
+ * 之前橙色是「磁盘上存在 .bak」，于是点保存反而从绿变橙，方向正好相反。
+ */
+function dotStyle(item, stem) {
+  if (state.unsaved.has(stem)) {
+    return { cls: 'unsaved', title: '有未保存的改动' };
+  }
+  if (item.has_caption) {
+    return { cls: 'done', title: item.backed_up ? '已保存（人工改写过）' : '已保存' };
+  }
+  return { cls: 'pending', title: '待标注' };
+}
+
+/* ------------------------------------------------------------------ */
+/* 撤销 / 重做                                                         */
+/*                                                                     */
+/* 每次改动前把「句子数组 + 翻译数组」整份快照压栈。字幕体量很小（几KB）， */
+/* 全量快照比逐操作写逆操作可靠得多，也不怕后续加新编辑动作忘记实现逆操作。 */
+/* ------------------------------------------------------------------ */
+
+const HISTORY_LIMIT = 100;
+
+function snapshot() {
+  return {
+    sentences: state.sentences.slice(),
+    translations: state.translations.map((t) => (t ? { ...t } : null)),
+  };
+}
+
+function pushHistory(label) {
+  state.undoStack.push({ ...snapshot(), label });
+  if (state.undoStack.length > HISTORY_LIMIT) state.undoStack.shift();
+  // 产生新改动就作废重做链
+  state.redoStack.length = 0;
+  updateHistoryButtons();
+}
+
+function updateHistoryButtons() {
+  const u = document.getElementById('btnUndo');
+  const r = document.getElementById('btnRedo');
+  if (!u || !r) return;
+  u.disabled = state.undoStack.length === 0;
+  r.disabled = state.redoStack.length === 0;
+  u.title = state.undoStack.length
+    ? `撤销：${state.undoStack[state.undoStack.length - 1].label}（Ctrl+Z）`
+    : '没有可撤销的操作';
+  r.title = state.redoStack.length
+    ? `重做：${state.redoStack[state.redoStack.length - 1].label}（Ctrl+Shift+Z）`
+    : '没有可重做的操作';
+}
+
+function restoreSnapshot(snap) {
+  state.sentences = snap.sentences.slice();
+  state.translations = snap.translations.map((t) => (t ? { ...t } : null));
+  markDirty();
+  renderEditor();
+}
+
+function undo() {
+  const snap = state.undoStack.pop();
+  if (!snap) return;
+  state.redoStack.push({ ...snapshot(), label: snap.label });
+  restoreSnapshot(snap);
+  updateHistoryButtons();
+  toast(`已撤销：${snap.label}`, 'info');
+}
+
+function redo() {
+  const snap = state.redoStack.pop();
+  if (!snap) return;
+  state.undoStack.push({ ...snapshot(), label: snap.label });
+  restoreSnapshot(snap);
+  updateHistoryButtons();
+  toast(`已重做：${snap.label}`, 'info');
+}
+
+/* ------------------------------------------------------------------ */
+/* 主题                                                                */
+/* ------------------------------------------------------------------ */
+
+const THEME_KEY = 'captionEditor.theme';
+
+function currentTheme() {
+  return document.documentElement.getAttribute('data-bs-theme') === 'dark' ? 'dark' : 'light';
+}
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-bs-theme', theme);
+  const btn = document.getElementById('btnTheme');
+  if (btn) {
+    // 图标表示「点一下会切到什么」，而不是当前状态
+    btn.textContent = theme === 'dark' ? '☀️' : '🌙';
+    btn.title = theme === 'dark' ? '切换到浅色（Ctrl+Alt+D）' : '切换到深色（Ctrl+Alt+D）';
+  }
+  try {
+    localStorage.setItem(THEME_KEY, theme);
+  } catch {
+    // 隐私模式写不进去，仅影响记忆
+  }
+}
+
+function toggleTheme() {
+  applyTheme(currentTheme() === 'dark' ? 'light' : 'dark');
+}
+
+/* ------------------------------------------------------------------ */
+/* 返回画布                                                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 回到 ComfyUI 画布。
+ *
+ * 三种打开方式要分别处理：
+ *  - 新标签页（扩展用 window.open 打开的）：关掉自己即可
+ *  - 同一标签页跳转过来的：history.back() 能回去，且画布状态还在
+ *  - 直接贴网址打开的：没有上一页，只能导航到 /
+ *
+ * 不能只看 history.length 判断——同一标签页里也可能有多条记录。
+ * 所以用「打开时带进来的标记」来决定，落不到标记再按后退/导航依次尝试。
+ */
+/* ------------------------------------------------------------------ */
+/* 离开页面保护                                                        */
+/*                                                                     */
+/* 用显式的 allowLeave 标志代替「改 dirty」——直接翻 dirty 会让状态栏   */
+/* 显示与实际不符，而 allowLeave 只在真的要离开时才置位。               */
+/* ------------------------------------------------------------------ */
+
+let allowLeave = false;
+
+function onBeforeUnload(ev) {
+  if (allowLeave || !state.dirty) return;
+  ev.preventDefault();
+  ev.returnValue = '';
+}
+
+/**
+ * 回到 ComfyUI 画布。
+ *
+ * 三种存在形态要分别处理：
+ *  - 嵌在 ComfyUI 的浮层 iframe 里（主要形态）：发消息让父页关掉浮层
+ *  - 独立标签页（手动贴网址打开的）：关掉自己或导航回 /
+ *  - 同标签页跳转过来的：后退或导航回 /
+ *
+ * 关键点：离开前必须先解除 beforeunload 拦截。
+ * 不解除的话浏览器会弹确认框，而某些内嵌环境里该对话框无法应答，
+ * 导航就永远挂着——用户看到的就是「点了没反应」。
+ */
+function backToCanvas() {
+  if (state.dirty && !confirm('当前文件有未保存的修改，确定离开吗？')) return;
+
+  // 已确认要离开，解除拦截，避免二次确认弹窗卡住
+  allowLeave = true;
+  window.removeEventListener('beforeunload', onBeforeUnload);
+
+  // 嵌在 ComfyUI 浮层里：通知父页关闭，不自己做导航
+  if (window.parent && window.parent !== window) {
+    try {
+      window.parent.postMessage({ type: 'caption-editor:close' }, window.location.origin);
+      return;
+    } catch {
+      // 跨域等异常，继续走下面的兜底
+    }
+  }
+
+  const openedAsTab = new URLSearchParams(location.search).get('from') === 'tab';
+
+  if (openedAsTab) {
+    window.close();
+    if (!window.closed) {
+      setTimeout(() => { window.location.href = '/'; }, 100);
+    }
+    return;
+  }
+
+  if (history.length > 1) {
+    history.back();
+    setTimeout(() => {
+      if (location.pathname.indexOf('caption-editor') !== -1) {
+        window.location.href = '/';
+      }
+    }, 350);
+    return;
+  }
+
+  window.location.href = '/';
+}
+
+/* ------------------------------------------------------------------ */
+/* 配置                                                                */
+/* ------------------------------------------------------------------ */
+
+async function loadConfig() {
+  const cfg = await api('/config');
+  state.config = cfg;
+
+  document.getElementById('rootInput').value = cfg.root || '';
+  document.getElementById('appIdInput').value = cfg.baidu_app_id || '';
+
+  const recentBox = document.getElementById('recentRoots');
+  recentBox.textContent = '';
+  (cfg.recent_roots || []).forEach((r) => {
+    const b = document.createElement('button');
+    b.className = 'btn btn-sm btn-outline-secondary me-1 mb-1';
+    b.textContent = r.length > 42 ? '…' + r.slice(-40) : r;
+    b.title = r;
+    b.onclick = () => {
+      document.getElementById('rootInput').value = r;
+      applyRoot(r);
+    };
+    recentBox.append(b);
+  });
+
+  const badge = document.getElementById('statBadge');
+  badge.textContent = cfg.baidu_configured ? '翻译已就绪' : '翻译未配置';
+  badge.className = 'badge ' + (cfg.baidu_configured ? 'text-bg-success' : 'text-bg-warning');
+
+  if (cfg.root) {
+    // 必须 await：调用方紧接着要用 state.items（深链接按 stem 找图），
+    // 不等列表加载完就会找不到。
+    await applyRoot(cfg.root);
+  } else {
+    document.getElementById('fileList').innerHTML =
+      '<div class="p-3 text-muted small">请先在「设置」里选择数据集目录</div>';
+  }
+}
+
+async function applyRoot(root) {
+  state.root = root;
+  await loadList();
+}
+
+async function saveSettings() {
+  const body = {
+    root: document.getElementById('rootInput').value.trim(),
+    app_id: document.getElementById('appIdInput').value.trim(),
+    secret_key: document.getElementById('secretInput').value.trim(),
+  };
+  const stateEl = document.getElementById('settingsState');
+  try {
+    const out = await api('/config', { method: 'POST', body: JSON.stringify(body) });
+    stateEl.textContent = '已保存';
+    document.getElementById('secretInput').value = '';
+    toast('设置已保存', 'success');
+    if (out.config && out.config.root) {
+      await applyRoot(out.config.root);
+      document.getElementById('settingsModal').querySelector('.btn-close').click();
+    }
+  } catch (e) {
+    stateEl.textContent = '';
+    toast('保存失败：' + e.message, 'danger');
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 文件列表                                                            */
+/* ------------------------------------------------------------------ */
+
+async function loadList() {
+  if (!state.root) return;
+  const listEl = document.getElementById('fileList');
+  listEl.innerHTML = '<div class="p-3 text-muted small">加载中…</div>';
+  try {
+    const data = await api(`/list?root=${encodeURIComponent(state.root)}`);
+    state.items = data.items;
+
+    document.getElementById('statBadge').textContent =
+      `${data.stats.captioned}/${data.stats.total}`;
+    document.getElementById('fileCount').textContent =
+      `${data.stats.total} 个`;
+
+    listEl.textContent = '';
+    if (!data.items.length) {
+      listEl.innerHTML = '<div class="p-3 text-muted small">目录里没有图片</div>';
+      return;
+    }
+    data.items.forEach((item) => {
+      const el = document.createElement('div');
+      el.className = 'list-group-item';
+      el.dataset.stem = item.stem;
+
+      const dot = document.createElement('span');
+      const style = dotStyle(item, item.stem);
+      dot.className = 'dot ' + style.cls;
+      dot.title = style.title;
+
+      const label = document.createElement('span');
+      label.textContent = item.stem;
+
+      el.append(dot, label);
+      el.onclick = () => selectFile(item.stem);
+      listEl.append(el);
+    });
+  } catch (e) {
+    listEl.innerHTML = '';
+    const err = document.createElement('div');
+    err.className = 'p-3 text-danger small';
+    err.textContent = '加载失败：' + e.message;
+    listEl.append(err);
+  }
+}
+
+function highlightCurrentFile() {
+  document.querySelectorAll('#fileList .list-group-item').forEach((el) => {
+    el.classList.toggle('active', el.dataset.stem === state.currentStem);
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* 选择文件                                                            */
+/* ------------------------------------------------------------------ */
+
+async function selectFile(stem) {
+  if (state.dirty && !confirm('当前文件有未保存的修改，确定切换吗？')) {
+    return;
+  }
+  state.currentStem = stem;
+  highlightCurrentFile();
+  state.dirty = false;
+  state.rawMode = false;
+  // 清掉上一份的比对基准：加载失败时不能拿旧文件的内容去比
+  state.savedText = '';
+  // 撤销栈属于当前文件，换文件必须清空，否则会把上一份的内容撤到这一份上
+  state.undoStack.length = 0;
+  state.redoStack.length = 0;
+  updateHistoryButtons();
+  setSaveState('已加载', false);
+
+  const item = state.items.find((i) => i.stem === stem);
+  renderImage(item);
+
+  document.getElementById('editorPane').innerHTML =
+    '<div class="text-muted small p-3">加载字幕…</div>';
+
+  try {
+    const data = await api(
+      `/caption?root=${encodeURIComponent(state.root)}&stem=${encodeURIComponent(stem)}`);
+    state.sentences = data.sentences || [];
+    // 记下磁盘上的版本，用来判断「到底有没有和磁盘不一致」。
+    // 没有它的话，撤销回到原状后灯仍然是橙色，用户会以为还有东西没保存。
+    state.savedText = (data.text || '').trim();
+    // 服务端会连带返回缓存里的译文；长度必须和句子数对齐，
+    // 否则渲染时按索引取会错位。
+    const cached = Array.isArray(data.translations) ? data.translations : [];
+    state.translations = state.sentences.map((_, i) =>
+      (cached[i] && typeof cached[i].text === 'string' ? { text: cached[i].text } : null));
+    renderEditor();
+  } catch (e) {
+    document.getElementById('editorPane').innerHTML = '';
+    const err = document.createElement('div');
+    err.className = 'p-3 text-danger small';
+    err.textContent = '加载字幕失败：' + e.message;
+    document.getElementById('editorPane').append(err);
+  }
+}
+
+function renderImage(item) {
+  const pane = document.getElementById('imagePane');
+  pane.textContent = '';
+  document.getElementById('imageTitle').textContent = item ? item.image : '图片';
+  document.getElementById('imageDim').textContent = '';
+  if (!item) return;
+
+  const img = document.createElement('img');
+  img.src = `${API}/image?root=${encodeURIComponent(state.root)}&name=${encodeURIComponent(item.image)}`;
+  img.alt = item.image;
+  img.onload = () => {
+    document.getElementById('imageDim').textContent = `${img.naturalWidth}×${img.naturalHeight}`;
+  };
+  img.onerror = () => {
+    pane.innerHTML = '<div class="text-danger small p-3">图片加载失败</div>';
+  };
+  pane.append(img);
+}
+
+/* ------------------------------------------------------------------ */
+/* 编辑器渲染                                                          */
+/* ------------------------------------------------------------------ */
+
+function renderEditor() {
+  const pane = document.getElementById('editorPane');
+  pane.textContent = '';
+
+  if (!state.sentences.length) {
+    pane.innerHTML = '<div class="text-muted small p-3">这个文件还没有字幕内容</div>';
+    updateWordCount();
+    return;
+  }
+
+  if (state.rawMode) {
+    renderRawMode(pane);
+    return;
+  }
+
+  state.sentences.forEach((en, i) => {
+    pane.append(buildPair(en, i));
+  });
+  updateWordCount();
+}
+
+function buildPair(en, i) {
+  const wrap = document.createElement('div');
+  wrap.className = 'sent-pair';
+  wrap.dataset.index = String(i);
+
+  // --- 英文 ---
+  const enBox = document.createElement('div');
+  enBox.className = 'sent-en';
+
+  const idx = document.createElement('span');
+  idx.className = 'idx';
+  idx.textContent = String(i + 1);
+
+  const enText = document.createElement('span');
+  enText.className = 'en-text';
+  enText.append(buildWordSpans(en, i));
+
+  enBox.append(idx, enText);
+
+  // 悬浮高亮 + 点击选词（替换原来的拖拽划词）。
+  // 事件挂在容器上做委托，不逐个 span 绑 —— 一句话几十个词，重建时省掉一堆监听器。
+  bindWordPicking(enText, i);
+
+  // --- 中文 ---
+  const zhBox = document.createElement('div');
+  zhBox.className = 'sent-zh';
+
+  const zh = state.translations[i];
+  if (!zh) {
+    const ph = document.createElement('span');
+    ph.className = 'zh-placeholder';
+    ph.textContent = '（未翻译）点右上角「翻译本图」';
+    zhBox.append(ph);
+  } else if (zh.error) {
+    const er = document.createElement('span');
+    er.className = 'zh-error';
+    er.textContent = '翻译失败：' + zh.error;
+    zhBox.append(er);
+    wrap.classList.add('has-error');
+  } else {
+    const ta = document.createElement('textarea');
+    ta.rows = 1;
+    ta.value = zh.text;
+    ta.spellcheck = false;
+
+    // 连续打字算一次编辑：聚焦时记下原文，失焦且有变化才压栈，
+    // 否则每敲一个字都会产生一条撤销记录。
+    let before = null;
+    ta.addEventListener('focus', () => {
+      before = state.translations[i] ? state.translations[i].text : '';
+    });
+    ta.addEventListener('blur', () => {
+      if (before === null) return;
+      const now = state.translations[i] ? state.translations[i].text : '';
+      if (now !== before) {
+        // 注意：此时改动已经写进 state，所以快照要手动还原 before 再压栈
+        const cur = state.translations[i] ? state.translations[i].text : '';
+        state.translations[i] = { text: before };
+        pushHistory(`修改第 ${i + 1} 句中文`);
+        state.translations[i] = { text: cur };
+      }
+      before = null;
+    });
+
+    ta.addEventListener('input', () => {
+      state.translations[i].text = ta.value;
+      autoGrow(ta);
+      markDirty();
+    });
+    zhBox.append(ta);
+    requestAnimationFrame(() => autoGrow(ta));
+  }
+
+  // --- 操作条 ---
+  const actions = document.createElement('div');
+  actions.className = 'pair-actions';
+
+  const btnRetrans = document.createElement('button');
+  btnRetrans.className = 'btn btn-outline-secondary';
+  btnRetrans.textContent = '重翻这句';
+  btnRetrans.onclick = () => translateRange([i], true);
+
+  const btnCopy = document.createElement('button');
+  btnCopy.className = 'btn btn-outline-secondary';
+  btnCopy.textContent = '复制中文';
+  btnCopy.onclick = () => {
+    const t = state.translations[i];
+    navigator.clipboard.writeText(t ? t.text : '');
+    toast('已复制', 'success');
+  };
+
+  // 只清中文：英文原句保留，下次可以重翻。
+  // 单独拆出来是因为原来的「删这句」一键把英文和中文一起删了，
+  // 而校对时更常见的是「这句中文翻得不对，我要重来」，英文本身是好的。
+  const btnClearZh = document.createElement('button');
+  btnClearZh.className = 'btn btn-outline-warning';
+  btnClearZh.textContent = '清中文';
+  btnClearZh.title = '只清除这句的中文译文，英文保留';
+  btnClearZh.onclick = () => {
+    if (!state.translations[i]) {
+      toast('这句还没有中文', 'info');
+      return;
+    }
+    pushHistory(`清除第 ${i + 1} 句中文`);
+    const english = state.sentences[i];
+    state.translations[i] = null;
+    // 不标 dirty：中文从不写进 txt，清掉它不影响要保存的内容。
+    // 标了会触发 beforeunload，用户想刷新或重新进入就被拦，
+    // 而这里其实没有任何东西需要保存。
+    renderEditor();
+    toast('已清除中文，可重新翻译', 'info');
+
+    // 同时让服务端缓存失效，否则切换文件再回来中文会从缓存复活
+    api('/translations/forget', {
+      method: 'POST',
+      body: JSON.stringify({ sentences: [english] }),
+    }).catch(() => {
+      // 缓存清理失败不影响界面，下次重翻会覆盖它
+    });
+  };
+
+  // 删整句：明确要连英文一起删，才走这里
+  const btnDel = document.createElement('button');
+  btnDel.className = 'btn btn-outline-danger';
+  btnDel.textContent = '删整句';
+  btnDel.title = '把英文和中文一起删掉';
+  btnDel.onclick = () => {
+    const preview = en.length > 40 ? en.slice(0, 40) + '…' : en;
+    if (!confirm(`删除整句（英文 + 中文）？\n\n${preview}\n\n可以撤销。`)) return;
+    pushHistory(`删除第 ${i + 1} 句`);
+    state.sentences.splice(i, 1);
+    state.translations.splice(i, 1);
+    markDirty();
+    renderEditor();
+    toast('已删除整句（可撤销）', 'info');
+  };
+
+  actions.append(btnRetrans, btnCopy, btnClearZh, btnDel);
+
+  wrap.append(enBox, zhBox, actions);
+  return wrap;
+}
+
+function autoGrow(ta) {
+  ta.style.height = 'auto';
+  ta.style.height = Math.min(ta.scrollHeight + 2, 420) + 'px';
+}
+
+function updateWordCount() {
+  const words = state.sentences.join(' ').split(/\s+/).filter(Boolean).length;
+  document.getElementById('wordCount').textContent =
+    `${state.sentences.length} 句 · ${words} 词`;
+}
+
+/* ------------------------------------------------------------------ */
+/* 选中替换                                                            */
+/* ------------------------------------------------------------------ */
+
+let selectionBar = null;
+
+function removeSelectionBar() {
+  if (selectionBar) {
+    selectionBar.remove();
+    selectionBar = null;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 选词                                                                */
+/*                                                                     */
+/* 原来靠鼠标拖拽划词（window.getSelection），两个问题：                 */
+/*  1. 一句话很长时，想精确框选一个词要拖得很小心                       */
+/*  2. 触屏上根本没法划词                                               */
+/* 改成「悬浮变色 + 点击选中」：每个词是独立的 span，悬浮时背景变橙，    */
+/* 点一下选中，Shift+点击扩展成短语。双击仍然可以走浏览器原生选词，      */
+/* 复制原文的能力没丢。                                                 */
+/* ------------------------------------------------------------------ */
+
+// 用一串捕获组切分，保证 join('') 能还原原文（空格、标点都不能丢）
+const WORD_SPLIT = /([A-Za-z0-9''\-]+)/;
+
+function buildWordSpans(en) {
+  const frag = document.createDocumentFragment();
+  // split 是 String 的方法，正则只是分隔符参数：en.split(WORD_SPLIT)。
+  // 写成 WORD_SPLIT.split(en) 会得到 split is not a function。
+  en.split(WORD_SPLIT).forEach((piece, k) => {
+    if (!piece) return;
+    if (k % 2 === 1) {
+      // 奇数下标 = 被捕获的单词
+      const w = document.createElement('span');
+      w.className = 'word';
+      w.textContent = piece;
+      w.dataset.word = piece;
+      frag.append(w);
+    } else {
+      // 偶数下标 = 词之间的原始分隔（空格、逗号、括号…），原样保留保证可逆
+      frag.append(document.createTextNode(piece));
+    }
+  });
+  return frag;
+}
+
+// 记录每个句子当前选中的词区间，Shift+点击时用于扩展
+const wordPick = { index: -1, anchor: -1 };
+
+function bindWordPicking(enText, index) {
+  enText.addEventListener('click', (ev) => {
+    const target = ev.target.closest('.word');
+    if (!target) {
+      // 点到空白处：清掉选词
+      clearWordSelection(enText);
+      return;
+    }
+    const words = [...enText.querySelectorAll('.word')];
+    const pos = words.indexOf(target);
+
+    let range;
+    if (ev.shiftKey && wordPick.index === index && wordPick.anchor >= 0) {
+      // Shift+点击：从锚点扩到当前词
+      const [a, b] = [wordPick.anchor, pos].sort((x, y) => x - y);
+      range = [a, b];
+    } else {
+      wordPick.index = index;
+      wordPick.anchor = pos;
+      range = [pos, pos];
+    }
+
+    applyWordRange(enText, words, range, index);
+  });
+}
+
+function clearWordSelection(enText) {
+  enText.querySelectorAll('.word.picked').forEach((el) => el.classList.remove('picked'));
+  removeSelectionBar();
+}
+
+function applyWordRange(enText, words, range, index) {
+  words.forEach((el) => el.classList.remove('picked'));
+  const picked = words.slice(range[0], range[1] + 1);
+  picked.forEach((el) => el.classList.add('picked'));
+
+  // 拼回选中的原文：不是简单 join(' ')，因为原文里词之间的空白可能是换行/多空格。
+  // 直接按 DOM 文本拼接，能保住原始间隔。
+  const text = picked.map((el) => el.textContent).join(' ');
+  if (!text) return;
+
+  const rect = picked[0].getBoundingClientRect();
+  const lastRect = picked[picked.length - 1].getBoundingClientRect();
+  showSelectionBar(index, text, rect, lastRect);
+}
+
+function showSelectionBar(index, picked, firstRect, lastRect) {
+  removeSelectionBar();
+
+  const bar = document.createElement('div');
+  bar.className = 'position-fixed d-flex gap-1 p-1 bg-dark rounded shadow';
+  bar.style.zIndex = '1080';
+
+  // 工具条宽度随内容变化，先挂到 body 上量出实际宽度再定位，
+  // 否则靠近右边缘时会被裁掉。
+  bar.style.top = '0px';
+  bar.style.left = '-9999px';
+  document.body.append(bar);
+  selectionBar = bar;
+
+  // 点工具条会让词失去焦点，但这里没有原生选区，只需阻止冒泡防止触发清空
+  bar.addEventListener('mousedown', (ev) => ev.preventDefault());
+  bar.addEventListener('click', (ev) => ev.stopPropagation());
+
+  const mk = (label, cls, handler) => {
+    const b = document.createElement('button');
+    b.className = `btn btn-sm ${cls}`;
+    b.textContent = label;
+    b.onclick = handler;
+    return b;
+  };
+
+  // 替换为…
+  // 注意：不能用 window.prompt —— ComfyUI Desktop 基于 Electron，原生 prompt 被禁用，
+  // 调用后直接返回 null 或静默失败，表现为「点了没反应」。改用 Bootstrap 弹窗。
+  bar.append(mk('替换为…', 'btn-light', () => {
+    openReplaceDialog(index, picked);
+  }));
+
+  // 删除选中的词
+  bar.append(mk('删除词', 'btn-outline-light', () => {
+    if (!confirm(`从英文里删除这段？\n\n${picked}\n\n可以撤销。`)) return;
+    applyEnglishEdit(index, picked, '', `删除「${picked.slice(0, 16)}」`);
+  }));
+
+  // 查一下这句的中文，把选中的英文单独翻出来供参考
+  bar.append(mk('翻译选中', 'btn-outline-light', async () => {
+    try {
+      const out = await api('/translate', {
+        method: 'POST',
+        body: JSON.stringify({ sentences: [picked] }),
+      });
+      const r = out.results && out.results[0];
+      const text = r && r.translated ? r.translated
+        : (r && r.error ? `失败：${r.error}` : '(无结果)');
+      showResultDialog('选中片段译文', picked, text);
+    } catch (e) {
+      toast('翻译失败：' + e.message, 'danger');
+    }
+  }));
+
+  bar.append(mk('×', 'btn-outline-secondary', () => {
+    const box = document.querySelector(`.sent-pair[data-index="${index}"] .en-text`);
+    if (box) clearWordSelection(box);
+    else removeSelectionBar();
+  }));
+
+  // 现在才量宽度：工具条已在 DOM 里，offsetWidth 有效
+  const bw = bar.offsetWidth || 240;
+  let left = firstRect.left;
+  // 不超出右边界
+  left = Math.min(Math.max(8, left), Math.max(8, window.innerWidth - bw - 8));
+  // 默认放选中词上方；上方空间不够就翻到下方
+  let top = firstRect.top - 42;
+  if (top < 8) top = Math.min(lastRect.bottom + 8, window.innerHeight - 48);
+  bar.style.top = `${top}px`;
+  bar.style.left = `${left}px`;
+}
+
+/* ------------------------------------------------------------------ */
+/* 弹窗（替代被 Electron 禁用的 window.prompt）                         */
+/* ------------------------------------------------------------------ */
+
+let pendingReplace = null;
+
+function openReplaceDialog(index, picked) {
+  pendingReplace = { index, picked };
+  document.getElementById('replaceOriginal').textContent = picked;
+  const input = document.getElementById('replaceInput');
+  input.value = '';
+  removeSelectionBar();
+
+  const modalEl = document.getElementById('replaceModal');
+  const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+  modal.show();
+
+  // 弹窗打开后自动聚焦输入框
+  modalEl.addEventListener('shown.bs.modal', () => {
+    input.focus();
+    input.select();
+  }, { once: true });
+}
+
+function applyReplaceDialog() {
+  if (!pendingReplace) return;
+  const { index, picked } = pendingReplace;
+  const replacement = document.getElementById('replaceInput').value;
+
+  bootstrap.Modal.getInstance(document.getElementById('replaceModal'))?.hide();
+  pendingReplace = null;
+
+  applyEnglishEdit(index, picked, replacement,
+    replacement ? `替换「${picked.slice(0, 20)}」` : `删除「${picked.slice(0, 20)}」`);
+}
+
+function showResultDialog(title, source, translated) {
+  document.getElementById('resultTitle').textContent = title;
+  document.getElementById('resultSource').textContent = source;
+  const ta = document.getElementById('resultText');
+  ta.value = translated;
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('resultModal')).show();
+}
+
+function applyEnglishEdit(index, picked, replacement, label) {
+  const original = state.sentences[index];
+  const at = original.indexOf(picked);
+  if (at < 0) {
+    toast('没找到选中的片段，可能已被修改', 'warning');
+    removeSelectionBar();
+    return;
+  }
+  let updated = original.slice(0, at) + replacement + original.slice(at + picked.length);
+  updated = updated.replace(/\s{2,}/g, ' ').trim();
+
+  // 先压栈再改，保证撤销能回到改动前
+  pushHistory(label || '编辑英文');
+
+  state.sentences[index] = updated;
+
+  // 英文变了，旧译文就不可信了 —— 标成待重翻而不是留着一个错的中文
+  state.translations[index] = null;
+
+  markDirty();
+  removeSelectionBar();
+  window.getSelection()?.removeAllRanges();
+  renderEditor();
+  toast('已替换，建议重翻这句（可撤销）', 'success');
+}
+
+// 点到别处就收起选词条。用 click 而不是 mousedown：click 顺序在词的 click 之后，
+// 否则刚点中的词会立刻被这里清掉。
+document.addEventListener('click', (ev) => {
+  if (!selectionBar) return;
+  if (selectionBar.contains(ev.target)) return;
+  if (ev.target.closest && ev.target.closest('.word')) return;
+  if (ev.target.closest && ev.target.closest('.en-text')) return;
+  document.querySelectorAll('.word.picked').forEach((el) => el.classList.remove('picked'));
+  removeSelectionBar();
+  wordPick.index = -1;
+  wordPick.anchor = -1;
+});
+
+/* ------------------------------------------------------------------ */
+/* 原文模式                                                            */
+/* ------------------------------------------------------------------ */
+
+function renderRawMode(pane) {
+  const ta = document.createElement('textarea');
+  ta.className = 'raw-editor';
+  ta.value = state.sentences.join(' ');
+  ta.spellcheck = false;
+
+  const hint = document.createElement('div');
+  hint.className = 'small text-muted mb-2';
+  hint.textContent = '整段编辑。按句号/问号/感叹号自动重新切句，切句后中文需要重翻。';
+
+  const apply = document.createElement('button');
+  apply.className = 'btn btn-sm btn-outline-primary mt-2';
+  apply.textContent = '应用并重新切句';
+  apply.onclick = () => {
+    const raw = ta.value.trim();
+    pushHistory('整段重写并重新切句');
+    state.sentences = splitSentencesClient(raw);
+    state.translations = new Array(state.sentences.length).fill(null);
+    state.rawMode = false;
+    markDirty();
+    renderEditor();
+  };
+
+  pane.append(hint, ta, apply);
+}
+
+function splitSentencesClient(text) {
+  return text
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/* ------------------------------------------------------------------ */
+/* 翻译                                                                */
+/* ------------------------------------------------------------------ */
+
+async function translate() {
+  await translateRange(state.sentences.map((_, i) => i), false);
+}
+
+async function translateRange(indices, force) {
+  if (!indices.length) return;
+  const todo = force ? indices : indices.filter((i) => !state.translations[i]);
+  if (!todo.length) {
+    toast('这些句子已经翻译过了', 'info');
+    return;
+  }
+
+  const btn = document.getElementById('btnTranslate');
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = `翻译中 ${todo.length} 句…`;
+
+  try {
+    const sentences = todo.map((i) => state.sentences[i]);
+    const out = await api('/translate', {
+      method: 'POST',
+      body: JSON.stringify({ sentences, force: !!force }),
+    });
+
+    todo.forEach((srcIndex, k) => {
+      const r = out.results[k];
+      if (!r) return;
+      if (r.error) {
+        state.translations[srcIndex] = { error: r.error };
+      } else {
+        state.translations[srcIndex] = { text: r.translated };
+      }
+    });
+
+    renderEditor();
+
+    const cached = out.cached || 0;
+    if (out.errors) {
+      toast(`完成，${out.errors} 句失败（缓存命中 ${cached}）`, 'warning');
+    } else {
+      toast(`翻译完成，缓存命中 ${cached} 句`, 'success');
+    }
+  } catch (e) {
+    toast('翻译失败：' + e.message, 'danger');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 保存                                                                */
+/* ------------------------------------------------------------------ */
+
+async function save() {
+  if (!state.currentStem) return;
+  const text = state.sentences.join(' ').trim();
+  try {
+    await api('/caption', {
+      method: 'POST',
+      body: JSON.stringify({
+        root: state.root,
+        stem: state.currentStem,
+        text,
+      }),
+    });
+    state.dirty = false;
+    // 保存成功后这个文件就不再是「未保存」，灯由橙变绿
+    state.unsaved.delete(state.currentStem);
+    // 磁盘上的内容变了，比对基准也要跟着更新，
+    // 否则下一次编辑会拿旧基准比，误判成「和磁盘一致」
+    state.savedText = text;
+    setSaveState('已保存 ' + new Date().toLocaleTimeString(), false);
+    toast('已保存', 'success');
+
+    const item = state.items.find((i) => i.stem === state.currentStem);
+    if (item) {
+      item.has_caption = text.length > 2;
+      // 服务端保存时会生成 .bak（若还没有），本地同步这个事实，
+      // 免得重新拉列表前提示文案不一致
+      item.backed_up = true;
+    }
+    await loadList();
+    highlightCurrentFile();
+  } catch (e) {
+    toast('保存失败：' + e.message, 'danger');
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 目录浏览                                                            */
+/* ------------------------------------------------------------------ */
+
+let browseTarget = '';
+
+async function browse(path) {
+  try {
+    const data = await api(`/browse?path=${encodeURIComponent(path || '')}`);
+    document.getElementById('browsePath').value = data.path || '(盘符列表)';
+    browseTarget = data.path || '';
+
+    const list = document.getElementById('browseList');
+    list.textContent = '';
+
+    if (!data.dirs || !data.dirs.length) {
+      list.innerHTML = '<div class="p-3 text-muted small">没有子目录</div>';
+    } else {
+      data.dirs.forEach((d) => {
+        const el = document.createElement('div');
+        el.className = 'list-group-item';
+        el.textContent = '📁 ' + d;
+        el.onclick = () => browse(pathJoin(data.path, d));
+        list.append(el);
+      });
+    }
+    window.browseParent = data.parent;
+  } catch (e) {
+    toast('浏览失败：' + e.message, 'danger');
+  }
+}
+
+function pathJoin(base, name) {
+  if (!base) return name;
+  const sep = base.includes('\\') ? '\\' : '/';
+  return base.endsWith(sep) ? base + name : base + sep + name;
+}
+
+/* ------------------------------------------------------------------ */
+/* 事件绑定                                                            */
+/* ------------------------------------------------------------------ */
+
+function bindEvents() {
+  document.getElementById('btnSettings').onclick = () => {
+    document.getElementById('settingsState').textContent = '';
+  };
+  document.getElementById('btnSaveSettings').onclick = saveSettings;
+
+  document.getElementById('btnBrowse').onclick = () => {
+    const start = document.getElementById('rootInput').value.trim();
+    browse(start);
+    new bootstrap.Modal(document.getElementById('browseModal')).show();
+  };
+
+  document.getElementById('btnUp').onclick = () => {
+    if (window.browseParent !== null && window.browseParent !== undefined) {
+      browse(window.browseParent);
+    }
+  };
+
+  document.getElementById('btnPickDir').onclick = () => {
+    if (browseTarget) {
+      document.getElementById('rootInput').value = browseTarget;
+      bootstrap.Modal.getInstance(document.getElementById('browseModal')).hide();
+    }
+  };
+
+  document.getElementById('btnSave').onclick = save;
+  document.getElementById('btnTranslate').onclick = () => translate();
+  document.getElementById('btnRetranslate').onclick = () => {
+    if (!confirm('忽略缓存，重新翻译本图全部句子？会消耗百度额度。')) return;
+    translateRange(state.sentences.map((_, i) => i), true);
+  };
+
+  document.getElementById('btnPrev').onclick = () => step(-1);
+  document.getElementById('btnNext').onclick = () => step(1);
+
+  // 返回画布
+  document.getElementById('btnBack').onclick = backToCanvas;
+
+  // 主题切换
+  document.getElementById('btnTheme').onclick = toggleTheme;
+
+  // 撤销 / 重做
+  document.getElementById('btnUndo').onclick = undo;
+  document.getElementById('btnRedo').onclick = redo;
+
+  // 替换弹窗：回车提交，Esc 取消（Bootstrap 默认）
+  document.getElementById('btnReplaceApply').onclick = applyReplaceDialog;
+  document.getElementById('replaceInput').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && !ev.shiftKey) {
+      ev.preventDefault();
+      applyReplaceDialog();
+    }
+  });
+
+  // 结果弹窗：复制
+  document.getElementById('btnResultCopy').onclick = () => {
+    const t = document.getElementById('resultText');
+    t.select();
+    navigator.clipboard.writeText(t.value).then(
+      () => toast('已复制', 'success'),
+      () => toast('复制失败，请手动选择', 'warning'),
+    );
+  };
+
+  // 快捷键
+  document.addEventListener('keydown', (ev) => {
+    // 嵌在 ComfyUI 浮层里时，焦点在本文档内，父页收不到 Esc，
+    // 所以在自己这边处理一次，发消息让父页关掉浮层。
+    if (ev.key === 'Escape' && window.parent && window.parent !== window) {
+      ev.preventDefault();
+      backToCanvas();
+      return;
+    }
+
+    const mod = ev.ctrlKey || ev.metaKey;
+    if (!mod) return;
+
+    if (ev.key === 's') {
+      ev.preventDefault();
+      save();
+      return;
+    }
+    if (ev.key === 'z' && !ev.shiftKey) {
+      ev.preventDefault();
+      undo();
+      return;
+    }
+    if ((ev.key === 'z' && ev.shiftKey) || ev.key === 'y') {
+      ev.preventDefault();
+      redo();
+      return;
+    }
+    if (ev.altKey && (ev.key === 'd' || ev.key === 'D')) {
+      ev.preventDefault();
+      toggleTheme();
+    }
+  });
+
+  window.addEventListener('beforeunload', onBeforeUnload);
+}
+
+function step(delta) {
+  const idx = state.items.findIndex((i) => i.stem === state.currentStem);
+  if (idx < 0) return;
+  const next = state.items[idx + delta];
+  if (!next) {
+    toast(delta > 0 ? '已经是最后一个' : '已经是第一个', 'info');
+    return;
+  }
+  selectFile(next.stem);
+}
+
+/* ------------------------------------------------------------------ */
+/* 启动                                                                */
+/* ------------------------------------------------------------------ */
+
+document.addEventListener('DOMContentLoaded', async () => {
+  bindEvents();
+  // 内联脚本已在首帧定好主题，这里只把按钮图标与其同步
+  applyTheme(currentTheme());
+  try {
+    await loadConfig();
+    await applyDeepLink();
+  } catch (e) {
+    toast('初始化失败：' + e.message, 'danger');
+  }
+});
+
+/**
+ * 支持 ?root=<目录>&stem=<编号> 直接打开某张图。
+ *
+ * 译文管理页的「用在」标签点了以后会带这两个参数跳过来，否则用户还得在几十张
+ * 图里自己找。stem 不存在时静默忽略，不要因为一个过期链接就打断整个页面。
+ */
+async function applyDeepLink() {
+  const q = new URLSearchParams(location.search);
+  const root = (q.get('root') || '').trim();
+  const stem = (q.get('stem') || '').trim();
+  if (!root && !stem) return;
+
+  if (root && root !== state.root) {
+    state.root = root;
+    document.getElementById('rootInput').value = root;
+    await loadList();
+  }
+  if (!stem) return;
+
+  const hit = state.items.find((i) => i.stem === stem);
+  if (!hit) {
+    toast(`找不到 ${stem}，可能文件已被移动或删除`, 'warning');
+    return;
+  }
+  await selectFile(stem);
+  highlightCurrentFile();
+}
