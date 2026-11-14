@@ -12,6 +12,7 @@ anywhere on disk is the kind of thing that stops being harmless the moment someo
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import os
@@ -215,6 +216,80 @@ async def api_image(request):
     if not os.path.isfile(path):
         raise web.HTTPNotFound(text="图片不存在")
     return web.FileResponse(path, headers={"Cache-Control": "max-age=3600"})
+
+
+def _thumb_dir() -> str:
+    """Where generated thumbnails live. Created on first use."""
+    d = os.path.join(PLUGIN_DIR, "thumb_cache")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _thumb_path(root: str, stem: str, src: str, width: int) -> str:
+    """Cache path for one thumbnail.
+
+    Key includes the source file's mtime and size, so regenerating the image
+    automatically invalidates the old thumbnail instead of serving a stale one.
+    """
+    try:
+        st = os.stat(src)
+        stamp = f"{int(st.st_mtime)}-{st.st_size}"
+    except OSError:
+        stamp = "0-0"
+    raw = f"{os.path.abspath(root)}\x00{stem}\x00{stamp}\x00{width}"
+    h = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
+    return os.path.join(_thumb_dir(), f"{stem}-{width}-{h}.jpg")
+
+
+async def api_thumb(request):
+    """Small JPEG preview for the file list.
+
+    The dataset images are 1–2 MB each; 60 of them would be ~93 MB if the list
+    loaded the originals. Generating a cached thumbnail keeps the list responsive
+    and the payload tiny.
+    """
+    root = _dataset_root(request)
+    stem = os.path.basename(request.query.get("stem") or "")
+    if not stem:
+        raise web.HTTPBadRequest(text="缺少 stem")
+
+    try:
+        width = int(request.query.get("w") or 96)
+    except ValueError:
+        width = 96
+    # Clamp: below 32 the image is useless, above 512 it stops being a thumbnail.
+    width = max(32, min(512, width))
+
+    # Find the image for this stem. The list endpoint already knows it; accepting a
+    # name here would widen the traversal surface, so resolve it from the folder.
+    src = None
+    try:
+        for entry in os.listdir(root):
+            s, ext = os.path.splitext(entry)
+            if s == stem and ext.lower() in IMAGE_EXTS:
+                src = os.path.join(root, entry)
+                break
+    except OSError as e:
+        raise web.HTTPInternalServerError(text=f"读取目录失败: {e}") from e
+    if not src or not os.path.isfile(src):
+        raise web.HTTPNotFound(text="图片不存在")
+
+    thumb = _thumb_path(root, stem, src, width)
+    if not os.path.isfile(thumb):
+        try:
+            from PIL import Image  # imported lazily: only the list needs it
+            with Image.open(src) as im:
+                im = im.convert("RGB")
+                im.thumbnail((width, width * 3), Image.LANCZOS)
+                tmp = thumb + ".tmp"
+                im.save(tmp, "JPEG", quality=82, optimize=True)
+                os.replace(tmp, thumb)
+        except Exception as e:  # noqa: BLE001 - a broken image must not 500 the list
+            raise web.HTTPInternalServerError(
+                text=f"生成缩略图失败: {type(e).__name__}: {e}") from e
+
+    # Long cache: the filename contains mtime+size, so a changed image gets a new URL.
+    return web.FileResponse(thumb, headers={"Cache-Control": "max-age=86400"})
 
 
 async def api_caption_get(request):
@@ -544,6 +619,7 @@ ROUTES = [
     ("POST", "/caption-editor/api/config", api_save_config),
     ("GET", "/caption-editor/api/list", api_list),
     ("GET", "/caption-editor/api/image", api_image),
+    ("GET", "/caption-editor/api/thumb", api_thumb),
     ("GET", "/caption-editor/api/caption", api_caption_get),
     ("POST", "/caption-editor/api/caption", api_caption_save),
     ("POST", "/caption-editor/api/restore", api_restore),

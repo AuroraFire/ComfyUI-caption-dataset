@@ -27,6 +27,9 @@ const state = {
   // 当前文件在磁盘上的原文。用来判断改动是否已被撤销回原状——
   // 撤销到和磁盘一致时灯应该变回绿，而不是一直橙着。
   savedText: '',
+  // 文件列表的搜索词与视图模式（缩略图 / 纯列表）
+  fileQuery: '',
+  thumbMode: true,
 };
 
 /* ------------------------------------------------------------------ */
@@ -396,28 +399,7 @@ async function loadList() {
     document.getElementById('fileCount').textContent =
       `${data.stats.total} 个`;
 
-    listEl.textContent = '';
-    if (!data.items.length) {
-      listEl.innerHTML = '<div class="p-3 text-muted small">目录里没有图片</div>';
-      return;
-    }
-    data.items.forEach((item) => {
-      const el = document.createElement('div');
-      el.className = 'list-group-item';
-      el.dataset.stem = item.stem;
-
-      const dot = document.createElement('span');
-      const style = dotStyle(item, item.stem);
-      dot.className = 'dot ' + style.cls;
-      dot.title = style.title;
-
-      const label = document.createElement('span');
-      label.textContent = item.stem;
-
-      el.append(dot, label);
-      el.onclick = () => selectFile(item.stem);
-      listEl.append(el);
-    });
+    renderFileList();
   } catch (e) {
     listEl.innerHTML = '';
     const err = document.createElement('div');
@@ -427,10 +409,102 @@ async function loadList() {
   }
 }
 
+/** 按当前搜索词过滤后的条目。搜索只匹配编号，不做模糊匹配。 */
+function visibleItems() {
+  const q = state.fileQuery.trim().toLowerCase();
+  if (!q) return state.items;
+  return state.items.filter((i) => i.stem.toLowerCase().includes(q));
+}
+
+function renderFileList() {
+  const listEl = document.getElementById('fileList');
+  const items = visibleItems();
+
+  listEl.textContent = '';
+  listEl.classList.toggle('thumb-mode', state.thumbMode);
+
+  // 过滤提示：只在有搜索词时出现，避免常态占位
+  const hintEl = document.getElementById('fileFilterHint');
+  if (state.fileQuery.trim()) {
+    hintEl.textContent = `匹配 ${items.length} / ${state.items.length}`;
+    hintEl.classList.add('active');
+  } else {
+    hintEl.textContent = '';
+    hintEl.classList.remove('active');
+  }
+
+  if (!items.length) {
+    const msg = state.items.length
+      ? `没有匹配「${state.fileQuery}」的文件`
+      : '目录里没有图片';
+    listEl.innerHTML = `<div class="p-3 text-muted small">${msg}</div>`;
+    return;
+  }
+
+  items.forEach((item) => listEl.append(buildFileRow(item)));
+}
+
+function buildFileRow(item) {
+  const el = document.createElement('div');
+  el.className = 'list-group-item';
+  if (item.stem === state.currentStem) el.classList.add('active');
+  el.dataset.stem = item.stem;
+
+  if (state.thumbMode) {
+    // 缩略图视图：图占满宽，编号和灯压在图上
+    const wrap = document.createElement('div');
+    wrap.className = 'thumb-wrap';
+
+    const img = document.createElement('img');
+    img.className = 'thumb-img';
+    img.loading = 'lazy';        // 60 张一起加载会挤占带宽，交给浏览器排队
+    img.decoding = 'async';
+    img.alt = item.stem;
+    img.src = `${API}/thumb?root=${encodeURIComponent(state.root)}`
+            + `&stem=${encodeURIComponent(item.stem)}&w=160`;
+    img.onerror = () => { img.style.visibility = 'hidden'; };
+    wrap.append(img);
+
+    const bar = document.createElement('div');
+    bar.className = 'thumb-bar';
+
+    const dot = document.createElement('span');
+    const style = dotStyle(item, item.stem);
+    dot.className = 'dot ' + style.cls;
+    dot.title = style.title;
+
+    const label = document.createElement('span');
+    label.className = 'thumb-label';
+    label.textContent = item.stem;
+
+    bar.append(dot, label);
+    wrap.append(bar);
+    el.append(wrap);
+  } else {
+    const dot = document.createElement('span');
+    const style = dotStyle(item, item.stem);
+    dot.className = 'dot ' + style.cls;
+    dot.title = style.title;
+
+    const label = document.createElement('span');
+    label.textContent = item.stem;
+
+    el.append(dot, label);
+  }
+
+  el.onclick = () => selectFile(item.stem);
+  return el;
+}
+
 function highlightCurrentFile() {
   document.querySelectorAll('#fileList .list-group-item').forEach((el) => {
     el.classList.toggle('active', el.dataset.stem === state.currentStem);
   });
+  // 缩略图视图下，切图后把选中项滚进视野（60 张一列，不滚就找不到自己在哪）
+  const active = document.querySelector('#fileList .list-group-item.active');
+  if (active) {
+    active.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1131,6 +1205,42 @@ function bindEvents() {
 
   document.getElementById('btnSave').onclick = save;
   document.getElementById('btnTranslate').onclick = () => translate();
+
+  // 文件列表：搜索（即时过滤）与视图切换
+  const search = document.getElementById('fileSearch');
+  search.addEventListener('input', () => {
+    state.fileQuery = search.value;
+    renderFileList();
+  });
+  search.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      search.value = '';
+      state.fileQuery = '';
+      renderFileList();
+      return;
+    }
+    // 回车：打开第一条匹配项，省一次点击
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      const first = visibleItems()[0];
+      if (first) selectFile(first.stem);
+    }
+  });
+
+  document.getElementById('btnThumbToggle').onclick = (ev) => {
+    state.thumbMode = !state.thumbMode;
+    ev.currentTarget.classList.toggle('active', state.thumbMode);
+    ev.currentTarget.title = state.thumbMode ? '切换到列表视图' : '切换到缩略图视图';
+    try {
+      localStorage.setItem('captionEditor.thumbMode', state.thumbMode ? '1' : '0');
+    } catch {
+      // 隐私模式忽略
+    }
+    renderFileList();
+  };
+  document.getElementById('btnThumbToggle')
+    .classList.toggle('active', state.thumbMode);
   document.getElementById('btnRetranslate').onclick = () => {
     if (!confirm('忽略缓存，重新翻译本图全部句子？会消耗百度额度。')) return;
     translateRange(state.sentences.map((_, i) => i), true);
@@ -1221,6 +1331,15 @@ function step(delta) {
 /* ------------------------------------------------------------------ */
 
 document.addEventListener('DOMContentLoaded', async () => {
+  // 视图模式要在 bindEvents 之前恢复：按钮的初始高亮跟着它走
+  try {
+    const saved = localStorage.getItem('captionEditor.thumbMode');
+    if (saved === '0') state.thumbMode = false;
+    else if (saved === '1') state.thumbMode = true;
+  } catch {
+    // 隐私模式忽略，用默认值（缩略图）
+  }
+
   bindEvents();
   // 内联脚本已在首帧定好主题，这里只把按钮图标与其同步
   applyTheme(currentTheme());

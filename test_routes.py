@@ -362,6 +362,71 @@ try:
                  "/caption-editor/api/translations/export"):
         check(f"接口 {need}", need in {p for _, p, _ in routes.ROUTES})
 
+    print("\n5. 缩略图")
+
+    # 缩略图必须真的缩小并缓存在磁盘上，否则 60 张图会把原图（每张 1–2MB）全推给浏览器
+    # 把缓存目录重定向到临时区，别污染真实插件目录
+    routes.PLUGIN_DIR = tmp
+    status, body, err = call(routes.api_thumb,
+                             FakeRequest({"root": dataset, "stem": "001", "w": "96"}))
+    check("缩略图 200", status == 200, f"{status} {err}")
+
+    thumb_files = [f for f in os.listdir(routes._thumb_dir())
+                   if f.startswith("001-96-") and f.endswith(".jpg")]
+    check("生成了缓存文件", len(thumb_files) == 1, str(os.listdir(routes._thumb_dir())))
+
+    tp = os.path.join(routes._thumb_dir(), thumb_files[0]) if thumb_files else ""
+    if thumb_files:
+        from PIL import Image as _Img
+        with _Img.open(tp) as im:
+            # thumbnail() 只缩不放：测试图是 32×32，比 96 还小，保持原尺寸才对。
+            # 想验证真的缩小要拿一张比目标大的图（下面源图变化那段会做）。
+            check("小图不被放大", im.width == 32 and im.height == 32, str(im.size))
+
+    mtime1 = os.path.getmtime(tp) if thumb_files else 0
+    call(routes.api_thumb, FakeRequest({"root": dataset, "stem": "001", "w": "96"}))
+    mtime2 = os.path.getmtime(tp) if thumb_files else 0
+    check("二次请求命中缓存", mtime1 == mtime2, f"{mtime1} -> {mtime2}")
+
+    call(routes.api_thumb, FakeRequest({"root": dataset, "stem": "001", "w": "64"}))
+    check("不同宽度独立缓存",
+          len([f for f in os.listdir(routes._thumb_dir()) if f.startswith("001-64-")]) == 1)
+
+    # 宽度越界要夹紧，不能把原图当缩略图吐出去
+    call(routes.api_thumb, FakeRequest({"root": dataset, "stem": "001", "w": "9999"}))
+    check("宽度上限夹到 512",
+          len([f for f in os.listdir(routes._thumb_dir()) if f.startswith("001-512-")]) == 1)
+
+    status, body, err = call(routes.api_thumb,
+                             FakeRequest({"root": dataset, "stem": "nope", "w": "96"}))
+    check("不存在的图 404", status == 404, str(status))
+
+    status, body, err = call(routes.api_thumb, FakeRequest({"root": dataset}))
+    check("缺 stem 返回 400", status == 400, str(status))
+
+    # 源图变了必须换新缓存，不能沿用旧的
+    img_path = os.path.join(dataset, "001.png")
+    old = sorted(f for f in os.listdir(routes._thumb_dir()) if f.startswith("001-96-"))
+    import time as _t
+    _t.sleep(0.05)
+    Image.new("RGB", (64, 96), "blue").save(img_path)
+    call(routes.api_thumb, FakeRequest({"root": dataset, "stem": "001", "w": "96"}))
+    new = sorted(f for f in os.listdir(routes._thumb_dir()) if f.startswith("001-96-"))
+    check("源图变化后生成新缓存", len(new) == 2, str(new))
+    check("旧缓存未被删（留着也无害）", old[0] in new, f"{old} vs {new}")
+
+    # 真正验证「缩小」：拿一张 800×1200 的图请求 96px，必须真的缩到 96 宽
+    Image.new("RGB", (800, 1200), "green").save(os.path.join(dataset, "003.png"))
+    call(routes.api_thumb, FakeRequest({"root": dataset, "stem": "003", "w": "96"}))
+    f3 = [f for f in os.listdir(routes._thumb_dir())
+          if f.startswith("003-96-") and f.endswith(".jpg")]
+    check("大图生成缩略图", len(f3) == 1, str(f3))
+    if f3:
+        from PIL import Image as _Img2
+        with _Img2.open(os.path.join(routes._thumb_dir(), f3[0])) as im:
+            check("800 宽被缩到 96", im.width == 96, str(im.size))
+            check("高宽比保持 2:3", abs(im.height - 144) <= 1, str(im.size))
+
     print("\n8. 越界请求被拒")
 
     status, body, err = call(routes.api_caption_get,

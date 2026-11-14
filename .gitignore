@@ -10,6 +10,7 @@ venv/
 baidu_config.json
 editor_config.json
 translation_cache.jsonl
+thumb_cache/
 *.bak
 *.tmp
 

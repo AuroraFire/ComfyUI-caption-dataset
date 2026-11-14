@@ -73,6 +73,46 @@ body {
   overflow-y: auto;
 }
 
+/* 文件列表工具条：搜索框 + 视图切换。常驻，不折叠——
+   60 张图靠编号找是主要痛点，隐藏搜索框等于没做。 */
+.file-toolbar {
+  padding: .35rem .4rem .2rem;
+  border-bottom: 1px solid var(--ce-border);
+  flex: 0 0 auto;
+}
+
+.file-toolbar .form-control {
+  font-size: 12.5px;
+  background: var(--ce-textarea-bg);
+  color: inherit;
+  border-color: var(--ce-textarea-border);
+}
+
+.file-toolbar .btn {
+  --bs-btn-padding-x: .45rem;
+  --bs-btn-color: var(--ce-zh-text);
+  --bs-btn-border-color: var(--ce-border-strong);
+}
+
+.file-toolbar .btn.active {
+  background: #0d6efd;
+  border-color: #0d6efd;
+  color: #fff;
+}
+
+.file-filter-hint {
+  font-size: 11px;
+  color: var(--ce-muted);
+  min-height: 0;
+  overflow: hidden;
+  transition: min-height .12s;
+}
+
+.file-filter-hint.active {
+  min-height: 1.1rem;
+  padding-top: .15rem;
+}
+
 .file-list .list-group-item {
   padding: .35rem .6rem;
   font-size: 13px;
@@ -108,6 +148,92 @@ body {
 .dot.unsaved { background: #fd7e14; }
 
 .active .dot { box-shadow: 0 0 0 2px rgba(255,255,255,.4); }
+
+/* --------------------------------------------------------------- */
+/* 缩略图视图                                                        */
+/*                                                                  */
+/* 缩略图是服务端生成的 160px JPEG（见 routes.py 的 api_thumb），      */
+/* 不是原图：数据集单张 1–2MB，60 张一次性加载会到 90MB 以上。         */
+/* --------------------------------------------------------------- */
+
+.file-list.thumb-mode {
+  display: grid;
+  /* 行高必须写死具体值。
+     这个容器继承自 Bootstrap 的 .list-group（flex column），改成 grid 后
+     auto 行高算不对（实测行间距 25px 而内容 99px，相邻行重叠），
+     1fr 又会把 60 行拉平到填满容器。
+     列宽约 105px、图槽 4:3 约 79px、底部条 20px，取 105px 留一点余量。 */
+  grid-auto-rows: 105px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  align-content: start;
+}
+
+/* 网格布局下 list-group-item 的自适应宽度会失效，这里覆盖回来 */
+.file-list.thumb-mode .list-group-item {
+  padding: 0;
+  border: 1px solid var(--ce-border);
+  border-left: 1px solid var(--ce-border);
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--ce-image-bg);
+  /* 网格项默认 min-width:auto，会被内容撑破；显式置 0 才能老实按列宽排 */
+  min-width: 0;
+  white-space: normal;
+}
+
+.file-list.thumb-mode .list-group-item:hover {
+  border-color: var(--ce-border-strong);
+}
+
+.file-list.thumb-mode .list-group-item.active {
+  border-color: #0d6efd;
+  box-shadow: 0 0 0 2px rgba(13,110,253,.45);
+  background: var(--ce-image-bg);
+}
+
+.thumb-wrap {
+  position: relative;
+  display: block;
+  /* 不要写 line-height: 0 —— 会把下面的 bar 也压成 0 高，编号和灯就消失了 */
+}
+
+.thumb-img {
+  display: block;
+  width: 100%;
+  /* 固定 4:3 的槽位，但用 contain 而不是 cover：
+     数据集的图宽高比从 0.53 到 1.6 都有，cover 会把横图的左右或竖图的上下裁掉，
+     而缩略图的用途是「认出这是哪张图」，不是看细节。留白比裁切好。 */
+  aspect-ratio: 4 / 3;
+  object-fit: contain;
+  background: var(--ce-panel-bg);
+}
+
+.thumb-bar {
+  display: flex;
+  align-items: center;
+  gap: .25rem;
+  padding: .1rem .3rem;
+  background: rgba(0, 0, 0, .55);
+  line-height: 1.5;
+  /* 显式给高度，避免被 flex 容器压缩 */
+  flex: 0 0 auto;
+}
+
+.thumb-label {
+  font-size: 11px;
+  color: #eee;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  line-height: 1.5;
+}
+
+/* 缩略图上的灯加描边，深色图上才看得见 */
+.thumb-bar .dot {
+  margin-right: 0;
+  box-shadow: 0 0 0 1px rgba(255,255,255,.55);
+  flex: 0 0 auto;
+}
 
 .image-pane {
   max-height: calc(100vh - 140px);
@@ -498,6 +624,20 @@ body {
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: thin;
+  }
+
+  /* 缩略图模式在窄屏下保持网格（横向排缩略图会变成一条细线看不清），
+     改成多行网格 + 纵向滚动，给到 3 列 */
+  .file-list.thumb-mode {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    max-height: 260px;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .file-list.thumb-mode .list-group-item {
+    border-bottom: 1px solid var(--ce-border);
   }
 
   .file-list .list-group-item {

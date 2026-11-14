@@ -50,11 +50,23 @@
     <!-- 断点分三档：<992 堆叠；992–1199 文件/图片/文本 = 2/3/7；≥1200 = 2/4/6。
          不用 col-md-*：768px 起并排会把三栏压到 147px 一栏，根本没法用。 -->
     <div class="col-12 col-lg-2">
-      <div class="card h-100">
+      <div class="card h-100 d-flex flex-column">
         <div class="card-header py-1 d-flex justify-content-between align-items-center">
           <small class="fw-bold">文件</small>
           <small class="text-muted" id="fileCount"></small>
         </div>
+
+        <!-- 搜索 + 视图切换：搜索框常驻，60 张里靠编号找图太费劲 -->
+        <div class="file-toolbar">
+          <div class="input-group input-group-sm">
+            <input type="search" class="form-control form-control-sm" id="fileSearch"
+                   placeholder="搜索编号…" autocomplete="off">
+            <button class="btn btn-outline-secondary" id="btnThumbToggle"
+                    title="切换缩略图/列表视图">▦</button>
+          </div>
+          <div class="file-filter-hint" id="fileFilterHint"></div>
+        </div>
+
         <div class="list-group list-group-flush file-list" id="fileList">
           <div class="p-3 text-muted small">请先在「设置」里选择数据集目录</div>
         </div>
