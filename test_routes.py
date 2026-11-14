@@ -404,6 +404,42 @@ try:
     status, body, err = call(routes.api_thumb, FakeRequest({"root": dataset}))
     check("缺 stem 返回 400", status == 400, str(status))
 
+    # stem 为 . / .. 要被显式拒绝，不能靠 basename 的巧合
+    for bad in (".", ".."):
+        status, body, err = call(routes.api_thumb,
+                                 FakeRequest({"root": dataset, "stem": bad, "w": "96"}))
+        check(f"stem={bad!r} 被拒", status == 400, str(status))
+
+    # 目录外放一张同名图，穿越请求不能拿到它
+    outside_dir = os.path.join(tmp, "outside")
+    os.makedirs(outside_dir, exist_ok=True)
+    Image.new("RGB", (10, 10), "black").save(os.path.join(outside_dir, "evil.png"))
+    for bad in ("../evil", "..\\evil", "sub/evil", "evil"):
+        status, body, err = call(routes.api_thumb,
+                                 FakeRequest({"root": dataset, "stem": bad, "w": "96"}))
+        check(f"穿越 stem={bad!r} 不返回图", status == 404, str(status))
+
+    # _resolve_image 只认目录内的条目
+    try:
+        routes._resolve_image(dataset, "001")
+        check("_resolve_image 命中正常图", True)
+    except Exception as e:
+        check("_resolve_image 命中正常图", False, str(e))
+    try:
+        routes._resolve_image(dataset, "../outside/evil")
+        check("_resolve_image 拒绝穿越", False, "没有抛错")
+    except Exception as e:
+        check("_resolve_image 拒绝穿越", type(e).__name__.endswith("NotFound"),
+              type(e).__name__)
+
+    # 缓存文件名不能含路径分隔符或 Windows 非法字符
+    p = routes._thumb_path(dataset, 'a/b\\c:d*e?f"g<h>i|j', os.path.join(dataset, "001.png"), 96)
+    base = os.path.basename(p)
+    check("缓存文件名已消毒",
+          not any(ch in base for ch in '\\/:*?"<>|'), base)
+    check("缓存文件仍在 thumb_cache 内",
+          os.path.dirname(p) == routes._thumb_dir(), os.path.dirname(p))
+
     # 源图变了必须换新缓存，不能沿用旧的
     img_path = os.path.join(dataset, "001.png")
     old = sorted(f for f in os.listdir(routes._thumb_dir()) if f.startswith("001-96-"))

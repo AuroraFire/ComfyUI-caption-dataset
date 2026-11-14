@@ -280,7 +280,7 @@ body {
 
 .sent-en {
   padding: .45rem .6rem .3rem;
-  font-family: Georgia, "Times New Roman", serif;
+  font-family: "微软雅黑", "微软雅黑", sans-serif;
   font-size: 14.5px;
   line-height: 1.55;
   color: var(--ce-en-text);

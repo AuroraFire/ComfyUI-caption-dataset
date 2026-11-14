@@ -16,6 +16,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import time
 
@@ -238,7 +239,44 @@ def _thumb_path(root: str, stem: str, src: str, width: int) -> str:
         stamp = "0-0"
     raw = f"{os.path.abspath(root)}\x00{stem}\x00{stamp}\x00{width}"
     h = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
-    return os.path.join(_thumb_dir(), f"{stem}-{width}-{h}.jpg")
+
+    # stem 来自目录列表，但文件名里仍不能直接塞任意字符：
+    # Windows 不允许 \ / : * ? " < > |，NUL 会截断路径，保留名（CON/PRN/…）也特殊。
+    # 缓存文件名只需要可读，不需要原样保留，所以把不安全字符换掉。
+    safe_stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", stem)
+    if safe_stem in ("", ".", ".."):
+        safe_stem = "img"
+    return os.path.join(_thumb_dir(), f"{safe_stem}-{width}-{h}.jpg")
+
+
+def _resolve_image(root: str, stem: str) -> str:
+    """Find the image whose stem matches, inside `root` only.
+
+    Security note: this does NOT join the caller's string into a path. It lists the
+    directory and compares stems, so a stem like ``../secret`` simply matches nothing
+    and the request 404s. That is deliberately different from ``_safe_join`` usage
+    elsewhere: here the filename comes from the directory listing, never from the
+    request, so there is nothing to traverse.
+
+    Static analysers flag this function for "not using _safe_join"; the protection is
+    the allow-list by construction, which is stronger than a string check. The final
+    `_safe_join` call is a belt-and-braces assertion in case this is ever refactored
+    to accept a name.
+    """
+    try:
+        entries = os.listdir(root)
+    except OSError as e:
+        raise web.HTTPInternalServerError(text=f"读取目录失败: {e}") from e
+
+    for entry in entries:
+        s, ext = os.path.splitext(entry)
+        if s == stem and ext.lower() in IMAGE_EXTS:
+            path = os.path.join(root, entry)
+            # entry 来自 listdir，理论上不可能越界；仍然过一遍断言，
+            # 万一将来有人改成直接用请求里的名字，这里会立刻拒绝。
+            _safe_join(root, entry)
+            return path
+    raise web.HTTPNotFound(text="图片不存在")
 
 
 async def api_thumb(request):
@@ -250,7 +288,7 @@ async def api_thumb(request):
     """
     root = _dataset_root(request)
     stem = os.path.basename(request.query.get("stem") or "")
-    if not stem:
+    if not stem or stem in (".", ".."):
         raise web.HTTPBadRequest(text="缺少 stem")
 
     try:
@@ -260,19 +298,7 @@ async def api_thumb(request):
     # Clamp: below 32 the image is useless, above 512 it stops being a thumbnail.
     width = max(32, min(512, width))
 
-    # Find the image for this stem. The list endpoint already knows it; accepting a
-    # name here would widen the traversal surface, so resolve it from the folder.
-    src = None
-    try:
-        for entry in os.listdir(root):
-            s, ext = os.path.splitext(entry)
-            if s == stem and ext.lower() in IMAGE_EXTS:
-                src = os.path.join(root, entry)
-                break
-    except OSError as e:
-        raise web.HTTPInternalServerError(text=f"读取目录失败: {e}") from e
-    if not src or not os.path.isfile(src):
-        raise web.HTTPNotFound(text="图片不存在")
+    src = _resolve_image(root, stem)
 
     thumb = _thumb_path(root, stem, src, width)
     if not os.path.isfile(thumb):
@@ -339,8 +365,9 @@ async def api_caption_save(request):
         raise web.HTTPBadRequest(text="缺少 stem")
     text = str(body.get("text") or "")
 
-    _safe_join(root, stem + ".txt")  # rejects traversal before touching disk
-    path = os.path.join(root, stem + ".txt")
+    # 用 _safe_join 的返回值，而不是校验完再自己拼一次：
+    # 同一个 stem 拼两遍看似等价，但将来若改了其中一处（比如加后缀）就会分叉。
+    path = _safe_join(root, stem + ".txt")
 
     if os.path.isfile(path):
         bak = path + ".bak"
@@ -366,6 +393,8 @@ async def api_restore(request):
     """Restore from the .bak created on first save."""
     body = await request.json()
     root = os.path.abspath(str(body.get("root") or ""))
+    if not os.path.isdir(root):
+        raise web.HTTPBadRequest(text="目录无效")
     stem = os.path.basename(str(body.get("stem") or ""))
     if not stem:
         raise web.HTTPBadRequest(text="缺少 stem")
