@@ -481,14 +481,16 @@ try:
     check("不含明文字段 secret_key", "secret_key" not in blob, blob[:150])
     check("仅返回是否已配置", "baidu_configured" in body, blob[:150])
 
-    # 凭据长度校验：踩过一次 app_id 只存 7 位的坑，顶栏照样显示「翻译已就绪」，
-    # 直到真正翻译才报 52003（错误信息里完全不提长度）。
-    print("   凭据长度校验")
-    check("标准长度通过", tr.credentials_look_valid("1234567890123456", "a" * 32))
-    check("7 位 app_id 被拒", not tr.credentials_look_valid("20xxxxx", "a" * 20))
-    check("空凭据被拒", not tr.credentials_look_valid("", ""))
-    check("缺密钥被拒", not tr.credentials_look_valid("1234567890123456", ""))
-    check("密钥短一位被拒", not tr.credentials_look_valid("1234567890123456", "a" * 31))
+    # 凭据判据只看「是否非空」。
+    # 曾经按 16/32 位做长度校验，结果一个真实可用的凭据是 17+20 位，
+    # 界面因此误报「格式异常」，而那时翻译其实是通的。百度不承诺固定长度，
+    # 唯一权威判据是真正调接口（失败报 52003），所以这里只测非空语义。
+    print("   凭据就绪判据")
+    check("非空即视为已配置", tr.credentials_look_valid("1234567890", "abcdefgh"))
+    check("真实形态(17+20)也通过", tr.credentials_look_valid("a" * 17, "b" * 20))
+    check("空凭据不算配置", not tr.credentials_look_valid("", ""))
+    check("只有 app_id 不算配置", not tr.credentials_look_valid("1234567890123456", ""))
+    check("只有密钥不算配置", not tr.credentials_look_valid("", "a" * 32))
 
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
