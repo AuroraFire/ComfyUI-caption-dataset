@@ -251,6 +251,102 @@ body {
   box-shadow: 0 2px 10px var(--ce-shadow);
 }
 
+/* ------------------------------------------------------------------ */
+/* 悬浮放大镜：取景框画在图上，放大视图固定在中栏可视区下缘              */
+/* ------------------------------------------------------------------ */
+
+.mag-stage {
+  position: relative;  /* 取景框的定位基准 */
+  /* img 的 max-width:100% 现在以 stage 为基准，
+     stage 自己得先被 pane 的宽度约束住，否则大图会撑破中栏 */
+  max-width: 100%;
+}
+
+/* 放大镜开关：比同一行的其它控件矮一点、窄一点，不抢图片标题 */
+.btn-mag {
+  --bs-btn-padding-y: .05rem;
+  --bs-btn-padding-x: .3rem;
+  --bs-btn-font-size: .75rem;
+  --bs-btn-line-height: 1.1;
+  flex: 0 0 auto;
+}
+
+.btn-mag.active {
+  color: #fff;
+  background: #fd7e14;
+  border-color: #fd7e14;
+}
+
+.mag-region {
+  position: absolute;
+  border: 1px solid #fd7e14;
+  outline: 1px solid rgba(0, 0, 0, .4);  /* 浅色图上橙框才不糊 */
+  background: rgba(253, 126, 30, .10);
+  pointer-events: none;  /* 不挡图上的鼠标事件 */
+}
+
+.mag-panel {
+  position: fixed;  /* pane 会滚，absolute 会跟着滚走，fixed 才钉得住 */
+  z-index: 1040;    /* 低于 Bootstrap 模态(1055)，高于页面内容 */
+  width: 340px;
+  max-width: 90vw;
+  border: 1px solid var(--ce-border-strong);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--ce-panel-bg);
+  box-shadow: 0 10px 28px var(--ce-shadow);
+}
+
+.mag-view {
+  height: 200px;
+  background-repeat: no-repeat;
+  background-color: var(--ce-image-bg);
+}
+
+.mag-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-top: 1px solid var(--ce-border);
+  color: var(--ce-muted);
+  font-size: 12px;
+  user-select: none;
+}
+
+.mag-zoom-label {
+  min-width: 28px;
+  text-align: center;
+  color: var(--ce-en-text);
+  font-weight: 600;
+}
+
+.mag-bar button {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  line-height: 1;
+  border: 1px solid var(--ce-border-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ce-en-text);
+  cursor: pointer;
+}
+
+.mag-bar button:disabled {
+  opacity: .35;
+  cursor: default;
+}
+
+.mag-hint {
+  margin-left: auto;
+}
+
+@media (max-width: 991.98px) {
+  .mag-panel { width: 250px; }
+  .mag-view { height: 150px; }
+}
+
 .editor-scroll {
   max-height: calc(100vh - 220px);
   overflow-y: auto;

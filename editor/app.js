@@ -30,6 +30,9 @@ const state = {
   // 文件列表的搜索词与视图模式（缩略图 / 纯列表）
   fileQuery: '',
   thumbMode: true,
+  // 放大镜：开关状态 + 倍率（相对原图的像素倍数）。两者都跨图保持
+  magOn: true,
+  magZoom: 2,
 };
 
 /* ------------------------------------------------------------------ */
@@ -232,6 +235,15 @@ function applyTheme(theme) {
 
 function toggleTheme() {
   applyTheme(currentTheme() === 'dark' ? 'light' : 'dark');
+}
+
+// 放大镜开关按钮的状态同步（高亮 = 开启）
+function applyMagButton(btn) {
+  if (!btn) return;
+  btn.classList.toggle('active', state.magOn);
+  btn.title = state.magOn
+    ? '放大镜已开启：悬浮图片显示细节，滚轮调倍率（点击关闭）'
+    : '放大镜已关闭（点击开启）';
 }
 
 /* ------------------------------------------------------------------ */
@@ -571,7 +583,193 @@ function renderImage(item) {
   img.onerror = () => {
     pane.innerHTML = '<div class="text-danger small p-3">图片加载失败</div>';
   };
-  pane.append(img);
+  // 取景框要以 img 为定位基准，外面包一层 stage；放大面板挂 body 上做 fixed
+  const stage = document.createElement('div');
+  stage.className = 'mag-stage';
+  stage.append(img);
+  pane.append(stage);
+  setupMagnifier(pane, stage, img);
+}
+
+/* ------------------------------------------------------------------ */
+/* 悬浮放大镜：鼠标悬浮图片时，光标处画取景框，下缘面板显示放大的细节    */
+/* ------------------------------------------------------------------ */
+
+const MAG_ZOOMS = [1, 2, 3, 4];
+
+// 放大镜的监听器属于当前这张图：换图时旧的 window 级监听器和旧面板必须撤掉，
+// 否则每选一次文件就攒一层监听
+let magCleanup = null;
+// 当前这张图的放大镜控制入口，供头部的开关按钮调用
+let magApi = null;
+
+function setupMagnifier(pane, stage, img) {
+  if (magCleanup) magCleanup();
+  magCleanup = null;
+  magApi = null;
+  // 悬浮是鼠标特有的交互：触屏设备整个功能不启用，保持原样
+  if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+
+  const ac = new AbortController();
+  const signal = ac.signal;
+
+  const view = document.createElement('div');
+  view.className = 'mag-view';
+
+  const label = document.createElement('span');
+  label.className = 'mag-zoom-label';
+
+  const btnOut = document.createElement('button');
+  btnOut.type = 'button';
+  btnOut.textContent = '−';
+  btnOut.title = '缩小倍率';
+  const btnIn = document.createElement('button');
+  btnIn.type = 'button';
+  btnIn.textContent = '+';
+  btnIn.title = '放大倍率';
+
+  const hint = document.createElement('span');
+  hint.className = 'mag-hint';
+  hint.textContent = '滚轮调倍率';
+
+  const bar = document.createElement('div');
+  bar.className = 'mag-bar';
+  bar.append(btnOut, label, btnIn, hint);
+
+  const panel = document.createElement('div');
+  panel.className = 'mag-panel';
+  panel.hidden = true;
+  panel.append(view, bar);
+  document.body.append(panel);
+
+  // 取景框画在图上，标出面板正在显示的那一小块
+  const region = document.createElement('div');
+  region.className = 'mag-region';
+  region.hidden = true;
+  stage.append(region);
+
+  let lastEvent = null;   // 滚动、改倍率后用最后一次的鼠标位置重算
+  let enabled = state.magOn;
+  let zoomIdx = MAG_ZOOMS.indexOf(state.magZoom);
+  if (zoomIdx < 0) zoomIdx = 1;
+
+  const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+
+  function placePanel() {
+    // pane 是 overflow:auto 的滚动容器，absolute 元素会跟着内容滚走；
+    // fixed + 每次按 pane 可视矩形重算，面板才能一直钉在 pane 可视区下缘
+    const r = pane.getBoundingClientRect();
+    if (r.width < 60 || r.bottom < 0 || r.top > window.innerHeight) { hide(); return; }
+    panel.style.left = Math.round(r.left + r.width / 2 - panel.offsetWidth / 2) + 'px';
+    panel.style.top = Math.round(r.bottom - panel.offsetHeight - 10) + 'px';
+  }
+
+  function update(e) {
+    if (!enabled || !img.naturalWidth) return;
+    const r = img.getBoundingClientRect();
+    const cx = e.clientX - r.left;
+    const cy = e.clientY - r.top;
+    // 光标落在图外（留白/滚动出去）就收起
+    if (cx < 0 || cy < 0 || cx > r.width || cy > r.height) { hide(); return; }
+
+    const z = MAG_ZOOMS[zoomIdx];
+    const nw = img.naturalWidth, nh = img.naturalHeight;
+    const vw = view.clientWidth, vh = view.clientHeight;
+    // 面板半宽换算成原始像素；图比面板能装下的还小就直接居中，否则 clamp 区间会倒挂
+    const halfW = vw / (2 * z), halfH = vh / (2 * z);
+    const sx = (cx / r.width) * nw;
+    const sy = (cy / r.height) * nh;
+    const px = (nw * z <= vw) ? nw / 2 : clamp(sx, halfW, nw - halfW);
+    const py = (nh * z <= vh) ? nh / 2 : clamp(sy, halfH, nh - halfH);
+
+    view.style.backgroundImage = `url("${img.currentSrc || img.src}")`;
+    view.style.backgroundSize = `${nw * z}px ${nh * z}px`;
+    view.style.backgroundPosition =
+      `${(vw / 2 - px * z).toFixed(1)}px ${(vh / 2 - py * z).toFixed(1)}px`;
+
+    // 取景框大小 = 面板视口覆盖的原始区域折算回显示尺寸
+    const rw = (halfW * 2) * (r.width / nw);
+    const rh = (halfH * 2) * (r.height / nh);
+    region.hidden = false;
+    region.style.width = rw.toFixed(1) + 'px';
+    region.style.height = rh.toFixed(1) + 'px';
+    region.style.left = (cx - rw / 2).toFixed(1) + 'px';
+    region.style.top = (cy - rh / 2).toFixed(1) + 'px';
+  }
+
+  function show(e) {
+    if (!enabled) return;
+    panel.hidden = false;
+    placePanel();
+    update(e);
+  }
+
+  function hide() {
+    panel.hidden = true;
+    region.hidden = true;
+    lastEvent = null;
+  }
+
+  // 从图移到面板上（两者有重叠时）不算离开：面板还在用，别收
+  function maybeHide(e) {
+    const to = e.relatedTarget;
+    if (to && (panel.contains(to) || stage.contains(to))) return;
+    hide();
+  }
+
+  function setZoom(idx) {
+    zoomIdx = clamp(idx, 0, MAG_ZOOMS.length - 1);
+    state.magZoom = MAG_ZOOMS[zoomIdx];
+    label.textContent = MAG_ZOOMS[zoomIdx] + '×';
+    btnOut.disabled = zoomIdx === 0;
+    btnIn.disabled = zoomIdx === MAG_ZOOMS.length - 1;
+    if (lastEvent) update(lastEvent);
+  }
+
+  // 供头部按钮调用：关掉时收回面板；开着且光标还在图上，立刻显示出来
+  function setOn(on) {
+    enabled = !!on;
+    if (!enabled) { hide(); return; }
+    if (lastEvent && !panel.hidden) { panel.hidden = false; placePanel(); update(lastEvent); }
+  }
+
+  stage.addEventListener('mouseenter', (e) => { lastEvent = e; show(e); }, { signal });
+  stage.addEventListener('mousemove', (e) => { lastEvent = e; update(e); }, { signal });
+  stage.addEventListener('mouseleave', maybeHide, { signal });
+  panel.addEventListener('mouseleave', maybeHide, { signal });
+  // 滚动不冒泡，但 capture 能一并接到 pane 内滚动和页面滚动：
+  // 光标没动、图动了，mouseleave 不会触发，必须按最后位置重算
+  window.addEventListener('scroll', () => {
+    if (panel.hidden) return;
+    placePanel();
+    if (lastEvent) update(lastEvent); else hide();
+  }, { capture: true, passive: true, signal });
+  window.addEventListener('resize', () => {
+    if (panel.hidden) return;
+    placePanel();
+    if (lastEvent) update(lastEvent);
+  }, { signal });
+
+  // 滚轮调倍率：图片和面板都可。到顶/到底时不拦截，
+  // 让长图还能用滚轮滚动——否则 1× 和 4× 两端滚轮就彻底失灵了
+  function wheelZoom(e) {
+    if (!enabled) return;
+    const next = zoomIdx + (e.deltaY < 0 ? 1 : -1);
+    if (next < 0 || next > MAG_ZOOMS.length - 1) return;
+    e.preventDefault();
+    lastEvent = e;
+    setZoom(next);
+  }
+  stage.addEventListener('wheel', wheelZoom, { passive: false, signal });
+  panel.addEventListener('wheel', wheelZoom, { passive: false, signal });
+
+  btnOut.addEventListener('click', () => setZoom(zoomIdx - 1), { signal });
+  btnIn.addEventListener('click', () => setZoom(zoomIdx + 1), { signal });
+
+  setZoom(zoomIdx);
+
+  magApi = { setOn };
+  magCleanup = () => { ac.abort(); panel.remove(); region.remove(); };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1246,6 +1444,19 @@ function bindEvents() {
     translateRange(state.sentences.map((_, i) => i), true);
   };
 
+  // 放大镜开关：关掉后滚轮恢复成滚动图片
+  document.getElementById('btnMag').onclick = (ev) => {
+    state.magOn = !state.magOn;
+    applyMagButton(ev.currentTarget);
+    try {
+      localStorage.setItem('captionEditor.magOn', state.magOn ? '1' : '0');
+    } catch {
+      // 隐私模式忽略
+    }
+    if (magApi) magApi.setOn(state.magOn);
+  };
+  applyMagButton(document.getElementById('btnMag'));
+
   document.getElementById('btnPrev').onclick = () => step(-1);
   document.getElementById('btnNext').onclick = () => step(1);
 
@@ -1338,6 +1549,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     else if (saved === '1') state.thumbMode = true;
   } catch {
     // 隐私模式忽略，用默认值（缩略图）
+  }
+  // 放大镜开关同理：bindEvents 里读 state.magOn 定按钮初始态
+  try {
+    if (localStorage.getItem('captionEditor.magOn') === '0') state.magOn = false;
+  } catch {
+    // 隐私模式忽略，默认开启
   }
 
   bindEvents();
