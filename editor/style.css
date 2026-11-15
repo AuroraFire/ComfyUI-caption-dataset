@@ -326,11 +326,19 @@ body {
 
 /* 头部固定表头里的倍率组：3× 这类标签当纯展示用 */
 .mag-zoom-group .mag-zoom-label {
-  min-width: 36px;
+  /* 必须用 flex 居中，不能靠 line-height：
+     .btn 是 inline-block，line-height 压到 1.1 后文字会贴着盒子上沿，
+     看起来就是「2× 没对齐」。flex 两端都居中，和两侧 −/+ 的按钮一致。 */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 38px;
   opacity: 1;
-  padding: .05rem .25rem;
+  padding: 0 .25rem;
   font-size: .75rem;
-  line-height: 1.1;
+  line-height: 1;
+  /* 1×→4× 切换时字符宽度不同，tabular 让标签不左右跳 */
+  font-variant-numeric: tabular-nums;
 }
 
 .mag-hint {

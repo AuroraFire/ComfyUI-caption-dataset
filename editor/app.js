@@ -246,6 +246,24 @@ function applyMagButton(btn) {
     : '放大镜已关闭（点击开启）';
 }
 
+/**
+ * 倍率控件是否可用。
+ *
+ * 没选图时 magApi 是 null，点 +/- 不会有任何反应——表现为"按钮点了没反应"。
+ * 与其静默无效，不如直接禁用，让「需要先选一张图」这件事看得出来。
+ */
+function syncMagControls() {
+  const out = document.getElementById('btnMagOut');
+  const inc = document.getElementById('btnMagIn');
+  if (!out || !inc) return;
+  if (!magApi) {
+    out.disabled = true;
+    inc.disabled = true;
+    return;
+  }
+  magApi.syncZoomButtons();
+}
+
 /* ------------------------------------------------------------------ */
 /* 返回画布                                                            */
 /* ------------------------------------------------------------------ */
@@ -406,10 +424,11 @@ async function loadList() {
     const data = await api(`/list?root=${encodeURIComponent(state.root)}`);
     state.items = data.items;
 
-    document.getElementById('statBadge').textContent =
-      `${data.stats.captioned}/${data.stats.total}`;
+    // 顶栏徽章只表示翻译凭据状态（loadConfig 里设置）。这里原来把
+    // `${captioned}/${total}` 写进同一个元素，把凭据状态冲掉了——
+    // 数据集进度归文件列表表头，两者语义不同，不能共用一个位置。
     document.getElementById('fileCount').textContent =
-      `${data.stats.total} 个`;
+      `${data.stats.captioned}/${data.stats.total} 已标注`;
 
     renderFileList();
   } catch (e) {
@@ -541,6 +560,9 @@ async function selectFile(stem) {
 
   const item = state.items.find((i) => i.stem === stem);
   renderImage(item);
+  // renderImage 里若因触屏等原因没建 magApi，这里会把 +/- 置灰，
+  // 避免用户对着按钮猛点却毫无反应
+  syncMagControls();
 
   document.getElementById('editorPane').innerHTML =
     '<div class="text-muted small p-3">加载字幕…</div>';
@@ -736,6 +758,16 @@ function setupMagnifier(pane, stage, img) {
     hide();
   }
 
+  // 头部 +/- 的禁用态由当前倍率决定。
+  // 必须让 setZoom 自己调，不要指望各个调用方记得同步：
+  // 滚轮、按钮、切图三条路径都要正确，漏一处就会出现"4× 了 + 还能点"。
+  function syncZoomButtons() {
+    const out = document.getElementById('btnMagOut');
+    const inc = document.getElementById('btnMagIn');
+    if (out) out.disabled = zoomIdx === 0;
+    if (inc) inc.disabled = zoomIdx === MAG_ZOOMS.length - 1;
+  }
+
   function setZoom(idx) {
     zoomIdx = clamp(idx, 0, MAG_ZOOMS.length - 1);
     state.magZoom = MAG_ZOOMS[zoomIdx];
@@ -744,21 +776,20 @@ function setupMagnifier(pane, stage, img) {
     // 头部的倍率显示和 +/- 按钮跟着同步；面板可能是隐藏的，两边都要更新
     const headLabel = document.getElementById('magZoomLabel');
     if (headLabel) headLabel.textContent = text;
-    const headOut = document.getElementById('btnMagOut');
-    const headIn = document.getElementById('btnMagIn');
-    if (headOut) headOut.disabled = zoomIdx === 0;
-    if (headIn) headIn.disabled = zoomIdx === MAG_ZOOMS.length - 1;
+    syncZoomButtons();
     if (lastEvent) update(lastEvent);
   }
 
   // 供头部按钮调用：关掉时收回面板；开着且光标还在图上，立刻显示出来
   function setOn(on) {
     enabled = !!on;
+    // 重开开关时把 +/- 的禁用态重新对一遍（倍率可能已变过）
+    syncZoomButtons();
     if (!enabled) { hide(); return; }
     if (lastEvent) { panel.hidden = false; placePanel(); update(lastEvent); }
   }
 
-  // 头部 +/- 按钮：光标在图上时还能顺带刷新画面；不在图上就只改显示
+  // 头部 +/- 按钮
   function zoomBy(delta) {
     setZoom(zoomIdx + delta);
   }
@@ -795,7 +826,8 @@ function setupMagnifier(pane, stage, img) {
 
   setZoom(zoomIdx);
 
-  magApi = { setOn, zoom: zoomBy };
+  magApi = { setOn, zoom: zoomBy, syncZoomButtons };
+  syncZoomButtons();
   magCleanup = () => { ac.abort(); panel.remove(); region.remove(); };
 }
 
@@ -1487,6 +1519,8 @@ function bindEvents() {
   // 倍率：按钮在固定表头里，不受面板翻边影响
   document.getElementById('btnMagOut').onclick = () => { if (magApi) magApi.zoom(-1); };
   document.getElementById('btnMagIn').onclick = () => { if (magApi) magApi.zoom(1); };
+  // 还没选图时先禁用，选图后由 syncMagControls 放开
+  syncMagControls();
 
   document.getElementById('btnPrev').onclick = () => step(-1);
   document.getElementById('btnNext').onclick = () => step(1);
