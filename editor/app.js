@@ -1200,7 +1200,11 @@ function openReplaceDialog(index, picked) {
   pendingReplace = { index, picked };
   document.getElementById('replaceOriginal').textContent = picked;
   document.getElementById('replaceOriginalZh').textContent = '';
-  document.getElementById('replaceInputZh').textContent = '';
+  // 清掉上一轮的输入辅助（候选、语言标记、回译）
+  document.getElementById('replaceInputMode').textContent = '';
+  document.getElementById('inputSuggest').textContent = '';
+  document.getElementById('inputSuggestEmpty').hidden = true;
+  document.getElementById('inputSuggestWrap').hidden = true;
   const input = document.getElementById('replaceInput');
   input.value = '';
   renderSuggest([]);
@@ -1352,24 +1356,17 @@ async function loadSuggestions(zh, token) {
   }
 }
 
+/** 选中词的同义词候选。点一下填入输入框 —— 统一走 fillReplaceInput。 */
 function renderSuggest(words) {
-  const box = document.getElementById('replaceSuggest');
-  box.textContent = '';
-  words.forEach((w) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'suggest-chip';
-    b.textContent = w;
-    b.title = '填入替换框';
-    // 只填入、不直接替换：让用户还能改，误点的代价降到最低
-    b.onclick = () => {
-      const input = document.getElementById('replaceInput');
-      input.value = w;
-      input.focus();
-      loadInputBackTranslation();
-    };
-    box.append(b);
-  });
+  renderChips(document.getElementById('replaceSuggest'), words, fillReplaceInput);
+}
+
+/** 把候选词填进输入框，并重新跑一遍输入辅助（英文会显示中文回译） */
+function fillReplaceInput(w) {
+  const input = document.getElementById('replaceInput');
+  input.value = w;
+  input.focus();
+  loadInputHelp();
 }
 
 async function translateOne(text, from, to) {
@@ -1390,26 +1387,107 @@ async function translateMany(sentences, from, to) {
   }
 }
 
-// 输入框回译：让人看到自己写的英文是什么意思
-let inputZhTimer = null;
-function loadInputBackTranslation() {
+/**
+ * 输入框辅助：按输入语言决定给什么帮助。
+ *
+ * 用户主要的用法是「打中文 → 拿英文候选 → 点一个替换」，
+ * 所以中文输入是主路径：直接把人译成英文，再挑一个填进去。
+ * 打英文时反向给一句中文意思，用来确认没写错。
+ */
+let inputHelpTimer = null;
+
+// 有没有中日韩字符，就判断是不是中文输入
+function looksChinese(s) {
+  return /[\u4e00-\u9fff]/.test(s);
+}
+
+function loadInputHelp() {
   const ta = document.getElementById('replaceInput');
-  const label = document.getElementById('replaceInputZh');
+  const modeEl = document.getElementById('replaceInputMode');
+  const wrap = document.getElementById('inputSuggestWrap');
+  const chipsBox = document.getElementById('inputSuggest');
+  const emptyEl = document.getElementById('inputSuggestEmpty');
   const text = ta.value.trim();
-  clearTimeout(inputZhTimer);
-  if (!text) { label.textContent = ''; return; }
-  // 先清掉上一个词的译文：否则用户改成新词后，旧中文还挂在那里，
-  // 停留在屏幕上的这段时间会被当成新词的翻译（实测确实会误导）。
-  label.textContent = '';
-  // 防抖：连续打字时不要每次都打百度（免费额度 1 QPS）
-  inputZhTimer = setTimeout(async () => {
-    const token = replaceToken;
-    const zh = await translateOne(text, 'en', 'zh');
-    if (token !== replaceToken) return;
-    // 返回时输入框内容又变了，说明这个结果已经过期，丢掉
-    if (document.getElementById('replaceInput').value.trim() !== text) return;
-    label.textContent = zh ? '≈ ' + zh : '';
-  }, 700);
+
+  clearTimeout(inputHelpTimer);
+  // 每次输入先清掉上一轮结果：旧候选留在屏幕上会被当成新输入的翻译
+  chipsBox.textContent = '';
+  emptyEl.hidden = true;
+
+  if (!text) {
+    modeEl.textContent = '';
+    wrap.hidden = true;
+    return;
+  }
+
+  if (looksChinese(text)) {
+    // 中文 → 英文候选（主路径）
+    modeEl.textContent = '（中文，下面给英文候选）';
+    wrap.hidden = false;
+    inputHelpTimer = setTimeout(async () => {
+      const token = replaceToken;
+      const en = await translateOne(text, 'zh', 'en');
+      if (token !== replaceToken) return;
+      if (document.getElementById('replaceInput').value.trim() !== text) return;
+      // 机器翻译只会给一个答案，再用同义词表展开成「还能怎么说」
+      const candidates = dedupe(expandEnglish(en));
+      renderChips(chipsBox, candidates, fillReplaceInput);
+      emptyEl.hidden = candidates.length > 0;
+    }, 600);
+  } else {
+    // 英文 → 回一句中文，帮用户确认没写错
+    modeEl.textContent = '';
+    wrap.hidden = true;
+    inputHelpTimer = setTimeout(async () => {
+      const token = replaceToken;
+      const zh = await translateOne(text, 'en', 'zh');
+      if (token !== replaceToken) return;
+      if (document.getElementById('replaceInput').value.trim() !== text) return;
+      modeEl.textContent = zh ? '≈ ' + zh : '';
+    }, 600);
+  }
+}
+
+/**
+ * 把机器译出的英文再展开成候选。
+ *
+ * 百度中译英只给一个答案（屁股 → butt），而用户想要的往往是"还能怎么说"。
+ * 所以拿这个英文去查同义词表：butt → rear / rump / hindquarters。
+ * 表里没有就只返回原译，不硬凑。
+ */
+function expandEnglish(en) {
+  if (!en) return [];
+  const key = wordStem(en);
+  // 整句（多词）不做同义词扩展，那些是短语不是词条
+  if (en.trim().split(/\s+/).length > 1) return [en];
+  const syns = (SYNONYM_TABLE[key] || []).slice(0, 3);
+  return [en, ...syns];
+}
+
+function dedupe(list) {
+  const seen = new Set();
+  const out = [];
+  for (const w of list) {
+    const k = w.trim().toLowerCase();
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push(w.trim());
+  }
+  return out;
+}
+
+/** 通用候选渲染：点一下填入输入框 */
+function renderChips(box, words, onClick) {
+  box.textContent = '';
+  words.forEach((w) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'suggest-chip';
+    b.textContent = w;
+    b.title = '填入替换框';
+    b.onclick = () => onClick(w);
+    box.append(b);
+  });
 }
 
 function applyReplaceDialog() {
@@ -1751,8 +1829,8 @@ function bindEvents() {
       applyReplaceDialog();
     }
   });
-  // 手打英文时回译一句中文，帮用户确认没写错
-  document.getElementById('replaceInput').addEventListener('input', loadInputBackTranslation);
+  // 输入框：打中文给英文候选，打英文回一句中文
+  document.getElementById('replaceInput').addEventListener('input', loadInputHelp);
   // 候选词刷新：反查结果不理想时手动重试
   document.getElementById('btnSuggestRefresh').onclick = () => {
     const zh = document.getElementById('replaceOriginalZh').textContent.replace(/^≈\s*/, '');
@@ -1761,7 +1839,7 @@ function bindEvents() {
   // 关掉弹窗就作废在途的翻译，避免它们回来时往已关闭的弹窗里塞内容
   document.getElementById('replaceModal').addEventListener('hidden.bs.modal', () => {
     replaceToken++;
-    clearTimeout(inputZhTimer);
+    clearTimeout(inputHelpTimer);
   });
 
   // 结果弹窗：复制

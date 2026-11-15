@@ -207,25 +207,39 @@
         </div>
         <div class="replace-preview mb-2" id="replaceOriginal"></div>
 
-        <!-- 常用替换：从选中词的译文反向查英文候选，省得自己拼 -->
+        <!-- 选中词的其它说法。和下面输入框的候选要分清：
+             这里是「原词还能怎么说」，下面是「你输入的中文对应什么英文」 -->
         <div class="mb-2" id="replaceSuggestWrap" hidden>
           <div class="small text-muted mb-1 d-flex align-items-center gap-1">
-            <span>英文候选</span>
+            <span>这个词的其它说法</span>
             <button type="button" class="btn btn-link btn-sm p-0 align-baseline"
-                    id="btnSuggestRefresh" title="按中文意思重新查询">↻</button>
+                    id="btnSuggestRefresh" title="重新查询">↻</button>
             <span class="text-muted fw-normal" id="replaceSuggestEmpty" hidden>
-              —— 没查到别的说法，可以直接在下面写
+              —— 没查到别的说法
             </span>
           </div>
           <div class="suggest-chips" id="replaceSuggest"></div>
         </div>
 
-        <div class="small text-muted mb-1">替换为：</div>
-        <textarea class="form-control form-control-sm" id="replaceInput" rows="3"></textarea>
-        <div class="form-text d-flex align-items-center gap-2">
-          <span>留空 = 直接删除这段。</span>
-          <span class="ms-auto text-muted" id="replaceInputZh"></span>
+        <div class="small text-muted mb-1 d-flex align-items-center gap-1">
+          <span>替换为：</span>
+          <span class="text-muted fw-normal" id="replaceInputMode"></span>
         </div>
+        <textarea class="form-control form-control-sm" id="replaceInput" rows="3"
+                  placeholder="输入英文，或直接打中文，下面会给出英文候选"></textarea>
+
+        <!-- 输入中文时给出英文候选，点一下填进输入框 -->
+        <div class="mt-2" id="inputSuggestWrap" hidden>
+          <div class="small text-muted mb-1 d-flex align-items-center gap-1">
+            <span>你输入的中文对应的英文</span>
+            <span class="text-muted fw-normal" id="inputSuggestEmpty" hidden>
+              —— 没查到，换个说法试试
+            </span>
+          </div>
+          <div class="suggest-chips" id="inputSuggest"></div>
+        </div>
+
+        <div class="form-text" id="replaceHelpText">留空 = 直接删除这段。</div>
       </div>
       <div class="modal-footer py-1">
         <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">取消</button>
