@@ -554,6 +554,42 @@ body {
   user-select: text;
 }
 
+/* 选中词的机器译文：紧跟在「将把这段」后面，浅色不抢主文案 */
+.replace-hint {
+  color: var(--ce-zh-text);
+  font-size: 12px;
+}
+
+/* 英文候选：反查出来的可点词条 */
+.suggest-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+}
+
+.suggest-chip {
+  padding: .15rem .55rem;
+  border: 1px solid var(--ce-border-strong);
+  border-radius: 999px;
+  background: var(--ce-panel-bg);
+  color: var(--ce-en-text);
+  font-size: 12.5px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: background-color .12s, border-color .12s;
+}
+
+.suggest-chip:hover {
+  background: var(--ce-hover-bg);
+  border-color: #0d6efd;
+}
+
+.suggest-chip:active {
+  background: #0d6efd;
+  border-color: #0d6efd;
+  color: #fff;
+}
+
 /* 未保存标记在选中行上要更显眼：橙色 + 白描边。
  *
  * 之前选中行把橙点调成浅黄，理由是对比度 —— 代价是同一个状态出现两种颜色，

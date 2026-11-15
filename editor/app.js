@@ -1193,12 +1193,18 @@ function showSelectionBar(index, picked, firstRect, lastRect) {
 /* ------------------------------------------------------------------ */
 
 let pendingReplace = null;
+// 打开弹窗时的异步任务：译文/候选词回来时如果弹窗已经关了或换了词，就丢弃结果
+let replaceToken = 0;
 
 function openReplaceDialog(index, picked) {
   pendingReplace = { index, picked };
   document.getElementById('replaceOriginal').textContent = picked;
+  document.getElementById('replaceOriginalZh').textContent = '';
+  document.getElementById('replaceInputZh').textContent = '';
   const input = document.getElementById('replaceInput');
   input.value = '';
+  renderSuggest([]);
+  document.getElementById('replaceSuggestWrap').hidden = true;
   removeSelectionBar();
 
   const modalEl = document.getElementById('replaceModal');
@@ -1210,6 +1216,200 @@ function openReplaceDialog(index, picked) {
     input.focus();
     input.select();
   }, { once: true });
+
+  loadReplaceHelp(picked);
+}
+
+/**
+ * 给替换弹窗补上「看不懂 / 不会写」这两步。
+ *
+ * - 选中词的中文意思：挂在「将把这段」右侧，先让人知道这词是什么
+ * - 英文候选：拿中文意思反向查英文（百度 zh→en），给出能直接点的替换词。
+ *   只靠反查会得到原词本身，所以额外去掉与原文相同的项。
+ * - 输入框的中文回译：用户手打英文后显示它大概是什么意思，防止拼错或用错词
+ *
+ * 全部失败都不打扰用户：这个弹窗的主路径是「直接输入替换词」，
+ * 辅助信息出不来就不显示，不要弹错误打断。
+ */
+async function loadReplaceHelp(picked) {
+  const token = ++replaceToken;
+  const word = picked.trim();
+  if (!word) return;
+
+  // 1) 原文意思
+  translateOne(word, 'en', 'zh').then((zh) => {
+    if (token !== replaceToken || !zh) return;
+    document.getElementById('replaceOriginalZh').textContent = '≈ ' + zh;
+    // 2) 拿这个中文去反查英文候选
+    loadSuggestions(zh, token);
+  });
+}
+
+/**
+ * 词形归一化：把一个英文词压到可比较的骨架。
+ *
+ * 反查「乳房」得到的是 breast，而原文可能是 breasts / breast's / Breasts ——
+ * 只比小写会把这类"其实和原文同一个词"的候选留着，用户点下去发现没变。
+ * 这里只做粗粒度归并（复数、所有格、常见 -ing/-ed），不做词干提取。
+ */
+function wordStem(w) {
+  let s = w.toLowerCase().replace(/[^a-z'-]/g, '');
+  s = s.replace(/['''`]s?$/, '');       // breast's / breasts' → breast
+  if (s.length > 4 && s.endsWith('ies')) s = s.slice(0, -3) + 'y';      // bodies → body
+  // -es 只在词干以 s/x/z/ch/sh 结尾时才是复数（dresses → dress、boxes → box），
+  // 否则 eye→es 会变成 ey / toe→es 变成 to，是错的
+  if (s.length > 4 && /(s|x|z|ch|sh)es$/.test(s)) s = s.slice(0, -2);
+  // 剩下的单一 -s：eyes → eye、tails → tail。排除 ss 结尾（glass/class 不是复数）
+  if (s.length > 3 && s.endsWith('s') && !s.endsWith('ss')) s = s.slice(0, -1);
+  return s;
+}
+
+/**
+ * 常用替换同义词表。key 是归一化后的词干，value 是可直接替换的英文写法。
+ *
+ * 为什么需要它：百度反查「乳房」只会原样返回 breast，拿不到别的说法 ——
+ * 而用户真正想要的是"换一种表达"。机器翻译在这里帮不上忙，
+ * 只能给一份面向这类数据集的高频词表（人物/身体/姿态/画风）。
+ * 覆盖不到的词就只显示中文意思，让用户自己写，不硬凑。
+ */
+const SYNONYM_TABLE = {
+  // 身体
+  breast: ['chest', 'bust', 'bosom'],
+  chest: ['upper body', 'torso'],
+  rear: ['buttocks', 'hindquarters', 'rump'],
+  butt: ['rear', 'rump', 'hindquarters'],
+  tail: ['tail tip', 'tail base'],
+  muzzle: ['snout', 'face'],
+  snout: ['muzzle'],
+  claw: ['talon'],
+  fur: ['pelt', 'coat'],
+  scale: ['scales'],
+  // 姿态 / 动作
+  nude: ['naked', 'undressed', 'bare'],
+  naked: ['nude', 'bare'],
+  lying: ['reclining', 'sprawled'],
+  kneeling: ['on her knees'],
+  sitting: ['seated'],
+  standing: ['upright'],
+  smile: ['grin', 'smirk'],
+  grin: ['smile', 'smirk'],
+  looking: ['gazing', 'staring'],
+  holding: ['gripping', 'clutching'],
+  // 外观
+  large: ['big', 'huge', 'massive'],
+  big: ['large', 'huge'],
+  small: ['tiny', 'little'],
+  slim: ['slender', 'lean'],
+  plump: ['curvy', 'full'],
+  shiny: ['glossy', 'glistening'],
+  glistening: ['shiny', 'glossy'],
+  wet: ['damp', 'soaked'],
+  // 场景
+  background: ['backdrop', 'setting'],
+  beach: ['shore', 'seaside'],
+  bed: ['mattress'],
+  // 画风
+  artwork: ['illustration', 'drawing'],
+  illustration: ['artwork', 'drawing'],
+  anime: ['manga style'],
+};
+
+/** 取某个词的同义词（排除与自身相同的），最多 n 个 */
+function synonymsOf(word, n = 4) {
+  const key = wordStem(word);
+  const list = SYNONYM_TABLE[key] || [];
+  return list.filter((w) => wordStem(w) !== key).slice(0, n);
+}
+
+async function loadSuggestions(zh, token) {
+  const wrap = document.getElementById('replaceSuggestWrap');
+  if (!zh) return;
+  const picked = pendingReplace?.picked || '';
+  const original = wordStem(picked);
+
+  // 同义词（本地表，立刻可用）先上屏，不用等网络
+  const local = synonymsOf(picked);
+  renderSuggest(local, '同义');
+  document.getElementById('replaceSuggestEmpty').hidden = local.length > 0;
+  wrap.hidden = false;
+
+  // 再用中文反查补充（可能为空，只用于在本地表没覆盖时兜底）
+  if (local.length) return;
+  const out = await translateMany([zh], 'zh', 'en');
+  if (token !== replaceToken) return;
+
+  const cands = out
+    .map((s) => (s || '').trim())
+    .filter((s) => s && wordStem(s) !== original)
+    // 只要单词或词组，不要整句：反查生僻词时常回来一长串解释，
+    // 拿它当替换候选没有意义（实测 countershaded → "Buried in the sun to block the sun"）
+    .filter((s) => s.split(/\s+/).length <= 4 && s.length <= 40)
+    .slice(0, 3);
+
+  if (cands.length) {
+    renderSuggest(cands, '反查');
+    document.getElementById('replaceSuggestEmpty').hidden = true;
+  }
+}
+
+function renderSuggest(words) {
+  const box = document.getElementById('replaceSuggest');
+  box.textContent = '';
+  words.forEach((w) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'suggest-chip';
+    b.textContent = w;
+    b.title = '填入替换框';
+    // 只填入、不直接替换：让用户还能改，误点的代价降到最低
+    b.onclick = () => {
+      const input = document.getElementById('replaceInput');
+      input.value = w;
+      input.focus();
+      loadInputBackTranslation();
+    };
+    box.append(b);
+  });
+}
+
+async function translateOne(text, from, to) {
+  const out = await translateMany([text], from, to);
+  return out[0] || '';
+}
+
+async function translateMany(sentences, from, to) {
+  try {
+    const out = await api('/translate', {
+      method: 'POST',
+      body: JSON.stringify({ sentences, from, to }),
+    });
+    return (out.results || []).map((r) => (r && r.translated) || '');
+  } catch {
+    // 辅助信息拿不到就算了，不打断主流程
+    return sentences.map(() => '');
+  }
+}
+
+// 输入框回译：让人看到自己写的英文是什么意思
+let inputZhTimer = null;
+function loadInputBackTranslation() {
+  const ta = document.getElementById('replaceInput');
+  const label = document.getElementById('replaceInputZh');
+  const text = ta.value.trim();
+  clearTimeout(inputZhTimer);
+  if (!text) { label.textContent = ''; return; }
+  // 先清掉上一个词的译文：否则用户改成新词后，旧中文还挂在那里，
+  // 停留在屏幕上的这段时间会被当成新词的翻译（实测确实会误导）。
+  label.textContent = '';
+  // 防抖：连续打字时不要每次都打百度（免费额度 1 QPS）
+  inputZhTimer = setTimeout(async () => {
+    const token = replaceToken;
+    const zh = await translateOne(text, 'en', 'zh');
+    if (token !== replaceToken) return;
+    // 返回时输入框内容又变了，说明这个结果已经过期，丢掉
+    if (document.getElementById('replaceInput').value.trim() !== text) return;
+    label.textContent = zh ? '≈ ' + zh : '';
+  }, 700);
 }
 
 function applyReplaceDialog() {
@@ -1550,6 +1750,18 @@ function bindEvents() {
       ev.preventDefault();
       applyReplaceDialog();
     }
+  });
+  // 手打英文时回译一句中文，帮用户确认没写错
+  document.getElementById('replaceInput').addEventListener('input', loadInputBackTranslation);
+  // 候选词刷新：反查结果不理想时手动重试
+  document.getElementById('btnSuggestRefresh').onclick = () => {
+    const zh = document.getElementById('replaceOriginalZh').textContent.replace(/^≈\s*/, '');
+    if (zh) loadSuggestions(zh, ++replaceToken);
+  };
+  // 关掉弹窗就作废在途的翻译，避免它们回来时往已关闭的弹窗里塞内容
+  document.getElementById('replaceModal').addEventListener('hidden.bs.modal', () => {
+    replaceToken++;
+    clearTimeout(inputZhTimer);
   });
 
   // 结果弹窗：复制

@@ -199,11 +199,33 @@
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body">
-        <div class="small text-muted mb-2">将把这段：</div>
-        <div class="replace-preview mb-3" id="replaceOriginal"></div>
+        <div class="d-flex align-items-center gap-2 mb-1">
+          <div class="small text-muted">将把这段：</div>
+          <!-- 选中词的机器译文。用户常常看不懂选中的词，先给个意思再决定换不换 -->
+          <span class="replace-hint" id="replaceOriginalZh"
+                title="机器翻译，仅供参考；生僻词可能译错"></span>
+        </div>
+        <div class="replace-preview mb-2" id="replaceOriginal"></div>
+
+        <!-- 常用替换：从选中词的译文反向查英文候选，省得自己拼 -->
+        <div class="mb-2" id="replaceSuggestWrap" hidden>
+          <div class="small text-muted mb-1 d-flex align-items-center gap-1">
+            <span>英文候选</span>
+            <button type="button" class="btn btn-link btn-sm p-0 align-baseline"
+                    id="btnSuggestRefresh" title="按中文意思重新查询">↻</button>
+            <span class="text-muted fw-normal" id="replaceSuggestEmpty" hidden>
+              —— 没查到别的说法，可以直接在下面写
+            </span>
+          </div>
+          <div class="suggest-chips" id="replaceSuggest"></div>
+        </div>
+
         <div class="small text-muted mb-1">替换为：</div>
         <textarea class="form-control form-control-sm" id="replaceInput" rows="3"></textarea>
-        <div class="form-text">留空 = 直接删除这段。</div>
+        <div class="form-text d-flex align-items-center gap-2">
+          <span>留空 = 直接删除这段。</span>
+          <span class="ms-auto text-muted" id="replaceInputZh"></span>
+        </div>
       </div>
       <div class="modal-footer py-1">
         <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">取消</button>
