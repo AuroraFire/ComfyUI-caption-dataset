@@ -162,8 +162,10 @@ body {
      这个容器继承自 Bootstrap 的 .list-group（flex column），改成 grid 后
      auto 行高算不对（实测行间距 25px 而内容 99px，相邻行重叠），
      1fr 又会把 60 行拉平到填满容器。
-     列宽约 105px、图槽 4:3 约 79px、底部条 20px，取 105px 留一点余量。 */
-  grid-auto-rows: 105px;
+     140px 是实测拐点：列表可视高 579px 时，120px 起就掉到每屏 4 行，
+     之后 120→140 一直是 4 行，而缩略图平均可见面积能从 6049 涨到 7528px²
+     （+24%），等于白拿。再往上加才会掉行数。 */
+  grid-auto-rows: 140px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px;
   padding: 4px;
@@ -181,6 +183,10 @@ body {
   /* 网格项默认 min-width:auto，会被内容撑破；显式置 0 才能老实按列宽排 */
   min-width: 0;
   white-space: normal;
+  /* 让 wrap 能吃掉卡片剩余高度（图槽用 flex:1 撑满），
+     否则图按 4:3 定高、底条之上会留 18px 空白 */
+  display: flex;
+  flex-direction: column;
 }
 
 .file-list.thumb-mode .list-group-item:hover {
@@ -195,17 +201,22 @@ body {
 
 .thumb-wrap {
   position: relative;
-  display: block;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
   /* 不要写 line-height: 0 —— 会把下面的 bar 也压成 0 高，编号和灯就消失了 */
+  min-height: 0;
 }
 
 .thumb-img {
   display: block;
   width: 100%;
-  /* 固定 4:3 的槽位，但用 contain 而不是 cover：
-     数据集的图宽高比从 0.53 到 1.6 都有，cover 会把横图的左右或竖图的上下裁掉，
-     而缩略图的用途是「认出这是哪张图」，不是看细节。留白比裁切好。 */
-  aspect-ratio: 4 / 3;
+  /* 撑满底条以上的全部高度，不再锁 4:3。
+     原来锁死 aspect-ratio: 4/3，而列宽只有约 89px → 图槽仅 67px 高，
+     行高 105px 减去底条 20px 还剩 18px 空白，白白浪费。
+     contain 保留：图宽高比 0.53–1.6 都有，cover 会裁掉主体。 */
+  flex: 1 1 auto;
+  min-height: 0;
   object-fit: contain;
   background: var(--ce-panel-bg);
 }
@@ -726,13 +737,22 @@ body {
   }
 
   /* 缩略图模式在窄屏下保持网格（横向排缩略图会变成一条细线看不清），
-     改成多行网格 + 纵向滚动，给到 3 列 */
+     改成多行网格 + 纵向滚动，给到 3 列。
+     行高必须给具体值：这个容器继承 .list-group 的 flex column，
+     改成 grid 后 auto 行高算不出来（实测 item 高度掉到 8.8px，图片 380px 直接溢出）。
+     这里只给一个宽松上限，图片不锁比例（flex 撑满），
+     所以行高偏大时图会按 contain 居中，不会裁切也不会溢出。 */
   .file-list.thumb-mode {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
+    grid-auto-rows: clamp(120px, calc((100vw - 28px) / 3 * 0.8 + 22px), 180px);
     max-height: 260px;
     overflow-x: hidden;
     overflow-y: auto;
+  }
+
+  .file-list.thumb-mode .thumb-img {
+    aspect-ratio: auto;
   }
 
   .file-list.thumb-mode .list-group-item {
