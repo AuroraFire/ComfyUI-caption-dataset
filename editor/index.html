@@ -151,12 +151,16 @@
           <label class="form-label small fw-bold">百度翻译 API</label>
           <div class="row g-2">
             <div class="col-md-6">
-              <input type="text" class="form-control form-control-sm" id="appIdInput" placeholder="APP ID">
+              <input type="text" class="form-control form-control-sm" id="appIdInput"
+                     placeholder="APP ID（16 位）">
             </div>
             <div class="col-md-6">
-              <input type="password" class="form-control form-control-sm" id="secretInput" placeholder="密钥（留空 = 不改）">
+              <input type="password" class="form-control form-control-sm" id="secretInput"
+                     placeholder="密钥（32 位，留空 = 不改）">
             </div>
           </div>
+          <!-- 凭据长度不对时在这里点明，而不是让人对着 52003 猜 -->
+          <div class="cred-hint" id="credHint" hidden></div>
           <div class="form-text">凭据存在服务端 <code>baidu_config.json</code>，不会发送到浏览器。</div>
         </div>
       </div>

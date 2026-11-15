@@ -159,12 +159,18 @@ async def api_config(request):
     """Report configuration state without ever returning the secret key."""
     cfg = _load_config()
     app_id, secret = tr.load_credentials(PLUGIN_DIR)
-    configured = bool(app_id and secret)
+    # 只看"非空"是不够的：踩过一次 app_id 只存了 7 位的坑，
+    # 那时顶栏照样显示「翻译已就绪」，直到真正翻译才报 52003。
+    # 百度 APP ID 是 16 位、密钥 32 位，长度不对就别报就绪。
+    configured = tr.credentials_look_valid(app_id, secret)
     return web.json_response({
         "root": cfg.get("root", ""),
         "recent_roots": cfg.get("recent_roots", []),
         "baidu_configured": configured,
+        # 让前端能提示"存了但格式不对"，而不是只给一个灰点
+        "baidu_has_creds": bool(app_id and secret),
         "baidu_app_id": app_id[:4] + "***" if app_id else "",
+        "baidu_app_id_len": len(app_id),
         "has_secret": bool(secret),
         "cache_entries": len(_get_cache()._data),
     })

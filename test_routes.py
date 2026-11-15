@@ -481,6 +481,15 @@ try:
     check("不含明文字段 secret_key", "secret_key" not in blob, blob[:150])
     check("仅返回是否已配置", "baidu_configured" in body, blob[:150])
 
+    # 凭据长度校验：踩过一次 app_id 只存 7 位的坑，顶栏照样显示「翻译已就绪」，
+    # 直到真正翻译才报 52003（错误信息里完全不提长度）。
+    print("   凭据长度校验")
+    check("标准长度通过", tr.credentials_look_valid("1234567890123456", "a" * 32))
+    check("7 位 app_id 被拒", not tr.credentials_look_valid("20xxxxx", "a" * 20))
+    check("空凭据被拒", not tr.credentials_look_valid("", ""))
+    check("缺密钥被拒", not tr.credentials_look_valid("1234567890123456", ""))
+    check("密钥短一位被拒", not tr.credentials_look_valid("1234567890123456", "a" * 31))
+
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

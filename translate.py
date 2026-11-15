@@ -51,6 +51,23 @@ def config_path(plugin_dir: str) -> str:
     return os.path.join(plugin_dir, "baidu_config.json")
 
 
+# 百度翻译的凭据长度是固定的。踩过一次坑：app_id 只存了 7 位、密钥 20 位，
+# 界面上照样显示「翻译已就绪」，真正翻译时才报 52003「未授权用户」。
+BAIDU_ID_LEN = 16
+BAIDU_SECRET_LEN = 32
+
+
+def credentials_look_valid(app_id: str, secret_key: str) -> bool:
+    """Whether the stored credentials at least have the right shape.
+
+    Only a length check — an invalid but correctly-sized credential still fails at
+    the API. This exists to catch paste truncation early, where the error message
+    (52003 "check your appid") says nothing about length.
+    """
+    return len(app_id) == BAIDU_ID_LEN and len(secret_key) == BAIDU_SECRET_LEN
+
+
+
 def load_credentials(plugin_dir: str) -> tuple[str, str]:
     path = config_path(plugin_dir)
     if not os.path.isfile(path):

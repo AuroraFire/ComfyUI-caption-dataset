@@ -372,8 +372,35 @@ async function loadConfig() {
   });
 
   const badge = document.getElementById('statBadge');
-  badge.textContent = cfg.baidu_configured ? '翻译已就绪' : '翻译未配置';
-  badge.className = 'badge ' + (cfg.baidu_configured ? 'text-bg-success' : 'text-bg-warning');
+  // 三种状态要分得开：未配置 / 存了但长度不对 / 已就绪。
+  // 之前只有前两种，凭据被贴成 7 位时顶栏仍显示「已就绪」，
+  // 直到翻译报 52003 才发现——错误信息里根本不提长度。
+  if (cfg.baidu_configured) {
+    badge.textContent = '翻译已就绪';
+    badge.className = 'badge text-bg-success';
+    badge.title = '百度翻译凭据状态：已配置';
+  } else if (cfg.baidu_has_creds) {
+    badge.textContent = '凭据格式异常';
+    badge.className = 'badge text-bg-danger';
+    badge.title = `已保存凭据但长度不对（APP ID ${cfg.baidu_app_id_len || 0} 位，应为 `
+      + `${BAIDU_ID_LEN} 位）——请到设置里重新粘贴完整值`;
+  } else {
+    badge.textContent = '翻译未配置';
+    badge.className = 'badge text-bg-warning';
+    badge.title = '百度翻译凭据状态：未配置';
+  }
+
+  // 格式异常时顺手把当前 app_id 的位数写进设置弹窗，用户一打开就知道哪里不对
+  const hint = document.getElementById('credHint');
+  if (hint) {
+    if (cfg.baidu_has_creds && !cfg.baidu_configured) {
+      hint.textContent = `已保存的 APP ID 只有 ${cfg.baidu_app_id_len || 0} 位，`
+        + `正常应为 ${BAIDU_ID_LEN} 位。请重新粘贴完整的 APP ID 和密钥。`;
+      hint.hidden = false;
+    } else {
+      hint.hidden = true;
+    }
+  }
 
   if (cfg.root) {
     // 必须 await：调用方紧接着要用 state.items（深链接按 stem 找图），
@@ -390,6 +417,30 @@ async function applyRoot(root) {
   await loadList();
 }
 
+/**
+ * 百度凭据格式校验。
+ *
+ * 踩过的坑：有人把不完整的值贴进 APP ID 框，保存后翻译报 52003「未授权用户」——
+ * 那条错误信息只说"检查 appid 是否正确"，完全不提长度，很难看出是粘贴少了。
+ * 百度 APP ID 是 16 位、密钥是 32 位，长度不对基本就是贴错了。
+ *
+ * 用警告而不是硬拦截：万一百度以后改格式，硬校验会把正常凭据也卡死。
+ */
+const BAIDU_ID_LEN = 16;
+const BAIDU_SECRET_LEN = 32;
+
+function checkBaiduCredentials(appId, secret) {
+  const problems = [];
+  // 密钥框留空表示"不修改"，不参与校验（界面上写了「留空 = 不改」）
+  if (appId && appId.length !== BAIDU_ID_LEN) {
+    problems.push(`APP ID 通常是 ${BAIDU_ID_LEN} 位，现在只有 ${appId.length} 位`);
+  }
+  if (secret && secret.length !== BAIDU_SECRET_LEN) {
+    problems.push(`密钥通常是 ${BAIDU_SECRET_LEN} 位，现在只有 ${secret.length} 位`);
+  }
+  return problems;
+}
+
 async function saveSettings() {
   const body = {
     root: document.getElementById('rootInput').value.trim(),
@@ -397,6 +448,19 @@ async function saveSettings() {
     secret_key: document.getElementById('secretInput').value.trim(),
   };
   const stateEl = document.getElementById('settingsState');
+
+  // 格式可疑就先问一句：贴错了直接保存，之后只会得到一句看不懂的 52003
+  const problems = checkBaiduCredentials(body.app_id, body.secret_key);
+  if (problems.length) {
+    const msg = '凭据看起来不完整：\n\n' + problems.join('\n')
+      + '\n\n可能是粘贴时漏了。仍要保存吗？';
+    if (!confirm(msg)) {
+      stateEl.textContent = '已取消保存';
+      stateEl.className = 'small text-warning me-auto';
+      return;
+    }
+  }
+
   try {
     const out = await api('/config', { method: 'POST', body: JSON.stringify(body) });
     stateEl.textContent = '已保存';

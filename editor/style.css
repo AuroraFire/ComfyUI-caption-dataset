@@ -538,6 +538,18 @@ body {
   font-weight: 600;
 }
 
+/* 凭据格式异常的提示条：红底，因为它会导致翻译完全不可用 */
+.cred-hint {
+  margin-top: .35rem;
+  padding: .35rem .5rem;
+  border-radius: 4px;
+  border: 1px solid #dc3545;
+  background: rgba(220, 53, 69, .12);
+  color: #dc3545;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 /* 弹窗里的原文预览：长句自动折行，带底色区分 */
 .replace-preview {
   padding: .45rem .6rem;
