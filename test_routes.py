@@ -481,6 +481,12 @@ try:
     check("不含明文字段 secret_key", "secret_key" not in blob, blob[:150])
     check("仅返回是否已配置", "baidu_configured" in body, blob[:150])
 
+    # 历史目录里的死链接要滤掉：点已删除的目录只会得到 404
+    print("   最近目录过滤")
+    check("不存在的目录不出现在 recent_roots",
+          all(os.path.isdir(r) for r in body.get("recent_roots", [])),
+          str(body.get("recent_roots")))
+
     # 凭据判据只看「是否非空」。
     # 曾经按 16/32 位做长度校验，结果一个真实可用的凭据是 17+20 位，
     # 界面因此误报「格式异常」，而那时翻译其实是通的。百度不承诺固定长度，

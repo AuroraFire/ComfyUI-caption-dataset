@@ -359,17 +359,35 @@ async function loadConfig() {
 
   const recentBox = document.getElementById('recentRoots');
   recentBox.textContent = '';
-  (cfg.recent_roots || []).forEach((r) => {
-    const b = document.createElement('button');
-    b.className = 'btn btn-sm btn-outline-secondary me-1 mb-1';
-    b.textContent = r.length > 42 ? '…' + r.slice(-40) : r;
-    b.title = r;
-    b.onclick = () => {
-      document.getElementById('rootInput').value = r;
-      applyRoot(r);
-    };
-    recentBox.append(b);
-  });
+
+  // 历史里排除当前目录：它已经在上面输入框里了，再列一遍只会让人以为
+  // 是"多出来的一个框"（实际截图里第一条就是当前 root，看着像重复输入）。
+  const current = (cfg.root || '').replace(/[\\/]+$/, '');
+  const others = (cfg.recent_roots || [])
+    .filter((r) => r.replace(/[\\/]+$/, '') !== current);
+
+  if (others.length) {
+    const label = document.createElement('div');
+    label.className = 'recent-label';
+    label.textContent = '最近使用：';
+    recentBox.append(label);
+
+    others.forEach((r) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn-sm btn-outline-secondary recent-chip';
+      b.textContent = shortPath(r);
+      b.title = r + '\n点击切换到这个目录';
+      b.onclick = () => {
+        document.getElementById('rootInput').value = r;
+        // 走完整的保存流程，不只是本地换一下：
+        // 只调 applyRoot 的话配置里 root 没变，下次打开弹窗输入框和实际
+        // 生效的目录会对不上（实测踩到过），刷新页面还会退回旧目录。
+        saveSettings();
+      };
+      recentBox.append(b);
+    });
+  }
 
   const badge = document.getElementById('statBadge');
   // 只有两种状态：配好了 / 没配。
@@ -436,6 +454,27 @@ function checkBaiduCredentials(appId, secret) {
     problems.push(`密钥只有 ${secret.length} 位，看起来像是没贴全`);
   }
   return problems;
+}
+
+/**
+ * 把长路径压成能区分开的样子。
+ *
+ * 原来固定取末 40 个字符，结果这两个目录都显示成 `…\kambo_v2`：
+ *   E:\Kiel\Desktop\Comfy\LoRA\train\kambo_v2
+ *   E:\Kiel\Desktop\Comfy\kambo\kambo_v2
+ * 末段相同、只有中间不同，所以保留"末段 + 倒数第二段的父级"，让区别露出来。
+ */
+function shortPath(p) {
+  const MAX = 40;
+  if (p.length <= MAX) return p;
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  if (parts.length >= 2) {
+    // 末两段：kambo\kambo_v2、train\kambo_v2 —— 足以区分同名的兄弟目录
+    const tail = '…\\' + parts.slice(-2).join('\\');
+    if (tail.length <= MAX) return tail;
+    return '…\\' + parts[parts.length - 1];
+  }
+  return '…' + p.slice(-(MAX - 1));
 }
 
 async function saveSettings() {
