@@ -616,17 +616,10 @@ function setupMagnifier(pane, stage, img) {
   const view = document.createElement('div');
   view.className = 'mag-view';
 
-  const label = document.createElement('span');
-  label.className = 'mag-zoom-label';
-
-  const btnOut = document.createElement('button');
-  btnOut.type = 'button';
-  btnOut.textContent = '−';
-  btnOut.title = '缩小倍率';
-  const btnIn = document.createElement('button');
-  btnIn.type = 'button';
-  btnIn.textContent = '+';
-  btnIn.title = '放大倍率';
+  // 面板里只放放大画面和一行说明；倍率控件在头部表头（固定不动的），
+  // 因为面板会随光标翻边，放在这里鼠标追不上。
+  const zoomTag = document.createElement('span');
+  zoomTag.className = 'mag-zoom-label';
 
   const hint = document.createElement('span');
   hint.className = 'mag-hint';
@@ -634,7 +627,7 @@ function setupMagnifier(pane, stage, img) {
 
   const bar = document.createElement('div');
   bar.className = 'mag-bar';
-  bar.append(btnOut, label, btnIn, hint);
+  bar.append(zoomTag, hint);
 
   const panel = document.createElement('div');
   panel.className = 'mag-panel';
@@ -649,6 +642,7 @@ function setupMagnifier(pane, stage, img) {
   stage.append(region);
 
   let lastEvent = null;   // 滚动、改倍率后用最后一次的鼠标位置重算
+  let lastCursorY = null; // 面板该贴上缘还是下缘，由光标在 pane 里的位置决定
   let enabled = state.magOn;
   let zoomIdx = MAG_ZOOMS.indexOf(state.magZoom);
   if (zoomIdx < 0) zoomIdx = 1;
@@ -657,20 +651,41 @@ function setupMagnifier(pane, stage, img) {
 
   function placePanel() {
     // pane 是 overflow:auto 的滚动容器，absolute 元素会跟着内容滚走；
-    // fixed + 每次按 pane 可视矩形重算，面板才能一直钉在 pane 可视区下缘
+    // fixed + 每次按 pane 可视矩形重算，面板才能一直钉在 pane 可视区里
     const r = pane.getBoundingClientRect();
     if (r.width < 60 || r.bottom < 0 || r.top > window.innerHeight) { hide(); return; }
+    const ph = panel.offsetHeight;
+    const topEdge = Math.round(r.top + 10);
+    const bottomEdge = Math.round(r.bottom - ph - 10);
+
+    // 面板要落在光标的另一半区，别压住正在看的地方。
+    // 光标在下半区就贴上缘，在上半区就贴下缘——看长图下部时这正是被挡的场景。
+    const cursorLow = lastCursorY != null && lastCursorY > r.top + r.height / 2;
+    let top = cursorLow ? topEdge : bottomEdge;
+
+    // 极端情况（pane 比面板高不了多少）两侧都会压着光标，退到更空的一侧
+    if (lastCursorY != null && lastCursorY >= top && lastCursorY <= top + ph) {
+      const spaceAbove = lastCursorY - r.top;
+      const spaceBelow = r.bottom - lastCursorY;
+      top = spaceAbove > spaceBelow ? topEdge : bottomEdge;
+    }
+
     panel.style.left = Math.round(r.left + r.width / 2 - panel.offsetWidth / 2) + 'px';
-    panel.style.top = Math.round(r.bottom - panel.offsetHeight - 10) + 'px';
+    panel.style.top = top + 'px';
   }
 
   function update(e) {
     if (!enabled || !img.naturalWidth) return;
+    lastCursorY = e.clientY;
     const r = img.getBoundingClientRect();
     const cx = e.clientX - r.left;
     const cy = e.clientY - r.top;
     // 光标落在图外（留白/滚动出去）就收起
     if (cx < 0 || cy < 0 || cx > r.width || cy > r.height) { hide(); return; }
+
+    // 光标越过 pane 中线时要换边。这里只管位置，不重算背景——
+    // placePanel 内部会按 lastCursorY 决定贴上缘还是下缘
+    placePanel();
 
     const z = MAG_ZOOMS[zoomIdx];
     const nw = img.naturalWidth, nh = img.naturalHeight;
@@ -699,6 +714,8 @@ function setupMagnifier(pane, stage, img) {
 
   function show(e) {
     if (!enabled) return;
+    // 先定光标位置再定位：placePanel 靠 lastCursorY 决定贴哪一边
+    lastCursorY = e.clientY;
     panel.hidden = false;
     placePanel();
     update(e);
@@ -708,21 +725,29 @@ function setupMagnifier(pane, stage, img) {
     panel.hidden = true;
     region.hidden = true;
     lastEvent = null;
+    lastCursorY = null;
   }
 
-  // 从图移到面板上（两者有重叠时）不算离开：面板还在用，别收
+  // 面板整体 pointer-events:none，光标穿过它仍算在图上，
+  // 所以只有真正离开 stage 才算离开
   function maybeHide(e) {
     const to = e.relatedTarget;
-    if (to && (panel.contains(to) || stage.contains(to))) return;
+    if (to && stage.contains(to)) return;
     hide();
   }
 
   function setZoom(idx) {
     zoomIdx = clamp(idx, 0, MAG_ZOOMS.length - 1);
     state.magZoom = MAG_ZOOMS[zoomIdx];
-    label.textContent = MAG_ZOOMS[zoomIdx] + '×';
-    btnOut.disabled = zoomIdx === 0;
-    btnIn.disabled = zoomIdx === MAG_ZOOMS.length - 1;
+    const text = MAG_ZOOMS[zoomIdx] + '×';
+    zoomTag.textContent = text;
+    // 头部的倍率显示和 +/- 按钮跟着同步；面板可能是隐藏的，两边都要更新
+    const headLabel = document.getElementById('magZoomLabel');
+    if (headLabel) headLabel.textContent = text;
+    const headOut = document.getElementById('btnMagOut');
+    const headIn = document.getElementById('btnMagIn');
+    if (headOut) headOut.disabled = zoomIdx === 0;
+    if (headIn) headIn.disabled = zoomIdx === MAG_ZOOMS.length - 1;
     if (lastEvent) update(lastEvent);
   }
 
@@ -730,13 +755,17 @@ function setupMagnifier(pane, stage, img) {
   function setOn(on) {
     enabled = !!on;
     if (!enabled) { hide(); return; }
-    if (lastEvent && !panel.hidden) { panel.hidden = false; placePanel(); update(lastEvent); }
+    if (lastEvent) { panel.hidden = false; placePanel(); update(lastEvent); }
+  }
+
+  // 头部 +/- 按钮：光标在图上时还能顺带刷新画面；不在图上就只改显示
+  function zoomBy(delta) {
+    setZoom(zoomIdx + delta);
   }
 
   stage.addEventListener('mouseenter', (e) => { lastEvent = e; show(e); }, { signal });
   stage.addEventListener('mousemove', (e) => { lastEvent = e; update(e); }, { signal });
   stage.addEventListener('mouseleave', maybeHide, { signal });
-  panel.addEventListener('mouseleave', maybeHide, { signal });
   // 滚动不冒泡，但 capture 能一并接到 pane 内滚动和页面滚动：
   // 光标没动、图动了，mouseleave 不会触发，必须按最后位置重算
   window.addEventListener('scroll', () => {
@@ -750,7 +779,7 @@ function setupMagnifier(pane, stage, img) {
     if (lastEvent) update(lastEvent);
   }, { signal });
 
-  // 滚轮调倍率：图片和面板都可。到顶/到底时不拦截，
+  // 滚轮调倍率：面板不吃鼠标，事件全落在图片上。到顶/到底时不拦截，
   // 让长图还能用滚轮滚动——否则 1× 和 4× 两端滚轮就彻底失灵了
   function wheelZoom(e) {
     if (!enabled) return;
@@ -761,14 +790,12 @@ function setupMagnifier(pane, stage, img) {
     setZoom(next);
   }
   stage.addEventListener('wheel', wheelZoom, { passive: false, signal });
-  panel.addEventListener('wheel', wheelZoom, { passive: false, signal });
-
-  btnOut.addEventListener('click', () => setZoom(zoomIdx - 1), { signal });
-  btnIn.addEventListener('click', () => setZoom(zoomIdx + 1), { signal });
+  // 面板整体 pointer-events:none，光标"穿过"它时仍算在图上，
+  // 所以滚轮事件自然会落到 stage，这里不必再挂面板
 
   setZoom(zoomIdx);
 
-  magApi = { setOn };
+  magApi = { setOn, zoom: zoomBy };
   magCleanup = () => { ac.abort(); panel.remove(); region.remove(); };
 }
 
@@ -1456,6 +1483,10 @@ function bindEvents() {
     if (magApi) magApi.setOn(state.magOn);
   };
   applyMagButton(document.getElementById('btnMag'));
+
+  // 倍率：按钮在固定表头里，不受面板翻边影响
+  document.getElementById('btnMagOut').onclick = () => { if (magApi) magApi.zoom(-1); };
+  document.getElementById('btnMagIn').onclick = () => { if (magApi) magApi.zoom(1); };
 
   document.getElementById('btnPrev').onclick = () => step(-1);
   document.getElementById('btnNext').onclick = () => step(1);

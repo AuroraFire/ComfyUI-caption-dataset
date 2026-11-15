@@ -79,9 +79,15 @@
         <div class="card-header py-1 d-flex align-items-center gap-2">
           <small class="fw-bold me-auto" id="imageTitle">图片</small>
           <small class="text-muted" id="imageDim"></small>
-          <!-- 放大镜开关：关掉后滚轮恢复成滚动图片，不再调倍率 -->
+          <!-- 放大镜：开关 + 倍率。倍率控件放在这张固定表头里，
+               不能放进悬浮面板——面板会随光标翻边，按钮会跑，点不中 -->
           <button class="btn btn-sm btn-outline-secondary btn-mag" id="btnMag"
                   title="放大镜开关">🔍</button>
+          <div class="btn-group btn-group-sm mag-zoom-group" id="magZoomGroup">
+            <button class="btn btn-outline-secondary" id="btnMagOut" title="缩小倍率">−</button>
+            <span class="btn btn-outline-secondary disabled mag-zoom-label" id="magZoomLabel">2×</span>
+            <button class="btn btn-outline-secondary" id="btnMagIn" title="放大倍率">+</button>
+          </div>
         </div>
         <div class="card-body p-2 image-pane" id="imagePane">
           <div class="text-muted small p-3">选择左侧文件后显示</div>
