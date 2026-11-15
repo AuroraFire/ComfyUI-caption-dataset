@@ -242,7 +242,7 @@ function applyMagButton(btn) {
   if (!btn) return;
   btn.classList.toggle('active', state.magOn);
   btn.title = state.magOn
-    ? '放大镜已开启：悬浮图片显示细节，滚轮调倍率（点击关闭）'
+    ? '放大镜已开启：悬浮图片显示细节，Alt+滚轮 调倍率（点击关闭）'
     : '放大镜已关闭（点击开启）';
 }
 
@@ -645,7 +645,7 @@ function setupMagnifier(pane, stage, img) {
 
   const hint = document.createElement('span');
   hint.className = 'mag-hint';
-  hint.textContent = '滚轮调倍率';
+  hint.textContent = 'Alt+滚轮 调倍率';
 
   const bar = document.createElement('div');
   bar.className = 'mag-bar';
@@ -810,13 +810,21 @@ function setupMagnifier(pane, stage, img) {
     if (lastEvent) update(lastEvent);
   }, { signal });
 
-  // 滚轮调倍率：面板不吃鼠标，事件全落在图片上。到顶/到底时不拦截，
-  // 让长图还能用滚轮滚动——否则 1× 和 4× 两端滚轮就彻底失灵了
+  // 滚轮调倍率：必须按 Alt。
+  //
+  // 之前是"能调就吃、到边界才放行"，那是个错误设计：倍率在中间几档时
+  // 滚轮完全滚不动长图，想往下看必须先滚到 1×，而界面上没有任何提示。
+  // 触控板更糟——两指滑动就是滚轮事件，想滚图会一路改倍率。
+  //
+  // 现在滚轮的语义唯一：不加修饰键 = 滚动容器，Alt+滚轮 = 调倍率。
+  // 不用 Ctrl 是因为那是浏览器的页面缩放，不该抢。
   function wheelZoom(e) {
-    if (!enabled) return;
-    const next = zoomIdx + (e.deltaY < 0 ? 1 : -1);
-    if (next < 0 || next > MAG_ZOOMS.length - 1) return;
+    if (!enabled || !e.altKey) return;
+    // 到上下限也拦下来：用户按着 Alt 显然是在调倍率，
+    // 这时让页面跟着滚一下反而突兀
     e.preventDefault();
+    const next = clamp(zoomIdx + (e.deltaY < 0 ? 1 : -1), 0, MAG_ZOOMS.length - 1);
+    if (next === zoomIdx) return;
     lastEvent = e;
     setZoom(next);
   }
@@ -1503,7 +1511,7 @@ function bindEvents() {
     translateRange(state.sentences.map((_, i) => i), true);
   };
 
-  // 放大镜开关：关掉后滚轮恢复成滚动图片
+  // 放大镜开关：关掉后不再悬浮出面板，Alt+滚轮 也不再调倍率
   document.getElementById('btnMag').onclick = (ev) => {
     state.magOn = !state.magOn;
     applyMagButton(ev.currentTarget);
