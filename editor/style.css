@@ -623,6 +623,21 @@ body {
   color: #fff;
 }
 
+/* 候选词里嵌的中文解释：小一号、淡一点，主次分明 */
+.suggest-chip .chip-zh {
+  margin-left: .3rem;
+  color: var(--ce-zh-text);
+  font-size: 11px;
+}
+
+/* 等价写法提示 */
+.suggest-aliases {
+  margin-top: .3rem;
+  font-size: 11.5px;
+  color: var(--ce-muted);
+  word-break: break-word;
+}
+
 /* 未保存标记在选中行上要更显眼：橙色 + 白描边。
  *
  * 之前选中行把橙点调成浅黄，理由是对比度 —— 代价是同一个状态出现两种颜色，

@@ -38,6 +38,32 @@
 
 凭据存在 `baidu_config.json`（已 gitignore），API 只返回是否已配置，不返回密钥。
 
+## 词库（`tagdict.py` + `data/`）
+
+替换弹窗里「这个词还能怎么说」和「打中文查英文」走本地 Danbooru 词库，离线可用。
+
+| 文件 | 内容 |
+|---|---|
+| `data/danbooru.csv` | 140,782 条 tag、类型、热度、别名（3.5MB） |
+| `data/Tags-zh-full-pack.csv` | 10,633 条中文对照（324KB） |
+
+- 来源：`a1111-sd-webui-tagcomplete` 的 tags 目录（从本机 `.disabled/ComfyUI-WebUI-Prompt-Bridge` 复制）
+- **首次搜索才加载**（实测 0.21s），不拖慢 ComfyUI 启动；之后全量驻留内存
+- 搜索 5ms；排序 = 正名前缀 → 别名前缀 → 正名包含 → 中文包含，同档按热度降序
+- 别名解析：`boobs` / `tits` / `breast` 都指向 `breasts`
+- 中文覆盖：**热度前 3000 的 tag 有 91.8% 带中文**，缺的是 `striped_clothes`、`^_^` 这类
+
+接口：
+
+```
+GET /caption-editor/api/tags/search?q=乳房&limit=12   # 中英文都行，自动判断
+GET /caption-editor/api/tags/lookup?name=boobs        # 单条精确 + 别名解析
+GET /caption-editor/api/tags/info                     # 词库规模
+```
+
+**只用于散文式字幕的用词辅助**，不是 WebUI 那种按逗号切 tag 的分块编辑器：
+本机数据集多数是完整英文句子（kambo_v2 60/60 全是散文），按逗号切会切成半截句子。
+
 ## 编辑器状态语义
 
 | 灯 | 含义 |
@@ -80,11 +106,13 @@
 # 用 ComfyUI 的 venv
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_editor.py
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_routes.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_tagdict.py
 ```
 
 `test_editor.py` 覆盖切句、缓存、百度签名、HTTP 错误路径、缓存管理；
-`test_routes.py` 覆盖路径越界防护、字幕读写、`.bak` 语义、译文管理接口、导出格式。
+`test_routes.py` 覆盖路径越界防护、字幕读写、`.bak` 语义、译文管理接口、导出格式；
+`test_tagdict.py` 覆盖词库加载、前缀搜索、中文搜索、别名解析、中文覆盖率、边界。
 
-两者都用假 client，不联网、不消耗百度额度。
+前两者用假 client，不联网、不消耗百度额度；`test_tagdict.py` 只读本地 CSV。
 
 `test_nodes.py` 需要一个已存在的测试目录 `kambo_test`，默认跑不起来是正常的。

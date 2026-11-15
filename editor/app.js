@@ -1300,11 +1300,16 @@ function openReplaceDialog(index, picked) {
   pendingReplace = { index, picked };
   document.getElementById('replaceOriginal').textContent = picked;
   document.getElementById('replaceOriginalZh').textContent = '';
+  // tooltip 也要清：上一轮的「Danbooru 热度」留着会挂到新词上
+  document.getElementById('replaceOriginalZh').title = '';
   // 清掉上一轮的输入辅助（候选、语言标记、回译）
   document.getElementById('replaceInputMode').textContent = '';
   document.getElementById('inputSuggest').textContent = '';
   document.getElementById('inputSuggestEmpty').hidden = true;
   document.getElementById('inputSuggestWrap').hidden = true;
+  // 上一轮的别名提示也要清，否则会挂在新的词下面
+  const aliasEl = document.getElementById('replaceAliases');
+  if (aliasEl) { aliasEl.textContent = ''; aliasEl.hidden = true; }
   const input = document.getElementById('replaceInput');
   input.value = '';
   renderSuggest([]);
@@ -1322,31 +1327,6 @@ function openReplaceDialog(index, picked) {
   }, { once: true });
 
   loadReplaceHelp(picked);
-}
-
-/**
- * 给替换弹窗补上「看不懂 / 不会写」这两步。
- *
- * - 选中词的中文意思：挂在「将把这段」右侧，先让人知道这词是什么
- * - 英文候选：拿中文意思反向查英文（百度 zh→en），给出能直接点的替换词。
- *   只靠反查会得到原词本身，所以额外去掉与原文相同的项。
- * - 输入框的中文回译：用户手打英文后显示它大概是什么意思，防止拼错或用错词
- *
- * 全部失败都不打扰用户：这个弹窗的主路径是「直接输入替换词」，
- * 辅助信息出不来就不显示，不要弹错误打断。
- */
-async function loadReplaceHelp(picked) {
-  const token = ++replaceToken;
-  const word = picked.trim();
-  if (!word) return;
-
-  // 1) 原文意思
-  translateOne(word, 'en', 'zh').then((zh) => {
-    if (token !== replaceToken || !zh) return;
-    document.getElementById('replaceOriginalZh').textContent = '≈ ' + zh;
-    // 2) 拿这个中文去反查英文候选
-    loadSuggestions(zh, token);
-  });
 }
 
 /**
@@ -1369,96 +1349,161 @@ function wordStem(w) {
 }
 
 /**
- * 常用替换同义词表。key 是归一化后的词干，value 是可直接替换的英文写法。
+ * 词库访问。后端有 14 万条 Danbooru tag + 1 万条中文对照，离线可用。
  *
- * 为什么需要它：百度反查「乳房」只会原样返回 breast，拿不到别的说法 ——
- * 而用户真正想要的是"换一种表达"。机器翻译在这里帮不上忙，
- * 只能给一份面向这类数据集的高频词表（人物/身体/姿态/画风）。
- * 覆盖不到的词就只显示中文意思，让用户自己写，不硬凑。
+ * 之前这里是一张手写的 34 词同义词表 —— 覆盖太窄，用户碰到表外的词什么也拿不到。
+ * 换成真实词库后，"这个词还能怎么说" 变成了 "这个前缀有哪些常见 tag"，
+ * 按 Danbooru 热度排序，用户点选即可。
  */
-const SYNONYM_TABLE = {
-  // 身体
-  breast: ['chest', 'bust', 'bosom'],
-  chest: ['upper body', 'torso'],
-  rear: ['buttocks', 'hindquarters', 'rump'],
-  butt: ['rear', 'rump', 'hindquarters'],
-  tail: ['tail tip', 'tail base'],
-  muzzle: ['snout', 'face'],
-  snout: ['muzzle'],
-  claw: ['talon'],
-  fur: ['pelt', 'coat'],
-  scale: ['scales'],
-  // 姿态 / 动作
-  nude: ['naked', 'undressed', 'bare'],
-  naked: ['nude', 'bare'],
-  lying: ['reclining', 'sprawled'],
-  kneeling: ['on her knees'],
-  sitting: ['seated'],
-  standing: ['upright'],
-  smile: ['grin', 'smirk'],
-  grin: ['smile', 'smirk'],
-  looking: ['gazing', 'staring'],
-  holding: ['gripping', 'clutching'],
-  // 外观
-  large: ['big', 'huge', 'massive'],
-  big: ['large', 'huge'],
-  small: ['tiny', 'little'],
-  slim: ['slender', 'lean'],
-  plump: ['curvy', 'full'],
-  shiny: ['glossy', 'glistening'],
-  glistening: ['shiny', 'glossy'],
-  wet: ['damp', 'soaked'],
-  // 场景
-  background: ['backdrop', 'setting'],
-  beach: ['shore', 'seaside'],
-  bed: ['mattress'],
-  // 画风
-  artwork: ['illustration', 'drawing'],
-  illustration: ['artwork', 'drawing'],
-  anime: ['manga style'],
-};
 
-/** 取某个词的同义词（排除与自身相同的），最多 n 个 */
-function synonymsOf(word, n = 4) {
-  const key = wordStem(word);
-  const list = SYNONYM_TABLE[key] || [];
-  return list.filter((w) => wordStem(w) !== key).slice(0, n);
-}
+// 搜索接口结果缓存。选中同一个词反复打开弹窗时不必每次都打后端。
+const tagSearchCache = new Map();
 
-async function loadSuggestions(zh, token) {
-  const wrap = document.getElementById('replaceSuggestWrap');
-  if (!zh) return;
-  const picked = pendingReplace?.picked || '';
-  const original = wordStem(picked);
-
-  // 同义词（本地表，立刻可用）先上屏，不用等网络
-  const local = synonymsOf(picked);
-  renderSuggest(local, '同义');
-  document.getElementById('replaceSuggestEmpty').hidden = local.length > 0;
-  wrap.hidden = false;
-
-  // 再用中文反查补充（可能为空，只用于在本地表没覆盖时兜底）
-  if (local.length) return;
-  const out = await translateMany([zh], 'zh', 'en');
-  if (token !== replaceToken) return;
-
-  const cands = out
-    .map((s) => (s || '').trim())
-    .filter((s) => s && wordStem(s) !== original)
-    // 只要单词或词组，不要整句：反查生僻词时常回来一长串解释，
-    // 拿它当替换候选没有意义（实测 countershaded → "Buried in the sun to block the sun"）
-    .filter((s) => s.split(/\s+/).length <= 4 && s.length <= 40)
-    .slice(0, 3);
-
-  if (cands.length) {
-    renderSuggest(cands, '反查');
-    document.getElementById('replaceSuggestEmpty').hidden = true;
+async function searchTags(q, limit = 12) {
+  const key = `${q}\u0000${limit}`;
+  if (tagSearchCache.has(key)) return tagSearchCache.get(key);
+  try {
+    const out = await api(`/tags/search?q=${encodeURIComponent(q)}&limit=${limit}`);
+    const items = Array.isArray(out.items) ? out.items : [];
+    // 缓存上限兜底：弹窗里可能来回试很多词，别让它无限涨
+    if (tagSearchCache.size > 200) tagSearchCache.clear();
+    tagSearchCache.set(key, items);
+    return items;
+  } catch {
+    return [];
   }
 }
 
-/** 选中词的同义词候选。点一下填入输入框 —— 统一走 fillReplaceInput。 */
-function renderSuggest(words) {
-  renderChips(document.getElementById('replaceSuggest'), words, fillReplaceInput);
+async function lookupTag(name) {
+  try {
+    const out = await api(`/tags/lookup?name=${encodeURIComponent(name)}`);
+    return out.found ? out.item : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 选中词的辅助信息。
+ *
+ * 1. 先用词库查这个词本身：命中就显示它的中文解释和热度，
+ *    顺便列出同前缀的常见 tag（breasts 会带出 breasts_out / breast_press 等）。
+ * 2. 词库里没有（散文里的普通词、拼写变体），退回机器翻译给个中文意思。
+ */
+async function loadReplaceHelp(picked) {
+  const token = ++replaceToken;
+  const word = picked.trim();
+  if (!word) return;
+
+  // 词库能直接命中就省一次翻译调用
+  const hit = await lookupTag(word);
+  if (token !== replaceToken) return;
+
+  if (hit) {
+    const zh = document.getElementById('replaceOriginalZh');
+    zh.textContent = hit.zh ? `≈ ${hit.zh}` : '';
+    zh.title = `Danbooru tag · 热度 ${hit.count.toLocaleString()}`
+      + (hit.category ? ` · ${hit.category}` : '');
+    await loadTagSuggestions(word, token, hit);
+    return;
+  }
+
+  // 词库没有 → 用机器翻译给个意思，再用中文反查英文候选。
+  // tooltip 必须清掉：上面那次命中的热度会留在 title 上，
+  // 让人以为这个词也是 Danbooru tag（实测 countershaded 挂着 breasts 的热度）。
+  const zhEl = document.getElementById('replaceOriginalZh');
+  zhEl.title = '机器翻译，仅供参考';
+  const zhText = await translateOne(word, 'en', 'zh');
+  if (token !== replaceToken) return;
+  if (zhText) {
+    zhEl.textContent = '≈ ' + zhText;
+    await loadFallbackSuggestions(zhText, word, token);
+  }
+  document.getElementById('replaceSuggestWrap').hidden = false;
+  document.getElementById('replaceSuggestEmpty').hidden =
+    document.querySelectorAll('#replaceSuggest .suggest-chip').length > 0;
+}
+
+/**
+ * 词库命中的候选列表。
+ *
+ * 除了「同前缀的兄弟 tag」，还加一条「该词的所有别名」——
+ * boobs / tits 这类写法在数据里也很常见，知道别名有助于读懂别人的字幕。
+ */
+async function loadTagSuggestions(word, token, hit) {
+  const wrap = document.getElementById('replaceSuggestWrap');
+  const items = await searchTags(word, 10);
+  if (token !== replaceToken) return;
+
+  const original = wordStem(word);
+  const siblings = items
+    .map((i) => i.name)
+    .filter((n) => n && wordStem(n) !== original)
+    .slice(0, 6);
+
+  renderSuggest(siblings, items);
+  wrap.hidden = false;
+  document.getElementById('replaceSuggestEmpty').hidden = siblings.length > 0;
+
+  // 别名提示：这些写法等价于当前词
+  if (hit.aliases && hit.aliases.length) {
+    const al = document.getElementById('replaceAliases');
+    if (al) {
+      al.textContent = '同义写法：' + hit.aliases.slice(0, 8).join('、');
+      al.hidden = false;
+    }
+  }
+}
+
+/** 词库没收的词：用机器译文反查，再过滤掉整句解释 */
+async function loadFallbackSuggestions(zhText, word, token) {
+  const wrap = document.getElementById('replaceSuggestWrap');
+  const out = await translateMany([zhText], 'zh', 'en');
+  if (token !== replaceToken) return;
+
+  const original = wordStem(word);
+  const cands = out
+    .map((s) => (s || '').trim())
+    .filter((s) => s && wordStem(s) !== original)
+    // 只要单词或词组：反查生僻词常回来一整句解释
+    // （实测 countershaded → "Buried in the sun to block the sun"）
+    .filter((s) => s.split(/\s+/).length <= 4 && s.length <= 40)
+    .slice(0, 3);
+
+  renderSuggest(cands, null);
+  wrap.hidden = false;
+  document.getElementById('replaceSuggestEmpty').hidden = cands.length > 0;
+}
+
+/** 选中词的候选。点一下填入输入框 —— 统一走 fillReplaceInput。 */
+function renderSuggest(words, metaItems) {
+  const box = document.getElementById('replaceSuggest');
+  box.textContent = '';
+  const byName = new Map();
+  (metaItems || []).forEach((m) => byName.set(m.name, m));
+
+  words.forEach((w) => {
+    const m = byName.get(w);
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'suggest-chip';
+    b.textContent = w;
+    // 有热度/中文就带上，帮用户判断哪个更常见
+    if (m) {
+      b.title = [m.zh || '', m.count ? `热度 ${m.count.toLocaleString()}` : '']
+        .filter(Boolean).join(' · ') || '填入替换框';
+      if (m.zh) {
+        const z = document.createElement('span');
+        z.className = 'chip-zh';
+        z.textContent = m.zh;
+        b.append(z);
+      }
+    } else {
+      b.title = '填入替换框';
+    }
+    b.onclick = () => fillReplaceInput(w);
+    box.append(b);
+  });
 }
 
 /** 把候选词填进输入框，并重新跑一遍输入辅助（英文会显示中文回译） */
@@ -1526,13 +1571,21 @@ function loadInputHelp() {
     wrap.hidden = false;
     inputHelpTimer = setTimeout(async () => {
       const token = replaceToken;
-      const en = await translateOne(text, 'zh', 'en');
+      // 先用词库按中文找：这是最直接的一条路（乳房 → breasts 及同前缀的 tag）
+      const dictHits = await searchTags(text, 12);
       if (token !== replaceToken) return;
       if (document.getElementById('replaceInput').value.trim() !== text) return;
-      // 机器翻译只会给一个答案，再用同义词表展开成「还能怎么说」
-      const candidates = dedupe(expandEnglish(en));
-      renderChips(chipsBox, candidates, fillReplaceInput);
-      emptyEl.hidden = candidates.length > 0;
+
+      if (dictHits.length) {
+        showInputChips(dictHits.map((i) => i.name), dictHits);
+      } else {
+        // 词库没收录这个中文说法，退回机器翻译
+        const en = await translateOne(text, 'zh', 'en');
+        if (token !== replaceToken) return;
+        if (document.getElementById('replaceInput').value.trim() !== text) return;
+        const names = dedupe(expandEnglish(en));
+        showInputChips(names, names.map((n) => ({ name: n })));
+      }
     }, 600);
   } else {
     // 英文 → 回一句中文，帮用户确认没写错
@@ -1548,6 +1601,34 @@ function loadInputHelp() {
   }
 }
 
+/** 输入框候选统一渲染：带中文和热度，点一下填入 */
+function showInputChips(names, metaItems) {
+  const box = document.getElementById('inputSuggest');
+  const emptyEl = document.getElementById('inputSuggestEmpty');
+  const byName = new Map();
+  (metaItems || []).forEach((m) => byName.set(m.name, m));
+
+  box.textContent = '';
+  names.forEach((w) => {
+    const m = byName.get(w) || {};
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'suggest-chip';
+    b.textContent = w;
+    b.title = [m.zh || '', m.count ? `热度 ${m.count.toLocaleString()}` : '']
+      .filter(Boolean).join(' · ') || '填入替换框';
+    if (m.zh) {
+      const z = document.createElement('span');
+      z.className = 'chip-zh';
+      z.textContent = m.zh;
+      b.append(z);
+    }
+    b.onclick = () => fillReplaceInput(w);
+    box.append(b);
+  });
+  emptyEl.hidden = names.length > 0;
+}
+
 /**
  * 把机器译出的英文再展开成候选。
  *
@@ -1555,13 +1636,14 @@ function loadInputHelp() {
  * 所以拿这个英文去查同义词表：butt → rear / rump / hindquarters。
  * 表里没有就只返回原译，不硬凑。
  */
+/**
+ * 机器译出的英文只做保守扩展。
+ *
+ * 原来靠手写同义词表展开，现在表已删（词库接管了这条路），
+ * 所以这里只把原词返回；真正"还能怎么说"由 searchTags 从 14 万条词库里给。
+ */
 function expandEnglish(en) {
-  if (!en) return [];
-  const key = wordStem(en);
-  // 整句（多词）不做同义词扩展，那些是短语不是词条
-  if (en.trim().split(/\s+/).length > 1) return [en];
-  const syns = (SYNONYM_TABLE[key] || []).slice(0, 3);
-  return [en, ...syns];
+  return en ? [en] : [];
 }
 
 function dedupe(list) {
@@ -1931,10 +2013,14 @@ function bindEvents() {
   });
   // 输入框：打中文给英文候选，打英文回一句中文
   document.getElementById('replaceInput').addEventListener('input', loadInputHelp);
-  // 候选词刷新：反查结果不理想时手动重试
+  // 候选词刷新：重新按选中词查一遍词库
   document.getElementById('btnSuggestRefresh').onclick = () => {
-    const zh = document.getElementById('replaceOriginalZh').textContent.replace(/^≈\s*/, '');
-    if (zh) loadSuggestions(zh, ++replaceToken);
+    const picked = pendingReplace?.picked;
+    if (picked) {
+      // 清掉缓存让这次一定打到后端（用户点刷新通常就是因为结果不对）
+      tagSearchCache.clear();
+      loadReplaceHelp(picked);
+    }
   };
   // 关掉弹窗就作废在途的翻译，避免它们回来时往已关闭的弹窗里塞内容
   document.getElementById('replaceModal').addEventListener('hidden.bs.modal', () => {

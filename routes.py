@@ -23,6 +23,7 @@ import time
 from aiohttp import web
 
 from . import translate as tr
+from . import tagdict as td
 from .nodes import IMAGE_EXTS
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -179,10 +180,55 @@ async def api_config(request):
     })
 
 
+# --------------------------------------------------------------------------- #
+# 词库（Danbooru）
+#
+# 编辑器里点词之后的「还能怎么说」，以及打中文查英文，都走这两个接口。
+# 词库在 data/ 下离线可用，首次搜索才加载（实测 0.15s），不拖慢启动。
+# --------------------------------------------------------------------------- #
+
+async def api_tags_search(request):
+    """按英文前缀/子串搜 tag，也可用中文搜。
+
+    q 的语言不靠前端判断：含中日韩字符就查中文列，否则查英文名。
+    结果按「匹配程度 → Danbooru 热度」排序，常见的词排在前面。
+    """
+    q = (request.query.get("q") or "").strip()
+    try:
+        limit = int(request.query.get("limit") or 20)
+    except ValueError:
+        limit = 20
+    if not q:
+        return web.json_response({"items": [], "total": 0})
+
+    has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in q)
+    items = (td.DICT.search_chinese(q, limit) if has_cjk
+             else td.DICT.search(q, limit))
+    return web.json_response({
+        "items": items,
+        "total": td.DICT.size,
+        "mode": "zh" if has_cjk else "en",
+    })
+
+
+async def api_tags_lookup(request):
+    """查某个词的确切信息（含别名解析）。
+
+    前端点中一个词时用它拿中文解释：boobs / tits 都会解析成 breasts。
+    """
+    name = (request.query.get("name") or "").strip()
+    item = td.DICT.get(name) if name else None
+    return web.json_response({"item": item, "found": item is not None})
+
+
+async def api_tags_info(request):
+    """词库规模，用来在界面上显示「已加载 14 万条」。"""
+    return web.json_response({"size": td.DICT.size})
+
+
 async def api_save_config(request):
     body = await request.json()
     cfg = _load_config()
-
     root = str(body.get("root") or "").strip().strip('"')
     if root:
         root = os.path.abspath(root)
@@ -655,6 +701,9 @@ ROUTES = [
     ("GET", "/caption-editor/web/{name:.+}", static),
     ("GET", "/caption-editor/api/config", api_config),
     ("POST", "/caption-editor/api/config", api_save_config),
+    ("GET", "/caption-editor/api/tags/search", api_tags_search),
+    ("GET", "/caption-editor/api/tags/lookup", api_tags_lookup),
+    ("GET", "/caption-editor/api/tags/info", api_tags_info),
     ("GET", "/caption-editor/api/list", api_list),
     ("GET", "/caption-editor/api/image", api_image),
     ("GET", "/caption-editor/api/thumb", api_thumb),

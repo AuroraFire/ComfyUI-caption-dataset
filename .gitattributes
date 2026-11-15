@@ -6,3 +6,8 @@
 *.jpg binary
 *.safetensors binary
 *.pyc binary
+
+# 词库 CSV 保持原样。上游这两个文件是 CRLF，若被 text=auto 转成 LF，
+# 3.9MB 的只读数据会在每次 checkout 后整体显示为修改，git 历史里全是噪声。
+# 它们没有任何需要文本合并的场景。
+*.csv binary

@@ -205,9 +205,9 @@
       <div class="modal-body">
         <div class="d-flex align-items-center gap-2 mb-1">
           <div class="small text-muted">将把这段：</div>
-          <!-- 选中词的机器译文。用户常常看不懂选中的词，先给个意思再决定换不换 -->
-          <span class="replace-hint" id="replaceOriginalZh"
-                title="机器翻译，仅供参考；生僻词可能译错"></span>
+          <!-- 选中词的译文。命中词库时显示 Danbooru 中文+热度，
+               否则是机器翻译（title 会说明来源） -->
+          <span class="replace-hint" id="replaceOriginalZh"></span>
         </div>
         <div class="replace-preview mb-2" id="replaceOriginal"></div>
 
@@ -223,6 +223,8 @@
             </span>
           </div>
           <div class="suggest-chips" id="replaceSuggest"></div>
+          <!-- 等价写法：boobs / tits 都等于 breasts -->
+          <div class="suggest-aliases" id="replaceAliases" hidden></div>
         </div>
 
         <div class="small text-muted mb-1 d-flex align-items-center gap-1">
