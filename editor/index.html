@@ -59,11 +59,13 @@
           <small class="text-muted" id="fileCount"></small>
         </div>
 
-        <!-- 搜索 + 视图切换：搜索框常驻，60 张里靠编号找图太费劲 -->
+        <!-- 搜索 + 视图切换：搜索框常驻，60 张里靠编号找图太费劲。
+             现在同时搜字幕正文（词首匹配）和编号，中文也行。 -->
         <div class="file-toolbar">
           <div class="input-group input-group-sm">
             <input type="search" class="form-control form-control-sm" id="fileSearch"
-                   placeholder="搜索编号…" autocomplete="off">
+                   placeholder="搜编号或字幕内容…" autocomplete="off"
+                   title="按编号或字幕正文过滤；中文会先翻成英文再搜（词首匹配）">
             <button class="btn btn-outline-secondary" id="btnThumbToggle"
                     title="切换缩略图/列表视图">▦</button>
           </div>

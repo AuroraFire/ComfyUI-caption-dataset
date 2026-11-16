@@ -498,6 +498,92 @@ try:
     check("只有 app_id 不算配置", not tr.credentials_look_valid("1234567890123456", ""))
     check("只有密钥不算配置", not tr.credentials_look_valid("", "a" * 32))
 
+    print("\n10. 以文搜图")
+
+    # 词首匹配：tail 命中 tails / tail_raised，不命中 retail / detail；
+    # search 不能命中 research——没有 lookbehind 时这里会全错。
+    sample = ("kambo lies prone, her tongue out, tail_raised. "
+              "A retail detail; research notes.")
+    check("词首命中 tail_raised 且不碰 retail/detail",
+          routes.match_english(sample, "tail")[0] == 1,
+          str(routes.match_english(sample, "tail")))
+    check("复数 tails 也命中",
+          routes.match_english("her tails flick", "tail")[0] == 1,
+          str(routes.match_english("her tails flick", "tail")))
+    check("search 不命中 research",
+          routes.match_english("research notes", "search")[0] == 0,
+          str(routes.match_english("research notes", "search")))
+    check("大小写不敏感",
+          routes.match_english(sample, "TONGUE")[0] == 1,
+          str(routes.match_english(sample, "TONGUE")))
+    check("短语退化成子串匹配",
+          routes.match_english(sample, "her tongue")[0] == 1,
+          str(routes.match_english(sample, "her tongue")))
+    check("无匹配时返回 -1 起止", routes.match_english(sample, "zebra") == (0, -1, -1),
+          str(routes.match_english(sample, "zebra")))
+
+    # 片段会被塞进 DOM，必须单行且带省略号边界
+    snip = routes.make_snippet(sample, sample.index("tongue"), sample.index("tongue") + 6,
+                               pad=10)
+    check("片段压成单行", "\n" not in snip, repr(snip))
+    check("片段两侧有省略号", snip.startswith("…") and snip.endswith("…"), repr(snip))
+
+    # 路由本身
+    cache_backup = routes.CACHE_FILE
+    routes.CACHE_FILE = os.path.join(tmp, "search_cache.jsonl")
+    routes._cache = None
+    try:
+        with open(os.path.join(dataset, "003.txt"), "w", encoding="utf-8") as f:
+            f.write("A zebra stands in the grass. Her tongue flicks.")
+        cache = routes._get_cache()
+        cache.put_source("A zebra stands in the grass.", "en", "zh", "斑马站在草地里。")
+
+        # 英文正文
+        status, body, err = call(routes.api_search,
+                                 FakeRequest({"root": dataset, "q": "zebra"}))
+        check("英文搜索 200", status == 200, f"{status} {err}")
+        check("英文命中 003", body.get("stems") == ["003"], str(body.get("stems")))
+        check("命中带片段", bool(body["items"][0].get("snippet")),
+              str(body["items"][0]))
+
+        # 编号仍然能搜（原来的能力不能丢）
+        status, body, err = call(routes.api_search,
+                                 FakeRequest({"root": dataset, "q": "001"}))
+        check("编号搜索仍可用", "001" in (body.get("stems") or []),
+              str(body.get("stems")))
+
+        # 中文走缓存反查。没配凭据时不能 500，还要说清楚为什么覆盖不全。
+        plugin_backup = routes.PLUGIN_DIR
+        routes.PLUGIN_DIR = tmp   # tmp 下没有 baidu_config.json
+        try:
+            status, body, err = call(routes.api_search,
+                                     FakeRequest({"root": dataset, "q": "斑马"}))
+            check("中文搜索 200（无凭据）", status == 200, f"{status} {err}")
+            check("中文缓存反查命中 003", body.get("stems") == ["003"],
+                  str(body.get("stems")))
+            check("无凭据时标注 en_source",
+                  body.get("en_source") == "no_credentials", str(body.get("en_source")))
+            check("中文命中带回英文原句",
+                  "zebra" in (body["items"][0].get("snippet") or ""),
+                  str(body["items"][0].get("snippet")))
+        finally:
+            routes.PLUGIN_DIR = plugin_backup
+
+        # 空查询直接回空表，不要扫描目录
+        status, body, err = call(routes.api_search,
+                                 FakeRequest({"root": dataset, "q": "  "}))
+        check("空查询返回空", status == 200 and body.get("items") == [],
+              str(body)[:80])
+
+        # 搜不到的词不能报错
+        status, body, err = call(routes.api_search,
+                                 FakeRequest({"root": dataset, "q": "nonexistentword"}))
+        check("无命中返回空列表", status == 200 and body.get("items") == [],
+              str(body)[:80])
+    finally:
+        routes.CACHE_FILE = cache_backup
+        routes._cache = None
+
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

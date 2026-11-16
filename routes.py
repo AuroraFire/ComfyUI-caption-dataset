@@ -265,6 +265,161 @@ async def api_list(request):
     })
 
 
+# --------------------------------------------------------------------------- #
+# 以文搜图
+# --------------------------------------------------------------------------- #
+
+# 匹配时可以向前/向后各带这么多字符做上下文。60 字够看出是哪一句，
+# 再长左栏那点宽度也就是一行省略号。
+_SNIPPET_PAD = 45
+
+
+def word_prefix_re(q: str) -> re.Pattern:
+    """词首匹配：``tail`` 命中 tail / tails / tail_raised，不命中 retail / detail。
+
+    前面那个 lookbehind 是关键——没有它 ``search`` 会命中 ``research``，
+    用户搜什么都能出一堆无关图，比搜不到更糟。后面允许任意字母数字续接，
+    所以复数和下划线连接的 tag 都能覆盖。
+    """
+    return re.compile(r"(?<![a-z0-9])" + re.escape(q) + r"[a-z0-9'’\-]*",
+                      re.IGNORECASE)
+
+
+def match_english(text: str, q: str) -> tuple[int, int, int]:
+    """Return (hits, first_start, first_end); start/end are -1 when nothing matched.
+
+    单词走词首匹配；含空格的短语（中文查询机器翻译出来的）退化成忽略大小写的
+    子串匹配——把一句译文的每个词都要求词首命中，条件过严，几乎必然搜不到。
+    """
+    q = (q or "").strip()
+    if not q or not text:
+        return 0, -1, -1
+    rx = re.compile(re.escape(q), re.IGNORECASE) if re.search(r"\s", q) else word_prefix_re(q)
+    first = rx.search(text)
+    if first is None:
+        return 0, -1, -1
+    return len(rx.findall(text)), first.start(), first.end()
+
+
+def make_snippet(text: str, start: int, end: int, pad: int = _SNIPPET_PAD) -> str:
+    """One-line excerpt around a match, trimmed to word boundaries where possible."""
+    if start < 0:
+        return ""
+    lo, hi = max(0, start - pad), min(len(text), end + pad)
+    if lo > 0:
+        sp = text.rfind(" ", lo, start)
+        if sp != -1:
+            lo = sp + 1
+    if hi < len(text):
+        sp = text.find(" ", hi)
+        if sp != -1:
+            hi = sp
+    body = text[lo:hi].strip()
+    # 换行在左栏里会撑成两行，压成单行空格
+    body = re.sub(r"\s+", " ", body)
+    return ("…" if lo > 0 else "") + body + ("…" if hi < len(text) else "")
+
+
+def _read_caption(root: str, stem: str) -> str:
+    try:
+        with open(os.path.join(root, stem + ".txt"), encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+async def api_search(request):
+    """以文搜图：按字幕正文或编号过滤当前数据集。
+
+    词首匹配英文原文；中文查询走两条路取并集——
+      ① 缓存反查：句子翻过中文才能命中（覆盖不全，但要即时）
+      ② 先把这个中文词翻成英文，再去搜英文原文（没翻译过的图也能搜到）
+    """
+    root = _dataset_root(request)
+    q = (request.query.get("q") or "").strip()
+    items = _pair(root)
+    if not q:
+        return web.json_response({"ok": True, "q": "", "mode": "none",
+                                  "items": [], "scanned": len(items)})
+
+    has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in q)
+    ql = q.lower()
+
+    # 中文查询先翻成英文。翻不出来（没配凭据/超额）就只走缓存反查，
+    # 并在响应里说清楚，免得让人以为「真的一张都没有」。
+    en_query, en_source = "", None
+    if has_cjk:
+        app_id, secret = tr.load_credentials(PLUGIN_DIR)
+        if app_id and secret:
+            try:
+                res = await tr.translate_sentences([q], app_id, secret, _get_cache(),
+                                                   from_lang="zh", to_lang="en")
+                if res and res[0] and not res[0].get("error"):
+                    en_query = (res[0].get("translated") or "").strip()
+                    en_source = "machine"
+            except Exception:  # noqa: BLE001 - 搜索不能因为翻译挂了就 500
+                en_query = ""
+        else:
+            en_source = "no_credentials"
+    else:
+        en_query = q
+
+    out = []
+    for it in items:
+        stem = it["stem"]
+        # 编号命中：原来的按编号找图能力必须保留，一个框同时干两件事
+        stem_hit = ql in stem.lower()
+
+        text = _read_caption(root, stem)
+        en_hits, en_start, en_end = match_english(text, en_query)
+
+        zh_hits = 0
+        zh_first = None
+        if has_cjk and text:
+            for sent in tr.split_sentences(text):
+                zh = _get_cache().get(sent, "en", "zh")
+                if zh and q in zh:
+                    zh_hits += 1
+                    if zh_first is None:
+                        zh_first = (sent, zh)
+
+        if not (stem_hit or en_hits or zh_hits):
+            continue
+
+        if en_hits:
+            snippet, field, zh_text = make_snippet(text, en_start, en_end), "en", ""
+        elif zh_hits:
+            # 命中的是中文，但仍然把对应的英文原句给出来——
+            # 中文只是校对辅助，源头在英文，用户要能看见到底哪句匹配了。
+            snippet, field, zh_text = zh_first[0], "zh", zh_first[1]
+        else:
+            snippet, field, zh_text = "", "name", ""
+
+        out.append({
+            "stem": stem,
+            "image": it["image"],
+            "has_caption": it["has_caption"],
+            "backed_up": it["backed_up"],
+            "caption_mtime": it["caption_mtime"],
+            "caption_size": it["caption_size"],
+            "hits": en_hits + zh_hits + (1 if stem_hit and not (en_hits or zh_hits) else 0),
+            "field": field,
+            "snippet": snippet,
+            "zh": zh_text,
+        })
+
+    return web.json_response({
+        "ok": True,
+        "q": q,
+        "mode": "zh" if has_cjk else "en",
+        "en_query": en_query,
+        "en_source": en_source,
+        "items": out,
+        "scanned": len(items),
+        "stems": [o["stem"] for o in out],
+    })
+
+
 async def api_image(request):
     root = _dataset_root(request)
     name = request.query.get("name") or ""
@@ -705,6 +860,8 @@ ROUTES = [
     ("GET", "/caption-editor/api/tags/lookup", api_tags_lookup),
     ("GET", "/caption-editor/api/tags/info", api_tags_info),
     ("GET", "/caption-editor/api/list", api_list),
+    # 以文搜图：就地过滤文件列表用
+    ("GET", "/caption-editor/api/search", api_search),
     ("GET", "/caption-editor/api/image", api_image),
     ("GET", "/caption-editor/api/thumb", api_thumb),
     ("GET", "/caption-editor/api/caption", api_caption_get),

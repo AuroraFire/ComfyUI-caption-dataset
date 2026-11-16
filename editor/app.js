@@ -30,6 +30,12 @@ const state = {
   // 文件列表的搜索词与视图模式（缩略图 / 纯列表）
   fileQuery: '',
   thumbMode: true,
+  // 以文搜图的结果。null = 还没查（此时退回本地按编号过滤），
+  // Map 的键是 stem，值是含命中片段的那条记录。
+  searchHits: null,
+  searchByStem: null,
+  searchMeta: null,
+  searchSeq: 0,
   // 放大镜：开关状态 + 倍率（相对原图的像素倍数）。两者都跨图保持
   magOn: true,
   magZoom: 2,
@@ -520,6 +526,11 @@ async function loadList() {
   if (!state.root) return;
   const listEl = document.getElementById('fileList');
   listEl.innerHTML = '<div class="p-3 text-muted small">加载中…</div>';
+  // 换目录后搜索结果是上一个目录的，必须作废，否则新目录会显示旧目录的命中集
+  state.searchHits = null;
+  state.searchByStem = null;
+  state.searchMeta = null;
+  state.searchSeq += 1;
   try {
     const data = await api(`/list?root=${encodeURIComponent(state.root)}`);
     state.items = data.items;
@@ -531,6 +542,8 @@ async function loadList() {
       `${data.stats.captioned}/${data.stats.total} 已标注`;
 
     renderFileList();
+    // 有搜索词的话，列表换完要重新搜一遍（新目录、新正文）
+    if (state.fileQuery.trim()) scheduleSearch();
   } catch (e) {
     listEl.innerHTML = '';
     const err = document.createElement('div');
@@ -540,10 +553,18 @@ async function loadList() {
   }
 }
 
-/** 按当前搜索词过滤后的条目。搜索只匹配编号，不做模糊匹配。 */
+/** 按当前搜索词过滤后的条目。
+ *
+ * 有服务端结果（searchHits）就以它为准：编号命中或正文命中都算，顺序沿用
+ * state.items 的原有排序，避免搜一次就把列表顺序打乱。
+ * 还没查回来（null）时先按编号本地过滤，保持输入时的即时反馈。
+ */
 function visibleItems() {
   const q = state.fileQuery.trim().toLowerCase();
   if (!q) return state.items;
+  if (state.searchHits) {
+    return state.items.filter((i) => state.searchHits.has(i.stem));
+  }
   return state.items.filter((i) => i.stem.toLowerCase().includes(q));
 }
 
@@ -557,7 +578,7 @@ function renderFileList() {
   // 过滤提示：只在有搜索词时出现，避免常态占位
   const hintEl = document.getElementById('fileFilterHint');
   if (state.fileQuery.trim()) {
-    hintEl.textContent = `匹配 ${items.length} / ${state.items.length}`;
+    hintEl.textContent = filterHintText(items.length);
     hintEl.classList.add('active');
   } else {
     hintEl.textContent = '';
@@ -579,11 +600,88 @@ function renderFileList() {
   items.forEach((item) => listEl.append(buildFileRow(item)));
 }
 
+/** 过滤提示的文案。中文查询要把「覆盖不全」这件事讲明白，
+ * 否则用户搜「舌头」只出 2 张，会以为数据集里就只有 2 张。 */
+function filterHintText(matched) {
+  const total = state.items.length;
+  const meta = state.searchMeta;
+  if (!meta || meta.q !== state.fileQuery.trim()) {
+    return `匹配 ${matched} / ${total}`;
+  }
+  if (meta.mode !== 'zh') return `匹配 ${matched} / ${total}`;
+  if (meta.en_source === 'no_credentials') {
+    return `中文仅覆盖已翻译的句子 · 匹配 ${matched} / ${total}`;
+  }
+  if (meta.en_query) {
+    return `中文 + 英文「${meta.en_query}」· 匹配 ${matched} / ${total}`;
+  }
+  return `中文仅覆盖已翻译的句子 · 匹配 ${matched} / ${total}`;
+}
+
+/** 搜服务端。输入防抖 260ms，中文查询会走一次翻译，别按键就发请求。 */
+let searchTimer = null;
+function scheduleSearch() {
+  clearTimeout(searchTimer);
+  const q = state.fileQuery.trim();
+  if (!q) {
+    state.searchHits = null;
+    state.searchByStem = null;
+    state.searchMeta = null;
+    state.searchSeq += 1;   // 作废在途请求
+    renderFileList();
+    // 清空搜索要把右侧的橙色一起撤掉，否则高亮会挂在一个已经不作数的查询上
+    if (state.sentences.length && !state.rawMode) renderEditor();
+    return;
+  }
+  searchTimer = setTimeout(runSearch, 260);
+}
+
+async function runSearch() {
+  const q = state.fileQuery.trim();
+  if (!q || !state.root) return;
+  const seq = ++state.searchSeq;
+  try {
+    const data = await api(
+      `/search?root=${encodeURIComponent(state.root)}&q=${encodeURIComponent(q)}`);
+    // 输入已经变了，这次结果过期——直接丢掉，否则会把旧结果画上去
+    if (seq !== state.searchSeq) return;
+    state.searchHits = new Set(data.stems || []);
+    state.searchByStem = new Map((data.items || []).map((i) => [i.stem, i]));
+    state.searchMeta = data;
+  } catch (e) {
+    if (seq !== state.searchSeq) return;
+    // 搜索失败退回本地按编号过滤，不至于整个列表空掉
+    state.searchHits = null;
+    state.searchByStem = null;
+    state.searchMeta = null;
+    toast('搜索失败：' + e.message, 'warning');
+  }
+  renderFileList();
+  // 右侧逐句对照要跟着刷新：搜索命中的词得当场变橙，
+  // 不然用户搜完还得手动切一次文件才看得到高亮。
+  // 只在句子已经加载出来时重绘，避免打断「加载字幕…」的中间态。
+  if (state.sentences.length && !state.rawMode) {
+    renderEditor();
+    scrollToFirstHit();
+  }
+}
+
+/** 把第一个命中句滚进视野。搜完盯着列表找是哪句太费劲，直接带过去。 */
+function scrollToFirstHit() {
+  const first = document.querySelector('#editorPane .word.hit');
+  if (!first) return;
+  const pair = first.closest('.sent-pair');
+  if (pair) pair.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
+
 function buildFileRow(item) {
   const el = document.createElement('div');
   el.className = 'list-group-item';
   if (item.stem === state.currentStem) el.classList.add('active');
   el.dataset.stem = item.stem;
+
+  // 命中片段只从服务端结果里取。本地按编号过滤时没有正文，自然也没有片段。
+  const hit = state.searchByStem ? state.searchByStem.get(item.stem) : null;
 
   if (state.thumbMode) {
     // 缩略图视图：图占满宽，编号和灯压在图上
@@ -600,6 +698,8 @@ function buildFileRow(item) {
     img.onerror = () => { img.style.visibility = 'hidden'; };
     wrap.append(img);
 
+    if (hit && (hit.snippet || hit.zh)) el.classList.add('has-hit');
+
     const bar = document.createElement('div');
     bar.className = 'thumb-bar';
 
@@ -614,6 +714,11 @@ function buildFileRow(item) {
 
     bar.append(dot, label);
     wrap.append(bar);
+
+    // 缩略图格子只有 140px 高，塞不下第二行文字，命中片段挂 tooltip；
+    // 列表视图有位置，见下面的 .file-hit。
+    if (hit && hit.snippet) el.title = hit.snippet;
+
     el.append(wrap);
   } else {
     const dot = document.createElement('span');
@@ -622,9 +727,19 @@ function buildFileRow(item) {
     dot.title = style.title;
 
     const label = document.createElement('span');
+    label.className = 'file-name';
     label.textContent = item.stem;
 
     el.append(dot, label);
+
+    if (hit && hit.snippet) {
+      // 过滤后只剩编号会让人不明白为什么命中，把命中的那句带出来。
+      // 用 textContent：片段是磁盘上的字幕原文，同样是不可信数据。
+      const snip = document.createElement('span');
+      snip.className = 'file-hit';
+      snip.textContent = hit.snippet;
+      el.append(snip);
+    }
   }
 
   el.onclick = () => selectFile(item.stem);
@@ -968,7 +1083,7 @@ function renderEditor() {
   updateWordCount();
 }
 
-function buildPair(en, i) {
+function buildPair(en, i, hits = currentHits()) {
   const wrap = document.createElement('div');
   wrap.className = 'sent-pair';
   wrap.dataset.index = String(i);
@@ -983,7 +1098,7 @@ function buildPair(en, i) {
 
   const enText = document.createElement('span');
   enText.className = 'en-text';
-  enText.append(buildWordSpans(en, i));
+  enText.append(buildWordSpans(en, hits));
 
   enBox.append(idx, enText);
 
@@ -1012,6 +1127,14 @@ function buildPair(en, i) {
     ta.rows = 1;
     ta.value = zh.text;
     ta.spellcheck = false;
+
+    // 中文命中：textarea 内部没法只给某几个字上色，
+    // 所以退一步——整句加 .zh-hit 让边框和底色变橙，并把命中的词标在行首，
+    // 用户顺着橙色句子就能看到中文里确实有那个词。
+    if (hits && hits.zh && zh.text.includes(hits.zh)) {
+      ta.classList.add('zh-hit');
+      ta.title = `这句中文含「${hits.zh}」`;
+    }
 
     // 连续打字算一次编辑：聚焦时记下原文，失焦且有变化才压栈，
     // 否则每敲一个字都会产生一条撤销记录。
@@ -1149,7 +1272,28 @@ function removeSelectionBar() {
 // 用一串捕获组切分，保证 join('') 能还原原文（空格、标点都不能丢）
 const WORD_SPLIT = /([A-Za-z0-9''\-]+)/;
 
-function buildWordSpans(en) {
+/** 当前搜索在逐句对照里应该高亮什么。null = 不高亮。
+ *
+ * 英文按词首匹配，和路由那边同一套语义；中文查询算的两件事分开给：
+ * 英文用服务端翻出来的 en_query，中文原文用 q 自己去比对译文。
+ * 结果可能是上一次查询留下的（用户还在打字），q 对不上就整份不作数。
+ */
+function currentHits() {
+  const q = (state.fileQuery || '').trim();
+  const meta = state.searchMeta;
+  if (!q || !meta || meta.q !== q) return null;
+  const cjk = /[\u4e00-\u9fff]/.test(q);
+  const tokens = cjk
+    ? ((meta.en_query || '').match(/[A-Za-z0-9'’\-]+/g) || []).map((t) => t.toLowerCase())
+    : (q.match(/[A-Za-z0-9'’\-]+/g) || []).map((t) => t.toLowerCase());
+  return { tokens, zh: cjk ? q : '' };
+}
+
+function wordHasHit(lowerWord, hits) {
+  return !!hits && hits.tokens.some((t) => lowerWord.startsWith(t));
+}
+
+function buildWordSpans(en, hits) {
   const frag = document.createDocumentFragment();
   // split 是 String 的方法，正则只是分隔符参数：en.split(WORD_SPLIT)。
   // 写成 WORD_SPLIT.split(en) 会得到 split is not a function。
@@ -1161,6 +1305,7 @@ function buildWordSpans(en) {
       w.className = 'word';
       w.textContent = piece;
       w.dataset.word = piece;
+      if (wordHasHit(piece.toLowerCase(), hits)) w.classList.add('hit');
       frag.append(w);
     } else {
       // 偶数下标 = 词之间的原始分隔（空格、逗号、括号…），原样保留保证可逆
@@ -1935,17 +2080,27 @@ function bindEvents() {
   document.getElementById('btnSave').onclick = save;
   document.getElementById('btnTranslate').onclick = () => translate();
 
-  // 文件列表：搜索（即时过滤）与视图切换
+  // 文件列表：搜索（正文 + 编号，服务端查）与视图切换
   const search = document.getElementById('fileSearch');
   search.addEventListener('input', () => {
     state.fileQuery = search.value;
+    // 立刻按编号本地过滤一次，然后等服务端把正文命中补进来。
+    // 中间这一下是为了让输入有即时反馈，不然打一个字要等 260ms 才有反应。
+    state.searchHits = null;
+    state.searchByStem = null;
+    state.searchMeta = null;
     renderFileList();
+    scheduleSearch();
   });
   search.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') {
       ev.preventDefault();
       search.value = '';
       state.fileQuery = '';
+      state.searchHits = null;
+      state.searchByStem = null;
+      state.searchMeta = null;
+      state.searchSeq += 1;
       renderFileList();
       return;
     }

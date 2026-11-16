@@ -64,6 +64,31 @@ GET /caption-editor/api/tags/info                     # 词库规模
 **只用于散文式字幕的用词辅助**，不是 WebUI 那种按逗号切 tag 的分块编辑器：
 本机数据集多数是完整英文句子（kambo_v2 60/60 全是散文），按逗号切会切成半截句子。
 
+## 以文搜图（`/api/search`）
+
+文件列表那个搜索框现在同时搜**编号**和**字幕正文**，就地过滤列表（结果仍按编号排序）。
+
+- **词首匹配**：`tail` 命中 tail / tails / tail_raised，不命中 retail / detail；
+  `search` 不命中 research。靠前面那个 `(?<![a-z0-9])` lookbehind——
+  没有它，搜什么都能出一堆无关图，比搜不到更糟。
+- **中文查询走两条路取并集**：
+  ① 用 `translation_cache.jsonl` 反查（只覆盖已翻译过的句子）；
+  ② 先把这个中文词翻成英文，再去搜英文原文 —— 没翻译过的图也能命中。
+  提示行会写清楚这次走了哪条路，别让人以为「只有 2 张」就是全部。
+- **不提索引**：kambo_v2 只有 60 个 `.txt`、21 KB，每次现读全文只要几毫秒。
+  上到几千张再考虑按 mtime 缓存。
+- 列表视图显示命中片段（单行省略），缩略图视图塞不下就给左侧色条 + tooltip。
+- **搜完右侧逐句对照同步高亮**：命中的英文词闪 3 下橙色（1.8s）后停在浅橙底上；
+  中文在 `textarea` 里没法只给几个字上色，改成整句描边 + 行首 tooltip。
+  闪完必须留在终态，否则用户滚到这句时会以为没命中。
+  深色主题用单独的 `word-hit-blink-dark` —— `animation-fill-mode: forwards`
+  的终态帧优先级高于普通声明，只写 `background` 会被盖回去（会变成浅灰字压浅橙底）。
+
+```
+GET /caption-editor/api/search?root=<dir>&q=tongue
+→ {stem, snippet, field: en|zh|name, hits, en_query, en_source, stems: [...]}
+```
+
 ## 编辑器状态语义
 
 | 灯 | 含义 |

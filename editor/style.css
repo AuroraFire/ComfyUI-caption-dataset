@@ -149,6 +149,35 @@ body {
 
 .active .dot { box-shadow: 0 0 0 2px rgba(255,255,255,.4); }
 
+/* 列表视图里的一行：编号 + 命中片段。
+   .list-group-item 是块级，所以下面那段 display:block 会自然换行。 */
+.file-list .list-group-item .file-name {
+  font-variant-numeric: tabular-nums;
+}
+
+.file-hit {
+  display: block;
+  margin-top: .1rem;
+  padding-left: .9rem;              /* 和编号文字对齐，跳过那个小圆点 */
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--ce-muted);
+  /* 片段是字幕原文，可能很长；单行省略，完整内容看 tooltip */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 选中行上片段也要能读，不能是深灰压深蓝 */
+.file-list .list-group-item.active .file-hit {
+  color: rgba(255, 255, 255, .8);
+}
+
+/* 搜索命中时给缩略图卡片一个左侧色条，和「只是编号匹配」区分开 */
+.file-list.thumb-mode .list-group-item.has-hit {
+  border-left-color: #6ea8fe;
+}
+
 /* --------------------------------------------------------------- */
 /* 缩略图视图                                                        */
 /*                                                                  */
@@ -435,6 +464,90 @@ body {
   background: #fd7e14;
   color: #fff;
   box-shadow: 0 0 0 1px #c85f00;
+}
+
+/* 搜索命中：橙色底闪烁几下把眼睛引过去，闪完停在浅橙底上。
+ *
+ * 为什么不一直闪：逐句对照整屏十几句，同时有几处在闪会看得人难受，
+ * 而且闪烁动画在长列表里很耗合成器。闪 3 次（1.8s）足够注意到，
+ * 之后保持静止的橙色背景，滚动回来还能认出来。
+ *
+ * animation-fill-mode 用 forwards：闪完必须留在最终态，
+ * 否则动画一结束背景就没了，用户刚好在这时滚到这句会以为没命中。
+ */
+.sent-en .word.hit {
+  background: #ffe0b2;
+  box-shadow: 0 0 0 1px #fd7e14;
+  border-radius: 3px;
+  animation: word-hit-blink 1.8s ease-out forwards;
+}
+
+@keyframes word-hit-blink {
+  0%   { background: #fd7e14; color: #fff; }
+  16%  { background: #ffe0b2; color: inherit; }
+  33%  { background: #fd7e14; color: #fff; }
+  50%  { background: #ffe0b2; color: inherit; }
+  66%  { background: #fd7e14; color: #fff; }
+  83%  { background: #ffe0b2; color: inherit; }
+  100% { background: #ffe0b2; color: inherit; }
+}
+
+/* 命中词也在悬浮/选中态里：两种状态叠在同一种橙色上会分不清，
+ * 悬浮加下划线区分，点选的实心橙仍然优先。 */
+.sent-en .word.hit:hover {
+  background: #fd7e14;
+  color: #fff;
+  animation: none;
+}
+
+/* 中文侧：textarea 没法局部上色，整句描边提示 */
+textarea.zh-hit {
+  border-color: #fd7e14 !important;
+  background: #fff8ef;
+  box-shadow: 0 0 0 1px rgba(253, 126, 20, .35);
+}
+
+/* 深色模式下浅橙底会把字吃掉，换成暗橙底 + 亮橙字。
+ *
+ * 必须换 animation-name，不能只改 background：animation-fill-mode: forwards 的
+ * 终态关键帧优先级高于普通声明，单写 background 会被动画终态盖回去。
+ * 实测就是这样：深色主题下命中词渲染成浅灰字 rgb(230,230,234) 压在浅橙底
+ * rgb(255,224,178) 上，对比度约 1.0，等于完全看不见。
+ */
+@keyframes word-hit-blink-dark {
+  0%   { background: #b35c00; color: #fff; }
+  16%  { background: #5c3410; color: #ffd8a8; }
+  33%  { background: #b35c00; color: #fff; }
+  50%  { background: #5c3410; color: #ffd8a8; }
+  66%  { background: #b35c00; color: #fff; }
+  83%  { background: #5c3410; color: #ffd8a8; }
+  100% { background: #5c3410; color: #ffd8a8; }
+}
+
+[data-bs-theme="dark"] .sent-en .word.hit {
+  background: #5c3410;
+  color: #ffd8a8;
+  box-shadow: 0 0 0 1px #b35c00;
+  animation-name: word-hit-blink-dark;
+}
+
+[data-bs-theme="dark"] .sent-en .word.hit:hover {
+  background: #fd7e14;
+  color: #1a1a1e;
+  animation: none;
+}
+
+[data-bs-theme="dark"] textarea.zh-hit {
+  border-color: #b35c00 !important;
+  background: #2a1d10;
+  box-shadow: 0 0 0 1px rgba(253, 126, 20, .3);
+}
+
+/* 减少动效偏好：不闪，直接给终态。前庭功能障碍用户看不了一直闪的东西。 */
+@media (prefers-reduced-motion: reduce) {
+  .sent-en .word.hit {
+    animation: none;
+  }
 }
 
 /* 深色模式下橙色底配白字对比度够，但悬浮色稍暗一点免得刺眼 */
