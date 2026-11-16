@@ -565,10 +565,14 @@ function renderFileList() {
   }
 
   if (!items.length) {
-    const msg = state.items.length
+    // 搜索词是用户输入，必须走 textContent：这里的提示文案带插值，
+    // 用 innerHTML 就等于把搜索框当注入通道。
+    const empty = document.createElement('div');
+    empty.className = 'p-3 text-muted small';
+    empty.textContent = state.items.length
       ? `没有匹配「${state.fileQuery}」的文件`
       : '目录里没有图片';
-    listEl.innerHTML = `<div class="p-3 text-muted small">${msg}</div>`;
+    listEl.append(empty);
     return;
   }
 
