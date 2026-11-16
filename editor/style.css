@@ -303,11 +303,13 @@ body {
 }
 
 /* 放大镜开关：比同一行的其它控件矮一点、窄一点，不抢图片标题 */
+/* 放大镜开关按钮。
+ *
+ * 这里曾经压过 --bs-btn-padding-y/-x 和 font-size，结果它比同排的 📂 小一圈
+ * （实测 27.4×16.1 对 36.6×30.3，高度差近一倍），一排按钮高矮不齐很显眼。
+ * 现在只保留 flex 相关的一条：尺寸完全交给 .btn-sm，和其它按钮天然一致。
+ */
 .btn-mag {
-  --bs-btn-padding-y: .05rem;
-  --bs-btn-padding-x: .3rem;
-  --bs-btn-font-size: .75rem;
-  --bs-btn-line-height: 1.1;
   flex: 0 0 auto;
 }
 
@@ -375,7 +377,9 @@ body {
   min-width: 38px;
   opacity: 1;
   padding: 0 .25rem;
-  font-size: .75rem;
+  /* 字号跟两侧 −/+ 保持一致。原来写死 .75rem（12px），比同排按钮小两号，
+     一排看过去标签像个缩小版。 */
+  font-size: inherit;
   line-height: 1;
   /* 1×→4× 切换时字符宽度不同，tabular 让标签不左右跳 */
   font-variant-numeric: tabular-nums;
