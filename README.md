@@ -89,6 +89,22 @@ GET /caption-editor/api/search?root=<dir>&q=tongue
 → {stem, snippet, field: en|zh|name, hits, en_query, en_source, stems: [...]}
 ```
 
+## 打开资源管理器（`/api/reveal`）
+
+设置弹窗里数据集目录旁的 📂 打开整个目录；图片卡片表头的 📂 在资源管理器里
+直接选中当前这张图（改文件名、对比同名字幕都用得上）。
+
+**安全约束**：这个接口会在服务端机器上启动进程，所以路径只认配置里的
+`root` 和 `recent_roots`，不接受请求带来的新路径 —— 否则就等于给了
+「让 ComfyUI 代你打开任意目录」的能力。虽然现在只监听 127.0.0.1，
+但哪天有人加 `--listen 0.0.0.0` 这条就成了漏洞。`stem` 也要过 `basename`，
+拼不出目录外的路径。
+
+```
+POST /caption-editor/api/reveal  {path: "<已在配置里>", stem?: "001.png"}
+→ {ok: true, path, selected}      配置外 → 403；路径不存在 → 404
+```
+
 ## 编辑器状态语义
 
 | 灯 | 含义 |

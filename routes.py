@@ -18,6 +18,8 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import sys
 import time
 
 from aiohttp import web
@@ -848,6 +850,61 @@ async def api_browse(request):
     return web.json_response({"path": path, "parent": parent, "dirs": dirs})
 
 
+async def api_reveal(request):
+    """在系统资源管理器里打开数据集目录。
+
+    只允许打开配置里的 root 和 recent_roots —— 这个接口会在服务端机器上
+    启动一个进程，如果接受任意路径，就等于给了「让 ComfyUI 代你打开任何目录」
+    的能力。虽然现在只监听 127.0.0.1，但哪天有人加 --listen 0.0.0.0
+    这条就成了漏洞。路径必须来自配置，不接受请求里带来的新路径。
+
+    stem 可选：带上就顺便选中那个文件，省得在一堆图里自己找。
+    """
+    body = await request.json()
+    raw = str(body.get("path") or "").strip()
+    stem = str(body.get("stem") or "").strip()
+    if not raw:
+        raise web.HTTPBadRequest(text="缺少 path")
+
+    target = os.path.abspath(raw)
+    if not os.path.isdir(target):
+        raise web.HTTPNotFound(text=f"目录不存在: {target}")
+
+    # 白名单：当前 root + 所有历史目录。os.path.normcase 让 Windows 的
+    # 大小写差异和斜杠方向不至于误判。
+    cfg = _load_config()
+    allowed = [cfg.get("root") or ""] + list(cfg.get("recent_roots") or [])
+    allowed_norm = {os.path.normcase(os.path.abspath(p)) for p in allowed if p}
+    if os.path.normcase(target) not in allowed_norm:
+        raise web.HTTPForbidden(text="只能打开配置里的数据集目录")
+
+    if stem:
+        # 文件也必须在这个目录里，不能让 stem 拼成 ../.. 逃出去
+        picked = os.path.join(target, os.path.basename(stem))
+        if not os.path.isfile(picked):
+            stem = ""
+        else:
+            _safe_join(target, os.path.basename(stem))
+            target = picked
+
+    try:
+        if sys.platform == "win32":
+            # explorer 选中文件用 /select,；打开目录直接给路径。
+            # 注意它常常返回非 0 退出码，所以不检查 returncode。
+            args = ["explorer", f"/select,{target}"] if stem else ["explorer", target]
+            subprocess.Popen(args, close_fds=True)
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", target] if stem else ["open", target],
+                             close_fds=True)
+        else:
+            subprocess.Popen(["xdg-open", os.path.dirname(target) if stem else target],
+                             close_fds=True)
+    except OSError as e:
+        raise web.HTTPInternalServerError(text=f"打开资源管理器失败: {e}") from e
+
+    return web.json_response({"ok": True, "path": target, "selected": bool(stem)})
+
+
 ROUTES = [
     ("GET", "/caption-editor", page),
     ("GET", "/caption-editor/manage", page_manage),
@@ -877,6 +934,8 @@ ROUTES = [
     ("POST", "/caption-editor/api/translations/compact", api_translations_compact),
     ("GET", "/caption-editor/api/translations/export", api_translations_export),
     ("GET", "/caption-editor/api/browse", api_browse),
+    # 在系统资源管理器里打开数据集目录（只接受配置里的路径）
+    ("POST", "/caption-editor/api/reveal", api_reveal),
 ]
 
 

@@ -584,6 +584,63 @@ try:
         routes.CACHE_FILE = cache_backup
         routes._cache = None
 
+    print("\n11. 打开资源管理器（路径白名单）")
+
+    # 这个接口会在服务端机器上起进程，所以路径必须来自配置。
+    # 关键断言：配置外的一律 403，配置文件里没有的一个都不认。
+    cfg_backup = routes.CONFIG_FILE
+    spawned = []
+    real_popen = routes.subprocess.Popen
+    routes.CONFIG_FILE = os.path.join(tmp, "reveal_config.json")
+    with open(routes.CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump({"root": dataset,
+                   "recent_roots": [dataset, os.path.join(tmp, "gone")]}, f)
+    # 别真的弹出资源管理器窗口
+    routes.subprocess.Popen = lambda args, **kw: spawned.append(args)
+    try:
+        status, body, err = call(routes.api_reveal,
+                                 FakeRequest({}, {"path": dataset}))
+        check("配置内的目录可以打开", status == 200 and body.get("ok"), f"{status} {err}")
+        check("确实起了进程", len(spawned) == 1, str(spawned))
+
+        # 配置里没有的目录 —— 哪怕它存在 —— 也必须拒
+        outside = os.path.join(tmp, "outside_dir")
+        os.makedirs(outside, exist_ok=True)
+        status, body, err = call(routes.api_reveal,
+                                 FakeRequest({}, {"path": outside}))
+        check("配置外的目录被拒绝", status == 403, f"{status} {body}")
+        check("被拒时不启动进程", len(spawned) == 1, str(spawned))
+
+        # 大小写/尾斜杠不同但指向同一目录，应当放行
+        status, body, err = call(routes.api_reveal,
+                                 FakeRequest({}, {"path": dataset + os.sep}))
+        check("尾斜杠不影响白名单判定", status == 200, f"{status} {body}")
+
+        # 不存在的目录报 404 而不是 403（先判存在再判白名单的顺序无所谓，
+        # 但不能 500）
+        status, body, err = call(routes.api_reveal,
+                                 FakeRequest({}, {"path": os.path.join(dataset, "nope")}))
+        check("不存在的目录报 404", status == 404, f"{status} {body}")
+
+        # stem 穿越必须拦在原地：basename 之后 evil.png 在 dataset 里不存在，
+        # 于是 stem 被丢弃，退化成「只打开目录」，绝不会拼出 tmp 下的路径。
+        before = len(spawned)
+        status, body, err = call(routes.api_reveal,
+                                 FakeRequest({}, {"path": dataset, "stem": "../../evil.png"}))
+        check("stem 穿越不会越界", status == 200 and len(spawned) == before + 1,
+              f"{status} {body}")
+        check("穿越的 stem 被丢弃", body.get("selected") is False, str(body))
+        joined = " ".join(spawned[-1])
+        check("启动参数里不含越界路径",
+              "evil.png" not in joined and ".." not in joined, joined)
+
+        # 缺 path 直接 400
+        status, body, err = call(routes.api_reveal, FakeRequest({}, {}))
+        check("缺 path 报 400", status == 400, f"{status} {body}")
+    finally:
+        routes.CONFIG_FILE = cfg_backup
+        routes.subprocess.Popen = real_popen
+
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

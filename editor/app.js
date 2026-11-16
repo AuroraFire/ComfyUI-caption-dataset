@@ -813,6 +813,8 @@ function renderImage(item) {
   pane.textContent = '';
   document.getElementById('imageTitle').textContent = item ? item.image : '图片';
   document.getElementById('imageDim').textContent = '';
+  // 没选中图时「在资源管理器里定位」无从下手，置灰而不是点了没反应
+  document.getElementById('btnRevealImage').disabled = !item;
   if (!item) return;
 
   const img = document.createElement('img');
@@ -2011,6 +2013,33 @@ async function save() {
 }
 
 /* ------------------------------------------------------------------ */
+/* 打开资源管理器                                                       */
+/* ------------------------------------------------------------------ */
+
+/** 在系统资源管理器里打开数据集目录（可选：顺便选中某个文件的图）。
+ *
+ * 后端只接受配置里的 root / recent_roots，所以这里传别的路径会被 403 ——
+ * 这是有意的：接口会在服务端机器上起进程，不能变成「打开任意目录」。
+ */
+async function revealPath(path, stem) {
+  if (!path) {
+    toast('还没有选择数据集目录', 'info');
+    return;
+  }
+  const body = { path };
+  if (stem) {
+    // 选中文件时要传完整文件名（带扩展名），后端才能 /select 到它
+    const item = state.items.find((i) => i.stem === stem);
+    body.stem = item ? item.image : stem;
+  }
+  try {
+    await api('/reveal', { method: 'POST', body: JSON.stringify(body) });
+  } catch (e) {
+    toast('打开失败：' + e.message, 'danger');
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* 目录浏览                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -2062,6 +2091,15 @@ function bindEvents() {
     const start = document.getElementById('rootInput').value.trim();
     browse(start);
     new bootstrap.Modal(document.getElementById('browseModal')).show();
+  };
+
+  // 打开资源管理器。用当前生效的 root，不是输入框里没保存的值 ——
+  // 输入框可能是刚刚改过还没保存的，那目录未必存在。
+  document.getElementById('btnReveal').onclick = () => revealPath(state.root);
+
+  document.getElementById('btnRevealImage').onclick = () => {
+    if (!state.currentStem) return;
+    revealPath(state.root, state.currentStem);
   };
 
   document.getElementById('btnUp').onclick = () => {

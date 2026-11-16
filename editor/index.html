@@ -84,6 +84,9 @@
         <div class="card-header py-1 d-flex align-items-center gap-2">
           <small class="fw-bold me-auto" id="imageTitle">图片</small>
           <small class="text-muted" id="imageDim"></small>
+          <!-- 定位当前这张图：在资源管理器里选中它，改文件名/对比同名字幕都用得上 -->
+          <button class="btn btn-sm btn-outline-secondary" id="btnRevealImage"
+                  title="在资源管理器里定位这张图" disabled>📂</button>
           <!-- 放大镜：开关 + 倍率。倍率控件放在这张固定表头里，
                不能放进悬浮面板——面板会随光标翻边，按钮会跑，点不中 -->
           <button class="btn btn-sm btn-outline-secondary btn-mag" id="btnMag"
@@ -142,6 +145,9 @@
           <div class="input-group input-group-sm">
             <input type="text" class="form-control" id="rootInput" placeholder="例如 E:\Kiel\Desktop\Comfy\kambo\kambo_v2">
             <button class="btn btn-outline-secondary" id="btnBrowse">浏览</button>
+            <!-- 打开系统资源管理器。后端限制只能打开配置里的目录，
+                 不接受的请求里带来的任意路径。 -->
+            <button class="btn btn-outline-secondary" id="btnReveal" title="在资源管理器里打开">📂</button>
           </div>
           <div class="form-text">图片与同名 .txt 放在一起，或字幕放在这个目录里。</div>
           <div class="mt-1" id="recentRoots"></div>
