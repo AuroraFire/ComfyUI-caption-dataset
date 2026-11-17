@@ -57,6 +57,27 @@ check("e.g. 不被当句末", len(abbr) == 2, str(abbr))
 empty = tr.split_sentences("   ")
 check("空串返回空列表", empty == [], str(empty))
 
+# 分隔符保真：编辑器按 (句子, 分隔符) 存，保存时拼回去必须逐字节还原原文。
+# 原来前端写死 " ".join，多段落 caption 一保存就把空行压平，逐句视图上看不出来。
+print("   分隔符保真")
+para = "First line here. Second one.\n\nNew paragraph starts. It ends."
+pairs = tr.split_sentences_with_seps(para)
+check("段落切句数", len(pairs) == 4, str([p[0] for p in pairs]))
+check("空行被记在第二句后",
+      pairs[1][1] == "\n\n", repr(pairs[1][1]))
+check("拼回与原文逐字节一致",
+      "".join(s + sep for s, sep in pairs) == para,
+      repr("".join(s + sep for s, sep in pairs)))
+check("split_sentences 仍返回纯句子",
+      tr.split_sentences(para) == [p[0] for p in pairs])
+
+# 缩写合并时也要沿用原分隔符，否则「e.g.」后的换行会丢
+abbr_nl = "Use e.g.\nthis one. Done."
+pairs2 = tr.split_sentences_with_seps(abbr_nl)
+check("缩写合并后仍逐字节还原",
+      "".join(s + sep for s, sep in pairs2) == abbr_nl,
+      repr("".join(s + sep for s, sep in pairs2)))
+
 print("\n2. 长句切块（百度单次上限）")
 long_sentence = "word " * 500  # 2500 chars
 chunks = tr.split_for_api(long_sentence, limit=1800)

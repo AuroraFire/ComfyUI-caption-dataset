@@ -123,6 +123,10 @@
 
         <div class="card-footer py-1 d-flex align-items-center gap-2 small">
           <span class="text-muted" id="saveState">未修改</span>
+          <!-- 还原到首次保存前的 .bak。只在磁盘上确实有 .bak 时出现，
+               点之前要确认——它覆盖当前文件，且不产生新的撤销点。 -->
+          <button class="btn btn-link btn-sm p-0 text-warning" id="btnRestore"
+                  hidden title="用首次保存前的备份覆盖当前文件">还原初始版本</button>
           <span class="ms-auto text-muted" id="wordCount"></span>
         </div>
       </div>

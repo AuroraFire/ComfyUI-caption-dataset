@@ -14,6 +14,9 @@ const state = {
   items: [],
   currentStem: null,
   sentences: [],
+  // 每句后面原本跟的分隔符（" " / "\n" / "\n\n"），和 sentences 等长。
+  // 保存和「有没有改动」的比对都要用它拼回原文：写死 " ".join 会把段落空行压平。
+  seps: [],
   translations: [],
   dirty: false,
   rawMode: false,
@@ -99,7 +102,7 @@ function setSaveState(text, isDirty) {
  */
 function markDirty() {
   const stem = state.currentStem;
-  const now = state.sentences.join(' ').trim();
+  const now = joinSentences().trim();
   const sameAsDisk = now === state.savedText;
 
   state.dirty = !sameAsDisk;
@@ -152,6 +155,55 @@ function dotStyle(item, stem) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 句子数组 ↔ 原文                                                     */
+/*                                                                     */
+/* 英文在界面上是逐句的，但磁盘上是一整段文本。拼回去必须沿用每句原本的    */
+/* 分隔符：数据集里多段落 caption 用空行分段，一律用空格拼会把段落结构压平， */
+/* 而这种损坏在逐句视图里看不出来。                                     */
+/* ------------------------------------------------------------------ */
+
+/** 按原始分隔符拼回整段英文。最后一句后面不再追加分隔符（结尾空白最终会 trim 掉）。 */
+function joinSentences(sentences = state.sentences, seps = state.seps) {
+  const last = sentences.length - 1;
+  let out = '';
+  for (let i = 0; i <= last; i += 1) {
+    out += sentences[i];
+    if (i === last) break;
+    // 中间那句的分隔符缺失或为空时退回一个空格。宁可多一个空格，
+    // 也不能把相邻两句粘成一个词——那种损坏比丢一个空行更难发现。
+    out += seps[i] || ' ';
+  }
+  return out.trim();
+}
+
+/** 从整段文本推出句子和分隔符。用于「整段重写」后重新切句。 */
+function splitSentencesClientWithSeps(text) {
+  const trimmed = text.trim();
+  if (!trimmed) return { sentences: [], seps: [] };
+  // 和 translate.py 的 _SEP_SPLIT 同构：切在标点之后，并把空白一起捕获
+  const parts = trimmed.split(/(?<=[.!?])(\s+)/);
+  const sentences = [];
+  const seps = [];
+  for (let k = 0; k < parts.length; k += 2) {
+    const piece = (parts[k] || '').trim();
+    const sep = parts[k + 1] || '';
+    if (!piece) continue;
+    sentences.push(piece);
+    seps.push(sep);
+  }
+  return { sentences, seps };
+}
+
+/** 当前句子数变化后，让 seps 长度跟上（插入/删除句子时用）。 */
+function syncSeps() {
+  while (state.seps.length < state.sentences.length) {
+    const i = state.seps.length;
+    state.seps.push(i === state.sentences.length - 1 ? '' : ' ');
+  }
+  state.seps.length = state.sentences.length;
+}
+
+/* ------------------------------------------------------------------ */
 /* 撤销 / 重做                                                         */
 /*                                                                     */
 /* 每次改动前把「句子数组 + 翻译数组」整份快照压栈。字幕体量很小（几KB）， */
@@ -163,6 +215,9 @@ const HISTORY_LIMIT = 100;
 function snapshot() {
   return {
     sentences: state.sentences.slice(),
+    // 分隔符必须一起快照：删掉一句后撤销，若 seps 没回到原位，
+    // 段落空行会串到别的句子上（或整段少一个换行）。
+    seps: state.seps.slice(),
     translations: state.translations.map((t) => (t ? { ...t } : null)),
   };
 }
@@ -191,6 +246,8 @@ function updateHistoryButtons() {
 
 function restoreSnapshot(snap) {
   state.sentences = snap.sentences.slice();
+  state.seps = (snap.seps || []).slice();
+  syncSeps();
   state.translations = snap.translations.map((t) => (t ? { ...t } : null));
   markDirty();
   renderEditor();
@@ -779,6 +836,8 @@ async function selectFile(stem) {
 
   const item = state.items.find((i) => i.stem === stem);
   renderImage(item);
+  // 「还原初始版本」只在磁盘上确实有 .bak 时才有意义
+  syncRestoreButton();
   // renderImage 里若因触屏等原因没建 magApi，这里会把 +/- 置灰，
   // 避免用户对着按钮猛点却毫无反应
   syncMagControls();
@@ -790,6 +849,9 @@ async function selectFile(stem) {
     const data = await api(
       `/caption?root=${encodeURIComponent(state.root)}&stem=${encodeURIComponent(stem)}`);
     state.sentences = data.sentences || [];
+    // 分隔符和句子等长；老数据/异常情况用 syncSeps 补齐
+    state.seps = Array.isArray(data.seps) ? data.seps.slice() : [];
+    syncSeps();
     // 记下磁盘上的版本，用来判断「到底有没有和磁盘不一致」。
     // 没有它的话，撤销回到原状后灯仍然是橙色，用户会以为还有东西没保存。
     state.savedText = (data.text || '').trim();
@@ -1225,6 +1287,9 @@ function buildPair(en, i, hits = currentHits()) {
     pushHistory(`删除第 ${i + 1} 句`);
     state.sentences.splice(i, 1);
     state.translations.splice(i, 1);
+    // 被删那句的分隔符要一起走。若只删句子不删分隔符，
+    // 删掉段落末尾的句子后，前一句会凭空多吞一个空行。
+    state.seps.splice(i, 1);
     markDirty();
     renderEditor();
     toast('已删除整句（可撤销）', 'info');
@@ -1889,7 +1954,7 @@ document.addEventListener('click', (ev) => {
 function renderRawMode(pane) {
   const ta = document.createElement('textarea');
   ta.className = 'raw-editor';
-  ta.value = state.sentences.join(' ');
+  ta.value = joinSentences();
   ta.spellcheck = false;
 
   const hint = document.createElement('div');
@@ -1902,7 +1967,10 @@ function renderRawMode(pane) {
   apply.onclick = () => {
     const raw = ta.value.trim();
     pushHistory('整段重写并重新切句');
-    state.sentences = splitSentencesClient(raw);
+    // 一次切出句子和分隔符：用户在整段模式里敲的空行，保存时要原样留住
+    const cut = splitSentencesClientWithSeps(raw);
+    state.sentences = cut.sentences;
+    state.seps = cut.seps;
     state.translations = new Array(state.sentences.length).fill(null);
     state.rawMode = false;
     markDirty();
@@ -1913,10 +1981,7 @@ function renderRawMode(pane) {
 }
 
 function splitSentencesClient(text) {
-  return text
-    .split(/(?<=[.!?])\s+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  return splitSentencesClientWithSeps(text).sentences;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1979,7 +2044,9 @@ async function translateRange(indices, force) {
 
 async function save() {
   if (!state.currentStem) return;
-  const text = state.sentences.join(' ').trim();
+  // 用原始分隔符拼回，保留段落空行。原来写死 " ".join，
+  // 多段落 caption 一保存就变成一行，且逐句视图上看不出任何异常。
+  const text = joinSentences().trim();
   try {
     await api('/caption', {
       method: 'POST',
@@ -2007,6 +2074,8 @@ async function save() {
     }
     await loadList();
     highlightCurrentFile();
+    // 首次保存会生成 .bak，保存完这个入口就该出现了
+    syncRestoreButton();
   } catch (e) {
     toast('保存失败：' + e.message, 'danger');
   }
@@ -2036,6 +2105,64 @@ async function revealPath(path, stem) {
     await api('/reveal', { method: 'POST', body: JSON.stringify(body) });
   } catch (e) {
     toast('打开失败：' + e.message, 'danger');
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 从 .bak 还原                                                        */
+/*                                                                     */
+/* .bak 是「首次保存前」的快照，不是「上一次保存」。后端在第一次覆盖某个   */
+/* 文件时生成它，之后再也不更新 —— 所以它代表的是这个文件最初的样子，     */
+/* 不能当撤销用（撤销有 undoStack）。按钮文案必须把这点写清楚，          */
+/* 否则用户会以为点一下能回退刚才那次保存。                              */
+/* ------------------------------------------------------------------ */
+
+/** 有没有 .bak 由列表接口的 backed_up 给出，这里只负责显隐。 */
+function syncRestoreButton() {
+  const btn = document.getElementById('btnRestore');
+  if (!btn) return;
+  const item = state.items.find((i) => i.stem === state.currentStem);
+  btn.hidden = !(item && item.backed_up);
+}
+
+async function restoreFromBackup() {
+  if (!state.currentStem) return;
+  const ok = confirm(
+    '用「首次保存前的备份」覆盖当前文件？\n\n'
+    + '这不是撤销上一次保存 —— .bak 只在第一次覆盖时生成，之后不再更新，'
+    + '所以它里面是最初的原始内容。\n\n'
+    + '当前磁盘上的内容会被覆盖（这一步不进撤销栈）。');
+  if (!ok) return;
+
+  try {
+    const data = await api('/restore', {
+      method: 'POST',
+      body: JSON.stringify({ root: state.root, stem: state.currentStem }),
+    });
+    if (!data.ok) {
+      toast(data.error || '还原失败', 'warning');
+      return;
+    }
+    // 还原后磁盘内容变了：句子、分隔符、译文、比对基准全部以新内容为准
+    state.sentences = data.sentences || [];
+    state.seps = Array.isArray(data.seps) ? data.seps.slice() : [];
+    syncSeps();
+    const cached = Array.isArray(data.translations) ? data.translations : [];
+    state.translations = state.sentences.map((_, i) =>
+      (cached[i] && typeof cached[i].text === 'string' ? { text: cached[i].text } : null));
+    state.savedText = (data.text || '').trim();
+    state.dirty = false;
+    state.unsaved.delete(state.currentStem);
+    // 撤销栈里的快照都是「还原前」的，留着会把人带回去，清掉更安全
+    state.undoStack.length = 0;
+    state.redoStack.length = 0;
+    updateHistoryButtons();
+    refreshDot(state.currentStem);
+    renderEditor();
+    setSaveState('已还原到初始版本', false);
+    toast('已还原', 'success');
+  } catch (e) {
+    toast('还原失败：' + e.message, 'danger');
   }
 }
 
@@ -2101,6 +2228,8 @@ function bindEvents() {
     if (!state.currentStem) return;
     revealPath(state.root, state.currentStem);
   };
+
+  document.getElementById('btnRestore').onclick = restoreFromBackup;
 
   document.getElementById('btnUp').onclick = () => {
     if (window.browseParent !== null && window.browseParent !== undefined) {

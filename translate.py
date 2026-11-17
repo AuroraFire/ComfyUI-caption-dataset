@@ -363,6 +363,8 @@ async def translate_sentences(sentences: list[str], app_id: str, secret_key: str
 
 
 _SENT_SPLIT = re.compile(r"(?<=[.!?])\s+")
+# 同样的切点，但把分隔符一起捕获出来，供「保存时按原样拼回去」用。
+_SEP_SPLIT = re.compile(r"(?<=[.!?])(\s+)")
 
 # Abbreviations whose trailing dot is not a sentence end. Checked against the last word
 # before the boundary, lowercased with punctuation stripped.
@@ -372,6 +374,47 @@ _ABBREVIATIONS = {
 }
 
 
+def split_sentences_with_seps(text: str) -> list[tuple[str, str]]:
+    """Split prose into (sentence, separator_after) pairs.
+
+    The separator is the whitespace that followed the sentence in the source, so
+    ``"".join(s + sep for s, sep in pairs) == text.strip()`` always holds. The editor
+    needs this: it stores sentences as an array and rebuilds the file on save, and a
+    plain ``" ".join`` silently flattened every ``\\n\\n`` paragraph break into a space.
+
+    Captions are mostly one-line prose today (kambo_v2: 0/60 files contain an internal
+    newline), so this hole was invisible — but a flattened paragraph is the kind of
+    damage nobody notices until the LoRA trains on it.
+    """
+    text = text.strip()
+    if not text:
+        return []
+
+    parts = _SEP_SPLIT.split(text)
+    out: list[list[str]] = []
+    for k in range(0, len(parts), 2):
+        piece = parts[k].strip()
+        sep = parts[k + 1] if k + 1 < len(parts) else ""
+        if not piece:
+            continue
+
+        if out:
+            prev = out[-1]
+            # The token that the split landed after, e.g. "e.g." -> "e.g"
+            tail = prev[0].rsplit(" ", 1)[-1].rstrip(".!?").lower()
+            # A single letter ("A.") is an initial, not a sentence end.
+            if tail in _ABBREVIATIONS or (len(tail) == 1 and tail.isalpha()):
+                # 拼接要沿用原来的分隔符，不能用硬编码的空格——
+                # 否则「e.g.」后面跟的是换行时，那次换行就丢了
+                prev[0] = f"{prev[0]}{prev[1]}{piece}"
+                prev[1] = sep
+                continue
+
+        out.append([piece, sep])
+
+    return [(s, sep) for s, sep in out]
+
+
 def split_sentences(text: str) -> list[str]:
     """Split prose into sentences for the side-by-side view.
 
@@ -379,25 +422,4 @@ def split_sentences(text: str) -> list[str]:
     fragment and would then get translated as one. Boundaries after a known abbreviation
     are dropped, and the two pieces are re-joined.
     """
-    text = text.strip()
-    if not text:
-        return []
-
-    pieces = _SENT_SPLIT.split(text)
-    out: list[str] = []
-    for piece in pieces:
-        piece = piece.strip()
-        if not piece:
-            continue
-
-        if out:
-            prev = out[-1]
-            # The token that the split landed after, e.g. "e.g." -> "e.g"
-            tail = prev.rsplit(" ", 1)[-1].rstrip(".!?").lower()
-            # A single letter ("A.") is an initial, not a sentence end.
-            if tail in _ABBREVIATIONS or (len(tail) == 1 and tail.isalpha()):
-                out[-1] = f"{prev} {piece}"
-                continue
-
-        out.append(piece)
-    return out
+    return [s for s, _ in split_sentences_with_seps(text)]

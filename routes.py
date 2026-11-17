@@ -546,6 +546,9 @@ async def api_caption_get(request):
         raise web.HTTPInternalServerError(text=f"读取失败: {e}") from e
 
     sentences = tr.split_sentences(text)
+    # 每句后面原本跟的分隔符（空格 / \n / \n\n）。前端保存时按它拼回去，
+    # 否则 " ".join 会把段落间空行压成空格（见 split_sentences_with_seps 的说明）。
+    seps = [sep for _, sep in tr.split_sentences_with_seps(text)]
 
     # Return the cached translation for each sentence alongside it.
     # The cache is keyed by the sentence text, so an edited sentence simply misses and
@@ -561,6 +564,7 @@ async def api_caption_get(request):
     return web.json_response({
         "stem": stem, "text": text, "exists": True,
         "sentences": sentences,
+        "seps": seps,
         "translations": translations,
         "mtime": int(os.stat(path).st_mtime),
     })
@@ -618,6 +622,7 @@ async def api_restore(request):
     with open(path, encoding="utf-8") as f:
         text = f.read()
     sentences = tr.split_sentences(text)
+    seps = [sep for _, sep in tr.split_sentences_with_seps(text)]
     cache = _get_cache()
     translations = []
     for s in sentences:
@@ -625,6 +630,7 @@ async def api_restore(request):
         translations.append({"text": hit} if hit is not None else None)
     return web.json_response({"ok": True, "text": text,
                               "sentences": sentences,
+                              "seps": seps,
                               "translations": translations})
 
 

@@ -201,6 +201,42 @@ try:
         check(".bak 是旧内容", open(bak, encoding="utf-8").read() == before_001,
               repr(open(bak, encoding="utf-8").read()))
 
+    # 多段落字幕：接口要返回 seps，前端才能原样拼回。
+    # 这是「保存把空行压平」那个 bug 的服务端契约。
+    para = "First line here. Second one.\n\nNew para starts. Done."
+    with open(os.path.join(dataset, "004.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(para)
+    status, body, err = call(routes.api_caption_get,
+                             FakeRequest({"root": dataset, "stem": "004"}))
+    check("返回 seps 数组", isinstance(body.get("seps"), list), str(body)[:120])
+    seps = body.get("seps") or []
+    sents4 = body.get("sentences") or []
+    check("seps 与句子等长", len(seps) == len(sents4), f"{len(seps)} vs {len(sents4)}")
+    check("空行记在正确位置", len(seps) > 2 and seps[1] == "\n\n", repr(seps))
+    check("按 seps 拼回等于原文",
+          "".join(s + sep for s, sep in zip(sents4, seps)) == para,
+          repr("".join(s + sep for s, sep in zip(sents4, seps))))
+
+    # 还原接口也要带 seps，否则还原后一保存又会压平
+    status, body, err = call(routes.api_restore, FakeRequest(body={
+        "root": dataset, "stem": "004",
+    }))
+    check("没有 .bak 时还原报 404",
+          status == 404 or body.get("ok") is False, f"{status} {body}")
+    # 先保存一次生成 .bak，再还原
+    call(routes.api_caption_save, FakeRequest(body={
+        "root": dataset, "stem": "004", "text": "Changed everything.",
+    }))
+    status, body, err = call(routes.api_restore, FakeRequest(body={
+        "root": dataset, "stem": "004",
+    }))
+    check("还原成功", status == 200 and body.get("ok"), f"{status} {body}")
+    check("还原后带回 seps", isinstance(body.get("seps"), list), str(body)[:120])
+    check("还原回到原始段落结构",
+          "".join(s + sep for s, sep in
+                  zip(body.get("sentences") or [], body.get("seps") or [])) == para,
+          repr(body.get("text")))
+
     # 备份不被第二次保存覆盖
     call(routes.api_caption_save, FakeRequest(body={
         "root": dataset, "stem": "001", "text": "Third time.",

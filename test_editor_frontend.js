@@ -293,6 +293,40 @@ get('renderFileList()');
 check('空提示未追加', fileListEl.children.length === 1,
   String(fileListEl.children.length));
 
+/* ------------------------------------------------------------------ */
+console.log('\n10. 分隔符保真 joinSentences / splitSentencesClientWithSeps');
+const joinSentences = get('joinSentences');
+const splitW = get('splitSentencesClientWithSeps');
+
+// 核心回归：多段落 caption 保存时不能把 \n\n 压成空格。
+// 原来是 state.sentences.join(' ')，逐句视图上完全看不出异常。
+const para = 'First line. Second one.\n\nNew para. Done.';
+const cut = splitW(para);
+check('切出 4 句', cut.sentences.length === 4, JSON.stringify(cut.sentences));
+check('空行记在第二句后', cut.seps[1] === '\n\n', JSON.stringify(cut.seps));
+check('拼回等于原文', joinSentences(cut.sentences, cut.seps) === para,
+  JSON.stringify(joinSentences(cut.sentences, cut.seps)));
+check('单句无尾分隔符', cut.seps[cut.seps.length - 1] === '',
+  JSON.stringify(cut.seps[cut.seps.length - 1]));
+
+// 分隔符缺失时必须退回空格，不能把两句粘成一个词
+check('seps 缺失退回空格',
+  joinSentences(['one', 'two', 'three'], []) === 'one two three',
+  joinSentences(['one', 'two', 'three'], []));
+check('中间 sep 为空串也退回空格',
+  joinSentences(['one', 'two'], ['']) === 'one two',
+  joinSentences(['one', 'two'], ['']));
+// 空数组 / 单句不应崩
+check('空句子数组返回空串', joinSentences([], []) === '', joinSentences([], []));
+check('单句原样返回', joinSentences(['solo'], ['']) === 'solo',
+  joinSentences(['solo'], ['']));
+
+// 整段模式重写后，用户敲的空行也要留住
+const rewritten = 'A. B.\n\nC.';
+const cut2 = splitW(rewritten);
+check('整段重写保留空行', joinSentences(cut2.sentences, cut2.seps) === rewritten,
+  JSON.stringify(joinSentences(cut2.sentences, cut2.seps)));
+
 console.log('\n' + '='.repeat(68));
 if (failures.length) {
   console.log(`失败 ${failures.length} 项: ${failures.join(', ')}`);

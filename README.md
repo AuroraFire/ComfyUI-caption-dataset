@@ -115,6 +115,16 @@ POST /caption-editor/api/reveal  {path: "<已在配置里>", stem?: "001.png"}
 
 橙色是瞬时状态。撤销回原状会自动变绿（比对 `savedText`）。
 
+**段落保真**：编辑器把英文存成句子数组，但磁盘上是一整段文本。每句后面原本跟的
+分隔符（空格 / `\n` / `\n\n`）会一起保存成 `seps`，保存时拼回去 —— 写死
+`" ".join` 会把多段落 caption 的空行压平。kambo_v2 是 0/60 含空行，所以这个洞
+一直没暴露；但压平后的段落是训练时才会显形的损坏，看不出、但会影响结果。
+`split_sentences_with_seps()` 保证 `"".join(s + sep) == text.strip()` 恒成立。
+
+**还原初始版本**：磁盘上有 `.bak` 时，状态栏会出现「还原初始版本」按钮。
+注意 `.bak` 是**首次保存前**的快照（后端只在第一次覆盖时生成），不是「上一次保存」，
+所以它不是撤销 —— 撤销走 `undoStack`。还原会清空撤销栈，因为里面的快照都属于还原前。
+
 每句的三个操作：
 
 - **清中文** — 只清译文，英文保留；同时调 `/api/translations/forget` 让缓存失效
@@ -148,12 +158,17 @@ POST /caption-editor/api/reveal  {path: "<已在配置里>", stem?: "001.png"}
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_editor.py
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_routes.py
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_tagdict.py
+
+# 前端纯逻辑（node vm + DOM 打桩，不起 ComfyUI、不用真浏览器）
+node custom_nodes/ComfyUI-caption-dataset/test_editor_frontend.js
 ```
 
-`test_editor.py` 覆盖切句、缓存、百度签名、HTTP 错误路径、缓存管理；
-`test_routes.py` 覆盖路径越界防护、字幕读写、`.bak` 语义、译文管理接口、导出格式；
-`test_tagdict.py` 覆盖词库加载、前缀搜索、中文搜索、别名解析、中文覆盖率、边界。
+`test_editor.py` 覆盖切句、**分隔符保真**、缓存、百度签名、HTTP 错误路径、缓存管理；
+`test_routes.py` 覆盖路径越界防护、字幕读写、`seps` 往返、`.bak` 语义与还原、
+译文管理接口、导出格式、以文搜图、`/reveal` 路径白名单；
+`test_tagdict.py` 覆盖词库加载、前缀搜索、中文搜索、别名解析、中文覆盖率、边界；
+`test_editor_frontend.js` 覆盖词干归一、搜索过滤、状态灯、XSS 回归、`joinSentences`。
 
-前两者用假 client，不联网、不消耗百度额度；`test_tagdict.py` 只读本地 CSV。
+Python 三套用假 client，不联网、不消耗百度额度；`test_tagdict.py` 只读本地 CSV。
 
 `test_nodes.py` 需要一个已存在的测试目录 `kambo_test`，默认跑不起来是正常的。
