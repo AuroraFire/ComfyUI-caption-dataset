@@ -2186,10 +2186,15 @@ function renderTimeline(data) {
     return;
   }
 
-  // 最新的历史版本排在上面，和 git log 一致
+  // 最新的历史版本排在上面，和 git log 一致。
+  //
+  // 选中键用 uid 而不是 sha：回滚会把旧内容原样再记一遍，同一个 sha 会在
+  // 时间线上出现两次（原始那条 + 回滚那条）。用 sha 匹配会同时点亮两个节点，
+  // 点「上面那个」实际选中的是另一条 —— 实测就这样回滚错了版本。
   [...items].reverse().forEach((row) => {
     const el = document.createElement('div');
     el.className = 'history-node';
+    el.dataset.uid = row.uid;
     el.dataset.sha = row.sha;
 
     const dot = document.createElement('span');
@@ -2211,16 +2216,19 @@ function renderTimeline(data) {
 
     const sum = document.createElement('span');
     sum.className = 'history-sum';
-    sum.textContent = `${row.n} 词 · ${row.sha}`;
+    // 同内容出现两次时（回滚造成）标一下，免得看成重复渲染
+    const dup = items.filter((r) => r.sha === row.sha).length > 1;
+    sum.textContent = `${row.n} 词 · ${row.sha}`
+      + (dup ? '（与另一条内容相同）' : '');
 
     body.append(when, sum);
     el.append(dot, body);
-    el.onclick = () => selectVersion(row.sha);
+    el.onclick = () => selectVersion(row);
     box.append(el);
   });
 
-  // 默认选中最早的一版 —— 通常就是想看「最初 vs 现在」
-  selectVersion(items[0].sha);
+  // 默认选中最早的一版 —— 通常就是想看「最初 vs 现在」。
+  selectVersion(items[0]);
 }
 
 function countWords(text) {
@@ -2235,10 +2243,20 @@ function formatWhen(ts) {
        + `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-async function selectVersion(sha) {
+/** 选中时间线上的一条。
+ *
+ * 用 `row.uid` 做键，不是 `row.sha`：回滚会把旧内容原样再记一遍，
+ * 同一个 sha 在时间线上可以出现两次，只靠 sha 无法区分点的是哪一条，
+ * 选中态会同时点亮两条，回滚也会打到错的那一条。
+ */
+async function selectVersion(row) {
+  const sha = row.sha;
   historyState.selected = sha;
+  historyState.selectedUid = row.uid;
+  historyState.selectedRow = row;
+
   document.querySelectorAll('#historyTimeline .history-node').forEach((el) => {
-    el.classList.toggle('active', el.dataset.sha === sha);
+    el.classList.toggle('active', el.dataset.uid === row.uid);
   });
   const btn = document.getElementById('btnRollback');
   btn.disabled = !sha;
@@ -2249,7 +2267,7 @@ async function selectVersion(sha) {
     const data = await api(`/history/diff?root=${encodeURIComponent(state.root)}`
                          + `&stem=${encodeURIComponent(historyState.stem)}`
                          + `&sha=${encodeURIComponent(sha)}`);
-    if (historyState.selected !== sha) return;   // 已经点了别的版本
+    if (historyState.selectedUid !== row.uid) return;   // 已经点了别的版本
     renderDiff(data);
   } catch (e) {
     const box = document.getElementById('historyDiff');
@@ -2343,9 +2361,11 @@ function renderParts(parts, fallback) {
 
 async function rollbackToSelected() {
   const sha = historyState.selected;
+  const row = historyState.selectedRow;
   if (!sha || !historyState.stem) return;
-  const item = historyState.items.find((r) => r.sha === sha);
-  const when = item ? formatWhen(item.t) : '这一版';
+  // 用选中的那条记录本身，而不是按 sha 回查：同一个 sha 可能出现两次，
+  // 回查会拿到时间不对的那一条（确认框里显示的日期就会张冠李戴）。
+  const when = row ? formatWhen(row.t) : '这一版';
   const ok = confirm(
     `把「${historyState.stem}」恢复到 ${when} 的内容？\n\n`
     + '当前内容会被覆盖。这次回滚本身也会记一条历史，'
@@ -2356,7 +2376,12 @@ async function rollbackToSelected() {
     const data = await api('/history/rollback', {
       method: 'POST',
       body: JSON.stringify({
-        root: state.root, stem: historyState.stem, sha,
+        root: state.root,
+        stem: historyState.stem,
+        sha,
+        // uid 才是「时间线上具体哪一条」。sha 只标识内容，回滚会让同一份内容
+        // 出现两次，只传 sha 后端会取到较早那行，时间就和用户点的对不上。
+        uid: row ? row.uid : '',
       }),
     });
     if (!data.ok) {

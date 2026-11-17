@@ -712,17 +712,30 @@ async def api_history_rollback(request):
     if not stem:
         raise web.HTTPBadRequest(text="缺少 stem")
     sha = str(body.get("sha") or "").strip()
-    if not sha:
+    uid = str(body.get("uid") or "").strip()
+    if not sha and not uid:
         raise web.HTTPBadRequest(text="缺少 sha")
 
+    # 优先按 uid 定位。sha 只标识「内容」，回滚会把同一份内容再记一遍，
+    # 于是同一个 sha 在时间线上可能有两行；按 sha 找会取到较早的那行，
+    # 时间戳就和用户点的那条对不上了（实测确认框里会显示错的日期）。
     target = None
-    for row in hist.load(root, stem):
-        if row["sha"] == sha:
-            target = row
-            break
+    rows = hist.load(root, stem)
+    if uid:
+        for row in rows:
+            if row["uid"] == uid:
+                target = row
+                break
+        if target is None and uid == "bak":
+            target = hist.bak_version(root, stem)
+    if target is None and sha:
+        for row in rows:
+            if row["sha"] == sha:
+                target = row
+                break
     if target is None:
         bak = hist.bak_version(root, stem)
-        if bak and bak["sha"] == sha:
+        if bak and (bak["sha"] == sha or bak["uid"] == uid):
             target = bak
     if target is None:
         raise web.HTTPNotFound(text="找不到这个版本，可能已被历史裁剪")

@@ -203,7 +203,38 @@ try:
     long_diff = dt.diff_lines(long_old, long_new)
     check("长单行被切开对比", len(long_diff["rows"]) >= 1, str(len(long_diff["rows"])))
 
-    print("\n7. clear")
+    print("\n7. uid 唯一性（回滚造成的 sha 重复）")
+
+    # 回滚会把旧内容原样再记一遍，于是同一个 sha 出现两次。
+    # 时间线的选中态和「回滚到这一条」都必须靠 uid，不能靠 sha。
+    dup_dir = os.path.join(tmp, "dup")
+    os.makedirs(dup_dir)
+    hist.append(dup_dir, "d", "Content A.")
+    hist.append(dup_dir, "d", "Content B.")
+    hist.append(dup_dir, "d", "Content A.")   # 回滚到 A 的效果
+
+    drows = hist.load(dup_dir, "d")
+    check("三条记录", len(drows) == 3, str(len(drows)))
+    check("sha 有重复（这正是问题来源）",
+          len({r["sha"] for r in drows}) == 2,
+          str([r["sha"] for r in drows]))
+    check("uid 全部唯一",
+          len({r["uid"] for r in drows}) == 3,
+          str([r["uid"] for r in drows]))
+    check("第一条与第三条内容相同",
+          drows[0]["text"] == drows[2]["text"] == "Content A.")
+    check("但 uid 不同", drows[0]["uid"] != drows[2]["uid"],
+          f'{drows[0]["uid"]} vs {drows[2]["uid"]}')
+
+    # .bak 的 uid 是固定值，不会和任何 jsonl 行撞
+    with open(os.path.join(dup_dir, "d.txt.bak"), "w", encoding="utf-8") as f:
+        f.write("Original.\n")
+    b = hist.bak_version(dup_dir, "d")
+    check(".bak 的 uid 是 'bak'", b["uid"] == "bak", b["uid"])
+    check(".bak uid 不与历史行冲突",
+          b["uid"] not in {r["uid"] for r in drows})
+
+    print("\n8. clear")
 
     hist.append(dataset, "bye", "Something.")
     check("clear 前有记录", len(hist.load(dataset, "bye")) == 1)

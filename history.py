@@ -76,6 +76,12 @@ def load(root: str, stem: str) -> list[dict]:
 
     A malformed line is skipped rather than raising: one bad record must not hide the
     rest of a file's history.
+
+    Each row also gets a `uid` that is unique within the file. `sha` identifies the
+    *content* and legitimately repeats — rolling back to an old version appends that
+    exact text again, so the same sha can appear twice. Anything that needs to address
+    one specific timeline entry (selection, "roll back to this one") must use `uid`,
+    because picking by sha silently resolves to whichever duplicate comes first.
     """
     path = history_path(root, stem)
     if not os.path.isfile(path):
@@ -83,7 +89,7 @@ def load(root: str, stem: str) -> list[dict]:
     out = []
     try:
         with open(path, encoding="utf-8") as f:
-            for line in f:
+            for line_no, line in enumerate(f):
                 line = line.strip()
                 if not line:
                     continue
@@ -94,9 +100,11 @@ def load(root: str, stem: str) -> list[dict]:
                 text = row.get("text")
                 if not isinstance(text, str):
                     continue
+                sha = str(row.get("sha") or text_sha(text))
                 out.append({
                     "t": int(row.get("t") or 0),
-                    "sha": str(row.get("sha") or text_sha(text)),
+                    "sha": sha,
+                    "uid": f"{sha}-{line_no}",
                     "n": int(row.get("n") or len(text.split())),
                     "text": text,
                 })
@@ -190,6 +198,7 @@ def bak_version(root: str, stem: str) -> dict | None:
     return {
         "t": int(st.st_mtime),
         "sha": text_sha(text),
+        "uid": "bak",
         "n": len(text.split()),
         "text": text,
         "kind": "bak",

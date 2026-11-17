@@ -761,6 +761,46 @@ try:
     }))
     check("缺 sha 报 400", st == 400, f"{st} {body}")
 
+    # 回滚造成 sha 重复后，uid 必须能精确定位到「用户点的那一条」。
+    # 曾经这里只按 sha 找，取到的是较早那行，确认框里的日期就张冠李戴。
+    st, body, _ = call(routes.api_history,
+                       FakeRequest({"root": dataset, "stem": "hist"}))
+    hist_items = body.get("items") or []
+    shas = [r["sha"] for r in hist_items]
+    check("历史里存在重复 sha（回滚的必然结果）",
+          len(shas) != len(set(shas)), str(shas))
+    check("每条都有 uid", all(r.get("uid") for r in hist_items), str(shas))
+
+    # 取重复 sha 的两条，各自的 uid 应该不同且都能定位
+    from collections import Counter
+    dup_sha = [s for s, c in Counter(shas).items() if c > 1][0]
+    dup_rows = [r for r in hist_items if r["sha"] == dup_sha]
+    check("重复 sha 至少两条", len(dup_rows) >= 2, str(len(dup_rows)))
+    check("同 sha 的 uid 不同", dup_rows[0]["uid"] != dup_rows[1]["uid"],
+          f'{dup_rows[0]["uid"]} vs {dup_rows[1]["uid"]}')
+
+    # 按 uid 回滚到较新那条，确认返回内容对应的是它
+    newer = dup_rows[-1]
+    st, body, err = call(routes.api_history_rollback, FakeRequest(body={
+        "root": dataset, "stem": "hist", "sha": newer["sha"], "uid": newer["uid"],
+    }))
+    check("按 uid 回滚 200", st == 200 and body.get("ok"), f"{st} {err}")
+    check("回滚内容与目标 uid 一致", body.get("text") == newer["text"],
+          repr(body.get("text"))[:60])
+
+    # uid 找不到时退回 sha（向后兼容，也允许只传 sha 的调用方）
+    st, body, err = call(routes.api_history_rollback, FakeRequest(body={
+        "root": dataset, "stem": "hist", "sha": newer["sha"],
+    }))
+    check("只传 sha 仍可用", st == 200 and body.get("ok"), f"{st} {err}")
+
+    # .bak 可以用 uid="bak" 定位
+    st, body, err = call(routes.api_history_rollback, FakeRequest(body={
+        "root": dataset, "stem": "hist", "sha": "irrelevant", "uid": "bak",
+    }))
+    check("uid='bak' 能定位初始版本",
+          st == 200 and body.get("ok"), f"{st} {err}")
+
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
