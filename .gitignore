@@ -19,3 +19,7 @@ thumb_cache/
 *.rej
 .DS_Store
 Thumbs.db
+
+# 版本历史写在用户数据集里的 <dataset>/.caption_history/，不在本仓库内。
+# 那条规则留给用户自己按需加进数据集仓库的 .gitignore：
+#     .caption_history/

@@ -1056,3 +1056,240 @@ textarea.zh-hit {
     transition: none;
   }
 }
+
+/* --------------------------------------------------------------- */
+/* 版本历史弹窗                                                      */
+/*                                                                  */
+/* 左边时间线（竖排圆点 + 竖线，模仿 git log），右边双栏差异。         */
+/* 布局用 grid 固定两栏，时间线列宽写死，否则长摘要会把差异区挤窄。   */
+/* --------------------------------------------------------------- */
+
+.history-layout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  min-height: 420px;
+}
+
+.history-timeline {
+  border-right: 1px solid var(--ce-border);
+  padding: .5rem 0;
+  overflow-y: auto;
+  max-height: 62vh;
+}
+
+.history-node {
+  display: flex;
+  align-items: flex-start;
+  gap: .5rem;
+  padding: .35rem .6rem .35rem .55rem;
+  cursor: pointer;
+  border-left: 3px solid transparent;
+  position: relative;
+}
+
+.history-node:hover {
+  background: var(--ce-hover-bg);
+}
+
+.history-node.active {
+  background: rgba(13, 110, 253, .12);
+  border-left-color: #0d6efd;
+}
+
+/* 时间线圆点。用伪元素画竖线连起来，第一个不画上半段。 */
+.history-dot {
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  margin-top: .35rem;
+  border-radius: 50%;
+  background: #0d6efd;
+  position: relative;
+  z-index: 1;
+}
+
+.history-node:not(:last-child) .history-dot::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 9px;
+  transform: translateX(-50%);
+  width: 1px;
+  height: calc(100% + 1.4rem);
+  background: var(--ce-border);
+}
+
+/* .bak 那一版用空心圆，和保存记录区分开 */
+.history-dot.orig {
+  background: transparent;
+  border: 2px solid #fd7e14;
+}
+
+.history-node.current {
+  cursor: default;
+  opacity: .85;
+}
+
+.history-node.current:hover {
+  background: transparent;
+}
+
+.history-node.current .history-dot {
+  background: #198754;
+}
+
+.history-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.history-when {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.history-sum {
+  font-size: 11px;
+  color: var(--ce-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history-tag {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 400;
+  padding: 0 .25rem;
+  border-radius: 3px;
+  border: 1px solid #fd7e14;
+  color: #fd7e14;
+  vertical-align: 1px;
+}
+
+/* --- 差异区 --- */
+
+.history-diff {
+  overflow: auto;
+  max-height: 62vh;
+}
+
+.diff-head {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--ce-panel-bg);
+  border-bottom: 1px solid var(--ce-border);
+}
+
+.diff-head-cell {
+  padding: .3rem .6rem;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ce-muted);
+}
+
+.diff-head-cell + .diff-head-cell {
+  border-left: 1px solid var(--ce-border);
+}
+
+.diff-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: 1px solid var(--ce-border);
+}
+
+.diff-cell {
+  padding: .25rem .6rem;
+  font-size: 13px;
+  line-height: 1.5;
+  /* 长句要能换行，否则一行能横向拉到几百像素 */
+  word-break: break-word;
+  white-space: pre-wrap;
+  min-width: 0;
+}
+
+.diff-cell + .diff-cell {
+  border-left: 1px solid var(--ce-border);
+}
+
+/* 只有一侧有内容的行，另一侧留白但保持同样高度 */
+.diff-cell.void {
+  background: repeating-linear-gradient(
+    45deg,
+    transparent,
+    transparent 4px,
+    rgba(128, 128, 128, .06) 4px,
+    rgba(128, 128, 128, .06) 8px
+  );
+}
+
+.diff-row.equal .diff-cell {
+  color: var(--ce-muted);
+}
+
+/* 删除 / 新增 / 替换 三种底色 */
+.diff-row.delete .diff-cell.left {
+  background: rgba(220, 53, 69, .14);
+}
+
+.diff-row.insert .diff-cell.right {
+  background: rgba(25, 135, 84, .14);
+}
+
+.diff-row.replace .diff-cell.left {
+  background: rgba(220, 53, 69, .10);
+}
+
+.diff-row.replace .diff-cell.right {
+  background: rgba(25, 135, 84, .10);
+}
+
+/* 词级高亮：整行替换里真正变了的那几个词 */
+.diff-word {
+  border-radius: 2px;
+  padding: 0 .1em;
+  font-weight: 600;
+}
+
+.diff-cell.left .diff-word {
+  background: rgba(220, 53, 69, .32);
+}
+
+.diff-cell.right .diff-word {
+  background: rgba(25, 135, 84, .32);
+}
+
+[data-bs-theme="dark"] .diff-word {
+  color: #fff;
+}
+
+[data-bs-theme="dark"] .diff-cell.left .diff-word {
+  background: rgba(220, 53, 69, .45);
+}
+
+[data-bs-theme="dark"] .diff-cell.right .diff-word {
+  background: rgba(25, 135, 84, .45);
+}
+
+/* 窄屏：时间线挪到上面，两栏并排会窄到没法读 */
+@media (max-width: 767.98px) {
+  .history-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .history-timeline {
+    border-right: none;
+    border-bottom: 1px solid var(--ce-border);
+    max-height: 30vh;
+  }
+
+  .history-diff {
+    max-height: 34vh;
+  }
+}

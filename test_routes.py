@@ -39,7 +39,7 @@ pkg = types.ModuleType("cdpack")
 pkg.__path__ = [HERE]
 sys.modules["cdpack"] = pkg
 
-for name in ("nodes", "translate", "routes"):
+for name in ("nodes", "translate", "tagdict", "history", "difftext", "routes"):
     spec = importlib.util.spec_from_file_location(f"cdpack.{name}",
                                                  os.path.join(HERE, f"{name}.py"))
     mod = importlib.util.module_from_spec(spec)
@@ -676,6 +676,90 @@ try:
     finally:
         routes.CONFIG_FILE = cfg_backup
         routes.subprocess.Popen = real_popen
+
+    print("\n11. 版本历史接口")
+
+    # 每次保存都记一条，同内容不重复记
+    st, body, err = call(routes.api_caption_save, FakeRequest(body={
+        "root": dataset, "stem": "hist", "text": "Version one.",
+    }))
+    check("首次保存 200", st == 200, f"{st} {err}")
+
+    st, body, err = call(routes.api_history,
+                        FakeRequest({"root": dataset, "stem": "hist"}))
+    check("历史接口 200", st == 200, f"{st} {err}")
+    check("有 1 条记录", len(body.get("items") or []) == 1,
+          str(len(body.get("items") or [])))
+    check("current 是磁盘内容", body.get("current") == "Version one.",
+          repr(body.get("current")))
+
+    # 重复保存同样内容不新增
+    call(routes.api_caption_save, FakeRequest(body={
+        "root": dataset, "stem": "hist", "text": "Version one.",
+    }))
+    st, body, _ = call(routes.api_history,
+                       FakeRequest({"root": dataset, "stem": "hist"}))
+    check("同内容不重复记录", len(body.get("items") or []) == 1,
+          str(len(body.get("items") or [])))
+
+    # 改内容后再保存
+    call(routes.api_caption_save, FakeRequest(body={
+        "root": dataset, "stem": "hist", "text": "Version two is longer.",
+    }))
+    st, body, _ = call(routes.api_history,
+                       FakeRequest({"root": dataset, "stem": "hist"}))
+    items = body.get("items") or []
+    check("不同内容新增一条", len(items) == 2, str(len(items)))
+    check(".bak 排在最前且标记为 bak",
+          items[0].get("kind") == "bak", str(items[0].get("kind")))
+    check("最新的在最后", items[-1]["text"] == "Version two is longer.",
+          items[-1]["text"])
+
+    print("   diff 接口")
+    sha_first = items[0]["sha"]
+    st, body, err = call(routes.api_history_diff,
+                         FakeRequest({"root": dataset, "stem": "hist",
+                                      "sha": sha_first}))
+    check("diff 200", st == 200, f"{st} {err}")
+    check("diff 不是 identical", body.get("identical") is False,
+          str(body.get("identical")))
+    check("diff 有行", bool(body.get("rows")), str(body.get("rows"))[:80])
+    # 词级标注要能还原两侧文本，否则前端会渲染出残缺的行
+    for row in body.get("rows") or []:
+        if row["op"] == "replace" and row.get("old_parts"):
+            check("词级标注可还原左侧",
+                  "".join(p["text"] for p in row["old_parts"]) == row["old"])
+            check("词级标注可还原右侧",
+                  "".join(p["text"] for p in row["new_parts"]) == row["new"])
+            break
+
+    st, body, err = call(routes.api_history_diff,
+                         FakeRequest({"root": dataset, "stem": "hist",
+                                      "sha": "deadbeef"}))
+    check("未知 sha 报 404", st == 404, f"{st} {body}")
+
+    print("   回滚")
+    st, body, err = call(routes.api_history_rollback, FakeRequest(body={
+        "root": dataset, "stem": "hist", "sha": sha_first,
+    }))
+    check("回滚 200", st == 200 and body.get("ok"), f"{st} {err}")
+    check("回滚后内容是旧版", body.get("text") == "Version one.",
+          repr(body.get("text")))
+    check("回滚带回 seps", isinstance(body.get("seps"), list))
+
+    on_disk = open(os.path.join(dataset, "hist.txt"), encoding="utf-8").read()
+    check("磁盘真的被覆盖", on_disk.strip() == "Version one.", repr(on_disk))
+
+    # 回滚本身也是一次保存记录，所以历史变长而不是变短
+    st, body, _ = call(routes.api_history,
+                       FakeRequest({"root": dataset, "stem": "hist"}))
+    check("回滚也记一条历史", len(body.get("items") or []) >= 3,
+          str(len(body.get("items") or [])))
+
+    st, body, err = call(routes.api_history_rollback, FakeRequest(body={
+        "root": dataset, "stem": "hist", "sha": "",
+    }))
+    check("缺 sha 报 400", st == 400, f"{st} {body}")
 
 finally:
     shutil.rmtree(tmp, ignore_errors=True)

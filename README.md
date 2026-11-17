@@ -121,9 +121,17 @@ POST /caption-editor/api/reveal  {path: "<已在配置里>", stem?: "001.png"}
 一直没暴露；但压平后的段落是训练时才会显形的损坏，看不出、但会影响结果。
 `split_sentences_with_seps()` 保证 `"".join(s + sep) == text.strip()` 恒成立。
 
-**还原初始版本**：磁盘上有 `.bak` 时，状态栏会出现「还原初始版本」按钮。
-注意 `.bak` 是**首次保存前**的快照（后端只在第一次覆盖时生成），不是「上一次保存」，
-所以它不是撤销 —— 撤销走 `undoStack`。还原会清空撤销栈，因为里面的快照都属于还原前。
+**还原初始版本 → 版本历史**：状态栏的「版本历史」打开时间线弹窗（左边竖排圆点，
+右边双栏差异）。版本存在数据集内的 `.caption_history/<stem>.jsonl`，跟着数据集走。
+
+- 每次保存追加一条，**内容相同不记**（保存但没改动不会制造噪声）
+- 每个文件最多保留 `MAX_ENTRIES = 50` 条，超了丢最旧的；只有真的裁剪时才重写文件
+- `.bak`（首次覆盖前的快照）作为**最早的一条**挂在时间线上，不用另找入口
+- 回滚本身也是一次保存记录，所以回滚后仍能再退回刚才的状态
+- 差异在服务端算（`difftext.py`），前端只渲染 —— 浏览器里再写一份 diff
+  就会多出一处没有测试覆盖的实现
+- 行级 LCS，删+增会合并成一行 `replace`，并附**词级标注**：改一个词就只高亮那个词，
+  而不是整行标红
 
 每句的三个操作：
 
@@ -158,6 +166,7 @@ POST /caption-editor/api/reveal  {path: "<已在配置里>", stem?: "001.png"}
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_editor.py
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_routes.py
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_tagdict.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_history.py
 
 # 前端纯逻辑（node vm + DOM 打桩，不起 ComfyUI、不用真浏览器）
 node custom_nodes/ComfyUI-caption-dataset/test_editor_frontend.js
@@ -165,10 +174,12 @@ node custom_nodes/ComfyUI-caption-dataset/test_editor_frontend.js
 
 `test_editor.py` 覆盖切句、**分隔符保真**、缓存、百度签名、HTTP 错误路径、缓存管理；
 `test_routes.py` 覆盖路径越界防护、字幕读写、`seps` 往返、`.bak` 语义与还原、
-译文管理接口、导出格式、以文搜图、`/reveal` 路径白名单；
+译文管理接口、导出格式、以文搜图、`/reveal` 路径白名单、**版本历史三接口**；
 `test_tagdict.py` 覆盖词库加载、前缀搜索、中文搜索、别名解析、中文覆盖率、边界；
+`test_history.py` 覆盖历史写入去重、容量裁剪、stem 越界防护、`.bak` 视图、
+行级/词级 diff、CRLF 归一；
 `test_editor_frontend.js` 覆盖词干归一、搜索过滤、状态灯、XSS 回归、`joinSentences`。
 
-Python 三套用假 client，不联网、不消耗百度额度；`test_tagdict.py` 只读本地 CSV。
+Python 各套用假 client，不联网、不消耗百度额度；`test_tagdict.py` 只读本地 CSV。
 
 `test_nodes.py` 需要一个已存在的测试目录 `kambo_test`，默认跑不起来是正常的。

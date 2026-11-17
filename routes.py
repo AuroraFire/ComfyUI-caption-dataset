@@ -26,6 +26,8 @@ from aiohttp import web
 
 from . import translate as tr
 from . import tagdict as td
+from . import history as hist
+from . import difftext as dt
 from .nodes import IMAGE_EXTS
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -601,8 +603,163 @@ async def api_caption_save(request):
     except OSError as e:
         raise web.HTTPInternalServerError(text=f"写入失败: {e}") from e
 
+    # 记一条历史。内容与上一条相同则不写（history.append 内部判断），
+    # 所以「点保存但没改动」不会在时间线里制造噪声。
+    hist.append(root, stem, text)
+
     return web.json_response({"ok": True, "stem": stem, "bytes": len(text),
                               "mtime": int(time.time())})
+
+
+# --------------------------------------------------------------------------- #
+# 版本历史 / 差异对比
+# --------------------------------------------------------------------------- #
+
+async def api_history(request):
+    """一个字幕的全部历史版本，最旧在前。.bak 作为最早的一条挂上去。"""
+    root = _dataset_root(request)
+    stem = os.path.basename(request.query.get("stem") or "")
+    if not stem:
+        raise web.HTTPBadRequest(text="缺少 stem")
+
+    rows = hist.load(root, stem)
+    # .bak 是首次覆盖前的快照，早于任何一条保存记录。
+    # 放进同一个时间线，用户就不必记住「还有一种更老的版本在另一个地方」。
+    bak = hist.bak_version(root, stem)
+    if bak:
+        # 与已有记录同内容就不重复展示（早期版本可能已经把原文记进历史了）
+        if not rows or rows[0]["sha"] != bak["sha"]:
+            rows = [bak] + rows
+        else:
+            rows[0] = {**rows[0], "kind": "bak"}
+
+    # 当前磁盘内容单独给一份，前端要拿它和选中的历史版本对比
+    path = _safe_join(root, stem + ".txt")
+    current = ""
+    if os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                current = f.read().strip()
+        except OSError:
+            current = ""
+
+    return web.json_response({
+        "ok": True,
+        "stem": stem,
+        "current": current,
+        "current_sha": hist.text_sha(current) if current else "",
+        "items": rows,
+        "max": hist.MAX_ENTRIES,
+    })
+
+
+async def api_history_diff(request):
+    """把某个历史版本和当前内容做行级对比。
+
+    对比在服务端做，是为了让 diff 只有一份实现（difftext.py）并且有测试覆盖；
+    浏览器里再写一遍就会多出一处没人测的分叉。
+    """
+    root = _dataset_root(request)
+    stem = os.path.basename(request.query.get("stem") or "")
+    if not stem:
+        raise web.HTTPBadRequest(text="缺少 stem")
+    sha = (request.query.get("sha") or "").strip()
+
+    rows = hist.load(root, stem)
+    target = None
+    if sha in ("", "current"):
+        target = None            # 与磁盘当前内容比 → 左边就是当前内容
+    else:
+        for row in rows:
+            if row["sha"] == sha:
+                target = row
+                break
+        if target is None:
+            bak = hist.bak_version(root, stem)
+            if bak and bak["sha"] == sha:
+                target = bak
+
+    if sha not in ("", "current") and target is None:
+        raise web.HTTPNotFound(text="找不到这个版本，可能已被历史裁剪")
+
+    path = _safe_join(root, stem + ".txt")
+    current = ""
+    if os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                current = f.read().strip()
+        except OSError:
+            current = ""
+
+    old_text = current if target is None else target["text"]
+    # 目标是历史版本时，对比方向是「历史 → 现在」，
+    # 用 diff(old=历史, new=当前) 读起来才是「我改了什么」。
+    result = dt.diff_lines(old_text, current)
+    return web.json_response({"ok": True, "sha": sha, "stem": stem, **result})
+
+
+async def api_history_rollback(request):
+    """把字幕恢复到某个历史版本。
+
+    回滚本身也是一次保存：写文件、记一条新历史（内容等于选中的旧版）。
+    这样时间线保持「只追加」，不会因为回滚而丢掉中间过程。
+    """
+    body = await request.json()
+    root = os.path.abspath(str(body.get("root") or ""))
+    if not os.path.isdir(root):
+        raise web.HTTPBadRequest(text="目录无效")
+    stem = os.path.basename(str(body.get("stem") or ""))
+    if not stem:
+        raise web.HTTPBadRequest(text="缺少 stem")
+    sha = str(body.get("sha") or "").strip()
+    if not sha:
+        raise web.HTTPBadRequest(text="缺少 sha")
+
+    target = None
+    for row in hist.load(root, stem):
+        if row["sha"] == sha:
+            target = row
+            break
+    if target is None:
+        bak = hist.bak_version(root, stem)
+        if bak and bak["sha"] == sha:
+            target = bak
+    if target is None:
+        raise web.HTTPNotFound(text="找不到这个版本，可能已被历史裁剪")
+
+    text = target["text"]
+    path = _safe_join(root, stem + ".txt")
+
+    # 覆盖前同样留 .bak（首次生成），和其它保存路径保持一致
+    if os.path.isfile(path):
+        bak = path + ".bak"
+        if not os.path.isfile(bak):
+            try:
+                shutil.copy2(path, bak)
+            except OSError:
+                pass
+
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text.rstrip() + "\n")
+        os.replace(tmp, path)
+    except OSError as e:
+        raise web.HTTPInternalServerError(text=f"写入失败: {e}") from e
+
+    hist.append(root, stem, text)
+
+    sentences = tr.split_sentences(text)
+    seps = [sep for _, sep in tr.split_sentences_with_seps(text)]
+    cache = _get_cache()
+    translations = []
+    for s in sentences:
+        hit = cache.get(s, "en", "zh")
+        translations.append({"text": hit} if hit is not None else None)
+
+    return web.json_response({"ok": True, "stem": stem, "text": text,
+                              "sentences": sentences, "seps": seps,
+                              "translations": translations})
 
 
 async def api_restore(request):
@@ -930,6 +1087,10 @@ ROUTES = [
     ("GET", "/caption-editor/api/caption", api_caption_get),
     ("POST", "/caption-editor/api/caption", api_caption_save),
     ("POST", "/caption-editor/api/restore", api_restore),
+    # 版本历史：时间线 + 双栏 diff + 回滚
+    ("GET", "/caption-editor/api/history", api_history),
+    ("GET", "/caption-editor/api/history/diff", api_history_diff),
+    ("POST", "/caption-editor/api/history/rollback", api_history_rollback),
     ("POST", "/caption-editor/api/translate", api_translate),
     ("POST", "/caption-editor/api/translate/clear", api_translate_clear),
     # 译文管理页

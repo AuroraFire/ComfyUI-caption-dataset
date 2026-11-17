@@ -123,10 +123,10 @@
 
         <div class="card-footer py-1 d-flex align-items-center gap-2 small">
           <span class="text-muted" id="saveState">未修改</span>
-          <!-- 还原到首次保存前的 .bak。只在磁盘上确实有 .bak 时出现，
-               点之前要确认——它覆盖当前文件，且不产生新的撤销点。 -->
-          <button class="btn btn-link btn-sm p-0 text-warning" id="btnRestore"
-                  hidden title="用首次保存前的备份覆盖当前文件">还原初始版本</button>
+          <!-- 版本历史：时间线 + 双栏差异。这里不是「还原」按一下就覆盖，
+               先进弹窗看清楚改了什么再决定回滚到哪一版。 -->
+          <button class="btn btn-link btn-sm p-0" id="btnHistory"
+                  hidden title="查看历史版本并与当前内容对比">版本历史</button>
           <span class="ms-auto text-muted" id="wordCount"></span>
         </div>
       </div>
@@ -262,6 +262,38 @@
       <div class="modal-footer py-1">
         <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">取消</button>
         <button type="button" class="btn btn-sm btn-primary" id="btnReplaceApply">替换</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 版本历史：左侧时间线，右侧双栏差异 -->
+<div class="modal fade" id="historyModal" tabindex="-1">
+  <div class="modal-dialog modal-xl modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header py-2">
+        <h6 class="modal-title">
+          版本历史
+          <small class="text-muted ms-2" id="historyStem"></small>
+        </h6>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body p-0">
+        <div class="history-layout">
+          <!-- 时间线：竖排圆点，最新在最上 -->
+          <div class="history-timeline" id="historyTimeline"></div>
+          <!-- 对比区 -->
+          <div class="history-diff" id="historyDiff">
+            <div class="text-muted small p-3">选择左侧的版本查看差异</div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer py-1 d-flex align-items-center gap-2">
+        <span class="small text-muted me-auto" id="historyStatus"></span>
+        <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">关闭</button>
+        <button type="button" class="btn btn-sm btn-warning" id="btnRollback" disabled>
+          恢复到这一版
+        </button>
       </div>
     </div>
   </div>
