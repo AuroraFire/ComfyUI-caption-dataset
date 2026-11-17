@@ -193,6 +193,69 @@ ComfyUI 会把 `WEB_DIRECTORY` 下**每个 `*.js`** 注入前端执行。所以�
 **提交信息风格**：先一句结论，然后分段说明根因。踩过的坑要写进 commit body，
 因为 `git log` 是这个仓库的第二份文档。
 
+### 7.1 日常开发在 `dev`
+
+```bash
+git branch --show-current    # 应该是 dev
+```
+
+`main` 只用来标记「已验证的稳定点」。所有改动先在 `dev` 上累积，
+包括中间的修 bug 提交——保留历史比 squash 更有用，`git log` 能看出
+某个坑是怎么被发现和修掉的。
+
+### 7.2 合并到 `main` 的检查清单
+
+合并前**逐条**跑，不要只看「测试绿了」：
+
+```bash
+# ① 工作区必须干净
+git status --short                     # 空
+
+# ② main 必须是 dev 的严格祖先（否则有分叉，不能快进）
+git log --oneline dev..main            # 空
+git merge-base --is-ancestor main dev && echo ok
+
+# ③ 没有敏感文件被跟踪
+git ls-files | grep -Ei 'baidu_config|editor_config|translation_cache|thumb_cache|\.bak$|\.tmp$'
+# 必须为空。baidu_config.json 里有明文密钥。
+
+# ④ 密钥从未进过历史
+git log --all --oneline -- baidu_config.json    # 空
+
+# ⑤ 五套测试全绿（在 dev 上跑）
+for t in test_editor test_routes test_tagdict test_history; do
+  .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/$t.py | tail -1
+done
+node custom_nodes/ComfyUI-caption-dataset/test_editor_frontend.js | tail -1
+```
+
+全部通过后：
+
+```bash
+git checkout main
+git merge --ff-only dev      # --ff-only 是保险：有分叉就报错而不是造 merge commit
+git tag -a v1.1 -m "..."     # 打 tag，注释里写清楚这一版包含什么、还差什么
+git checkout dev             # 切回 dev 继续开发
+```
+
+打 tag 时注释要包含**已知未做的事**，否则过几个月看到 tag 会以为功能齐了。
+
+### 7.3 为什么用 `--ff-only`
+
+这个仓库**没有 remote**，合错了没有「从远端重拉」这条路。
+`--ff-only` 保证合并永远只是移动指针，不产生需要手工解的 merge commit。
+如果它报错，说明 `main` 上有 `dev` 没有的提交——先搞清楚那条提交是什么，
+不要用 `git merge`（非 ff）或 `reset` 硬压。
+
+### 7.4 tag 命名
+
+| tag | 含义 |
+|---|---|
+| `v1.0` | 一次功能收敛后的稳定点，注释里列全功能清单 |
+| `working-v1` | 历史遗留的可用基线，保留不动 |
+
+新 tag 用 `vX.Y`，Y 在功能收敛时递增。不要复用旧名字。
+
 ---
 
 ## 8. 常用验证命令
