@@ -20,6 +20,14 @@ const state = {
   translations: [],
   dirty: false,
   rawMode: false,
+  // Tag 堆砌审阅模式。tagMode 是「当前是否按 tag 分块渲染」，
+  // tagManual 记「用户手动切过没有」——自动识别只在没手动切过时生效。
+  tagMode: false,
+  tagManual: false,
+  // tag 模式下，词库查不到的 tag 要不要送去机翻。
+  // 默认关：一行 65 个 tag 全送百度是几十次请求、按字数计费，而且画师名
+  // （dagasi）这类词翻出来没有意义。词库覆盖 84%，剩下的多是这类。
+  tagGlossTranslate: false,
   config: {},
   undoStack: [],
   redoStack: [],
@@ -39,6 +47,10 @@ const state = {
   searchByStem: null,
   searchMeta: null,
   searchSeq: 0,
+  // 跨数据集共享的收藏词。favoriteKeys 只做快速判定，展示仍用 favorites 里的原文。
+  favorites: [],
+  favoriteKeys: new Set(),
+  favoritesLoaded: false,
   // 放大镜：开关状态 + 倍率（相对原图的像素倍数）。两者都跨图保持
   magOn: true,
   magZoom: 2,
@@ -95,6 +107,34 @@ function setSaveState(text, isDirty) {
 }
 
 /**
+ * 复制纯文本到剪贴板。
+ *
+ * clipboard.writeText 在非安全上下文（http://非 localhost）和部分 Electron
+ * 配置下会直接 reject，所以退回到临时 textarea + execCommand。
+ */
+async function copyText(text) {
+  const value = String(text ?? '');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return;
+    } catch {
+      // 落到下面的兜底
+    }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = value;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.left = '-9999px';
+  document.body.append(ta);
+  ta.select();
+  const ok = document.execCommand && document.execCommand('copy');
+  ta.remove();
+  if (!ok) throw new Error('copy failed');
+}
+
+/**
  * 标记当前文件有改动。
  *
  * 不能无条件置橙：撤销回原状后英文和磁盘一致，此时灯应该变回绿。
@@ -102,7 +142,7 @@ function setSaveState(text, isDirty) {
  */
 function markDirty() {
   const stem = state.currentStem;
-  const now = joinSentences().trim();
+  const now = bodyText();
   const sameAsDisk = now === state.savedText;
 
   state.dirty = !sameAsDisk;
@@ -157,41 +197,13 @@ function dotStyle(item, stem) {
 /* ------------------------------------------------------------------ */
 /* 句子数组 ↔ 原文                                                     */
 /*                                                                     */
-/* 英文在界面上是逐句的，但磁盘上是一整段文本。拼回去必须沿用每句原本的    */
-/* 分隔符：数据集里多段落 caption 用空行分段，一律用空格拼会把段落结构压平， */
-/* 而这种损坏在逐句视图里看不出来。                                     */
+/* 实现搬到了 editor/core.js（纯函数，不读 state）。这里留一个绑当前状态的  */
+/* 薄包装，供不传参的调用点用。注意不能重名声明 joinSentences —— 两个文件  */
+/* 共享全局作用域，同名函数声明会互相覆盖，出问题极难排查。                 */
 /* ------------------------------------------------------------------ */
 
-/** 按原始分隔符拼回整段英文。最后一句后面不再追加分隔符（结尾空白最终会 trim 掉）。 */
-function joinSentences(sentences = state.sentences, seps = state.seps) {
-  const last = sentences.length - 1;
-  let out = '';
-  for (let i = 0; i <= last; i += 1) {
-    out += sentences[i];
-    if (i === last) break;
-    // 中间那句的分隔符缺失或为空时退回一个空格。宁可多一个空格，
-    // 也不能把相邻两句粘成一个词——那种损坏比丢一个空行更难发现。
-    out += seps[i] || ' ';
-  }
-  return out.trim();
-}
-
-/** 从整段文本推出句子和分隔符。用于「整段重写」后重新切句。 */
-function splitSentencesClientWithSeps(text) {
-  const trimmed = text.trim();
-  if (!trimmed) return { sentences: [], seps: [] };
-  // 和 translate.py 的 _SEP_SPLIT 同构：切在标点之后，并把空白一起捕获
-  const parts = trimmed.split(/(?<=[.!?])(\s+)/);
-  const sentences = [];
-  const seps = [];
-  for (let k = 0; k < parts.length; k += 2) {
-    const piece = (parts[k] || '').trim();
-    const sep = parts[k + 1] || '';
-    if (!piece) continue;
-    sentences.push(piece);
-    seps.push(sep);
-  }
-  return { sentences, seps };
+function bodyText() {
+  return joinSentences(state.sentences, state.seps);
 }
 
 /** 当前句子数变化后，让 seps 长度跟上（插入/删除句子时用）。 */
@@ -416,9 +428,8 @@ function backToCanvas() {
 async function loadConfig() {
   const cfg = await api('/config');
   state.config = cfg;
-
   document.getElementById('rootInput').value = cfg.root || '';
-  document.getElementById('appIdInput').value = cfg.baidu_app_id || '';
+  applyCredentialFields(cfg);
 
   const recentBox = document.getElementById('recentRoots');
   recentBox.textContent = '';
@@ -490,55 +501,65 @@ async function loadConfig() {
   }
 }
 
+/**
+ * 按 /config 的返回更新凭据相关的界面。
+ *
+ * 关键约定：**APP ID 输入框永远不填值**。后端不再返回任何片段（连 "2026***"
+ * 都不给），因为一旦填进来，用户点「保存设置」就会把这串假值写回
+ * baidu_config.json，真实凭据被静默覆盖——这个 bug 真出现过。
+ * 和密钥框一致：留空 = 不改，用 placeholder 说明已配置多少位。
+ */
+function applyCredentialFields(cfg) {
+  const appIdInput = document.getElementById('appIdInput');
+  if (appIdInput) {
+    appIdInput.value = '';
+    appIdInput.placeholder = cfg.baidu_has_app_id
+      ? `已配置 ${cfg.baidu_app_id_len || 0} 位（留空 = 不改）`
+      : 'APP ID';
+  }
+
+  const badge = document.getElementById('statBadge');
+  if (badge) {
+    // 只有两种状态：配好了 / 没配。
+    // 曾经加过第三种「凭据格式异常」，判据是长度——那是错的：一个真正可用的
+    // 凭据是 17+20 位，被误报成异常。长度不是可靠判据，凭据是否有效只有
+    // 真正调用接口才知道（失败会直接报 52003 在翻译面板上）。
+    if (cfg.baidu_configured) {
+      badge.textContent = '翻译已就绪';
+      badge.className = 'badge text-bg-success';
+      badge.title = '百度翻译凭据已配置';
+    } else {
+      badge.textContent = '翻译未配置';
+      badge.className = 'badge text-bg-warning';
+      badge.title = '百度翻译凭据未配置，请到设置里填写';
+    }
+  }
+
+  const hint = document.getElementById('credHint');
+  if (hint) {
+    const len = cfg.baidu_app_id_len || 0;
+    if (cfg.baidu_has_creds && len < BAIDU_MIN_LEN) {
+      hint.textContent = `已保存的 APP ID 只有 ${len} 位，看起来像是没贴全。`
+        + '请重新粘贴完整的 APP ID 和密钥。';
+      hint.hidden = false;
+    } else {
+      hint.hidden = true;
+    }
+  }
+}
+
 async function applyRoot(root) {
   state.root = root;
   await loadList();
 }
 
 /**
- * 百度凭据「明显异常」检查。
+ * 百度凭据「明显异常」检查 —— 实现在 core.js（checkBaiduCredentials / BAIDU_MIN_LEN）。
+ * 这里原本有一份拷贝，抽走是为了让「长度下限」只有一处定义；
+ * 上面那段踩坑教训也一起挪到了 core.js。
  *
- * 用途只有一个：抓住粘贴时明显漏掉一大段的情况（比如只贴了 7 位）。
- *
- * 重要教训：不要假设固定长度。我一开始按"16 位 / 32 位"写校验，
- * 结果用户一个完全可用的凭据是 17 + 20 位，界面反而误报「格式异常」，
- * 而那时翻译其实是通的。百度并不承诺固定长度，长度的权威判据只有真正
- * 调一次接口（失败时报 52003）。所以这里只做下限判断，且只是警告。
+ * 长路径压缩（shortPath）同样在 core.js。
  */
-const BAIDU_MIN_LEN = 8;
-
-function checkBaiduCredentials(appId, secret) {
-  const problems = [];
-  // 密钥框留空表示"不修改"，不参与校验（界面上写了「留空 = 不改」）
-  if (appId && appId.length < BAIDU_MIN_LEN) {
-    problems.push(`APP ID 只有 ${appId.length} 位，看起来像是没贴全`);
-  }
-  if (secret && secret.length < BAIDU_MIN_LEN) {
-    problems.push(`密钥只有 ${secret.length} 位，看起来像是没贴全`);
-  }
-  return problems;
-}
-
-/**
- * 把长路径压成能区分开的样子。
- *
- * 原来固定取末 40 个字符，结果这两个目录都显示成 `…\kambo_v2`：
- *   E:\Kiel\Desktop\Comfy\LoRA\train\kambo_v2
- *   E:\Kiel\Desktop\Comfy\kambo\kambo_v2
- * 末段相同、只有中间不同，所以保留"末段 + 倒数第二段的父级"，让区别露出来。
- */
-function shortPath(p) {
-  const MAX = 40;
-  if (p.length <= MAX) return p;
-  const parts = p.split(/[\\/]/).filter(Boolean);
-  if (parts.length >= 2) {
-    // 末两段：kambo\kambo_v2、train\kambo_v2 —— 足以区分同名的兄弟目录
-    const tail = '…\\' + parts.slice(-2).join('\\');
-    if (tail.length <= MAX) return tail;
-    return '…\\' + parts[parts.length - 1];
-  }
-  return '…' + p.slice(-(MAX - 1));
-}
 
 async function saveSettings() {
   const body = {
@@ -564,6 +585,10 @@ async function saveSettings() {
     const out = await api('/config', { method: 'POST', body: JSON.stringify(body) });
     stateEl.textContent = '已保存';
     document.getElementById('secretInput').value = '';
+    document.getElementById('appIdInput').value = '';
+    // 保存后凭据长度可能变了，placeholder 和「位数不足」提示都要跟着刷新，
+    // 否则刚补全的凭据还挂着上一轮的警告。
+    if (out.config) applyCredentialFields(out.config);
     toast('设置已保存', 'success');
     if (out.config && out.config.root) {
       await applyRoot(out.config.root);
@@ -856,6 +881,14 @@ async function selectFile(stem) {
     // 记下磁盘上的版本，用来判断「到底有没有和磁盘不一致」。
     // 没有它的话，撤销回到原状后灯仍然是橙色，用户会以为还有东西没保存。
     state.savedText = (data.text || '').trim();
+    // Tag 模式：没手动切过就按内容自动判断。手动切过就尊重用户的选择，
+    // 否则「我明明切了 tag 模式」会被下一个文件自动改回去。
+    if (!state.tagManual) {
+      state.tagMode = looksLikeTags(state.savedText);
+    }
+    // 无论自动还是手动，按钮态都要和实际模式对齐 —— 切文件后
+    // 「机翻补全」的显隐也靠这里更新（它只在 tag 模式下可见）。
+    syncTagModeButton();
     // 服务端会连带返回缓存里的译文；长度必须和句子数对齐，
     // 否则渲染时按索引取会错位。
     const cached = Array.isArray(data.translations) ? data.translations : [];
@@ -1142,10 +1175,430 @@ function renderEditor() {
     return;
   }
 
+  // rawMode 优先：用户明确要看原文时不分块。
+  if (state.tagMode) {
+    renderTagMode(pane);
+    updateWordCount();
+    return;
+  }
+
   state.sentences.forEach((en, i) => {
     pane.append(buildPair(en, i));
   });
   updateWordCount();
+}
+
+/* ------------------------------------------------------------------ */
+/* Tag 审阅模式                                                        */
+/*                                                                     */
+/* dagasi 那类数据集是整行逗号分隔的 tag（平均 51 个，最多 110 个），     */
+/* 没有句号可切，散文视图会把它们当成一句话、译成一锅粥。                */
+/*                                                                     */
+/* 这里不引入新状态：state.sentences[i] 始终存整行原文，tag 数组是渲染时   */
+/* 的临时视图。所以保存 / 撤销 / 版本历史 / seps 保真全部照旧，           */
+/* 磁盘格式一个字符都不变。                                             */
+/* ------------------------------------------------------------------ */
+
+// tag → 中文释义。一处查过就记住：65 个 tag 的卡片反复重绘时不重复打后端。
+// 值可能是 '' (查过但没有)，所以判断用 has() 不能用真值。
+const tagGlossCache = new Map();
+
+/** 在后台把这一行缺中文的 tag 都查一遍，查到一个就补进对应的 chip。 */
+function hydrateTagGlosses(tags, index) {
+  tags.forEach((tag, pos) => {
+    const key = tag.toLowerCase();
+    if (tagGlossCache.has(key)) {
+      applyTagGloss(index, pos, tag, tagGlossCache.get(key));
+      return;
+    }
+    resolveTagGloss(tag).then((zh) => {
+      tagGlossCache.set(key, zh);
+      if (zh) applyTagGloss(index, pos, tag, zh);
+    });
+  });
+}
+
+/**
+ * tag → 中文。词库优先；词库没有时，只有用户开了「机翻补全」才去查。
+ *
+ * 为什么不默认机翻：dagasi 一行 65 个 tag，全送百度是几十次请求、按字数计费，
+ * 而且画师名（dagasi）和组合词（furry with furry）翻出来没有意义。
+ * 词库覆盖 84%，剩下 16% 基本是这类词。
+ */
+async function resolveTagGloss(tag) {
+  const keys = tagLookupKeys(tag);
+  for (const k of keys) {
+    const hit = await lookupTag(k).catch(() => null);
+    if (hit && hit.zh) return hit.zh;
+  }
+  if (!state.tagGlossTranslate) return '';
+  const mt = await translateOne(tag, 'en', 'zh').catch(() => '');
+  // 机翻把专有名词原样吐回来（dagasi → dagasi）等于没翻。当成没查到，
+  // 否则 chip 上会出现「dagasi dagasi」这种比没有更让人困惑的显示。
+  if (isSameAsSource(mt, tag)) return '';
+  return mt;
+}
+
+/** 机翻结果是否等于原文（忽略大小写、空白和尾部标点）。 */
+function isSameAsSource(translated, source) {
+  const norm = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').replace(/[.\s]+$/, '').trim();
+  const a = norm(translated);
+  const b = norm(source);
+  return !!a && a === b;
+}
+
+/**
+ * 把中文挂到对应的 chip 上。定位靠 data-pos + 原文双重校验：
+ * 后台查询回来时用户可能已经删/移过 tag，位置对不上就不能乱贴。
+ */
+function applyTagGloss(index, pos, tag, zh) {
+  if (!zh) return;
+  const pair = document.querySelector(`.tag-pair[data-index="${index}"]`);
+  const chip = pair && pair.querySelector(`.tag-chip[data-pos="${pos}"]`);
+  if (!chip) return;
+  const label = chip.querySelector('.tag-chip-label');
+  if (!label || label.textContent !== tag) return;   // 位置已被改动，放弃
+  let zhEl = chip.querySelector('.tag-gloss');
+  if (!zhEl) {
+    zhEl = document.createElement('span');
+    zhEl.className = 'tag-gloss';
+    chip.insertBefore(zhEl, chip.querySelector('.tag-chip-del'));
+  }
+  // chip 上只放第一个同义词（每行几十个 chip，全展开会把卡面撑散），
+  // tooltip 给完整列表，想细看时悬停即可。
+  zhEl.textContent = firstSynonym(zh);
+  zhEl.title = zh;
+}
+
+function renderTagMode(pane) {
+  state.sentences.forEach((text, i) => {
+    pane.append(buildTagPair(text, i));
+  });
+  // 中文在后台补，不挡渲染 —— 一屏 65 个 tag 不该等 65 次查询
+  state.sentences.forEach((text, i) => {
+    hydrateTagGlosses(splitTags(text), i);
+  });
+}
+
+/** 工具栏按钮的按下态。自动识别改了模式也要跟着更新，否则按钮和实际不符。 */
+function syncTagModeButton() {
+  const btn = document.getElementById('btnTagMode');
+  if (btn) {
+    btn.classList.toggle('active', !!state.tagMode);
+    btn.setAttribute('aria-pressed', state.tagMode ? 'true' : 'false');
+    btn.title = state.tagMode
+      ? '当前按 tag 分块审阅（再点切回逐句对照）'
+      : '把整行 tags 按逗号分块审阅';
+  }
+  // 「机翻补全」只在 tag 模式下有意义
+  const gloss = document.getElementById('btnTagGloss');
+  if (gloss) {
+    gloss.hidden = !state.tagMode;
+    gloss.classList.toggle('active', !!state.tagGlossTranslate);
+    gloss.setAttribute('aria-pressed', state.tagGlossTranslate ? 'true' : 'false');
+    gloss.title = state.tagGlossTranslate
+      ? '词库查不到的 tag 会用机器翻译补上（再点关闭）'
+      : '词库没收录的 tag 也用机器翻译补上（会消耗百度额度）';
+  }
+  // 「翻译本图 / 重翻」在两种模式下做的是不同的事，按钮文字要跟着走，
+  // 否则点「重翻」却发现只是重查了中文，会以为功能出了问题。
+  const tr = document.getElementById('btnTranslate');
+  const retr = document.getElementById('btnRetranslate');
+  if (tr) tr.textContent = state.tagMode ? '补中文' : '翻译本图';
+  if (retr) {
+    retr.textContent = state.tagMode ? '重查' : '重翻';
+    retr.title = state.tagMode
+      ? '清缓存，重新查所有 tag 的中文'
+      : '忽略缓存重新翻译';
+  }
+}
+
+/** 手动切换：一旦动过，就记住以手动为准，自动识别不再覆盖。 */
+function toggleTagMode() {
+  if (!state.sentences.length) {
+    toast('先选一个文件', 'warning');
+    return;
+  }
+  state.tagMode = !state.tagMode;
+  state.tagManual = true;
+  syncTagModeButton();
+  clearWordSelection();
+  renderEditor();
+}
+
+function buildTagPair(text, i) {
+  const wrap = document.createElement('div');
+  wrap.className = 'sent-pair tag-pair';
+  wrap.dataset.index = String(i);
+
+  const head = document.createElement('div');
+  head.className = 'tag-head';
+
+  const idx = document.createElement('span');
+  idx.className = 'idx';
+  idx.textContent = String(i + 1);
+
+  const count = document.createElement('span');
+  count.className = 'tag-count';
+  const tags = splitTags(text);
+  count.textContent = `${tags.length} 个 tag`;
+
+  const addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.className = 'btn btn-sm btn-outline-primary ms-auto';
+  addBtn.textContent = '+ 新增';
+  addBtn.title = '在行尾追加一个 tag';
+  addBtn.onclick = () => openAddTagDialog(i);
+
+  head.append(idx, count, addBtn);
+
+  const flow = document.createElement('div');
+  flow.className = 'tag-flow';
+  flow.append(buildTagChips(tags, i));
+
+  wrap.append(head, flow);
+  return wrap;
+}
+
+function buildTagChips(tags, index) {
+  const frag = document.createDocumentFragment();
+  tags.forEach((tag, k) => {
+    frag.append(buildTagChip(tag, index, k, tags.length));
+  });
+  return frag;
+}
+
+function buildTagChip(tag, index, pos, total) {
+  const chip = document.createElement('span');
+  chip.className = 'tag-chip';
+  chip.dataset.pos = String(pos);
+
+  const label = document.createElement('button');
+  label.type = 'button';
+  label.className = 'tag-chip-label';
+  // tag 原文来自字幕文件，是不可信数据 —— 必须 textContent
+  label.textContent = tag;
+  label.title = tag;
+  label.onclick = (ev) => {
+    ev.stopPropagation();
+    selectTag(index, pos);
+  };
+
+  const del = document.createElement('button');
+  del.type = 'button';
+  del.className = 'tag-chip-del';
+  del.textContent = '×';
+  del.title = `删除 ${tag}`;
+  del.setAttribute('aria-label', `删除 ${tag}`);
+  del.onclick = (ev) => {
+    ev.stopPropagation();
+    removeTagAt(index, pos);
+  };
+
+  chip.append(label, del);
+  return chip;
+}
+
+/** 选中一个 tag：高亮 + 弹出 tag 专用浮条（复用 selectionBar 的定位逻辑）。 */
+function selectTag(index, pos) {  clearWordSelection();
+  const pair = document.querySelector(`.tag-pair[data-index="${index}"]`);
+  if (!pair) return;
+  // 只清同一行里其它 chip 的选中态；跨行由 clearWordSelection 统一清
+  const chips = [...pair.querySelectorAll('.tag-chip')];
+  const chip = chips[pos];
+  if (!chip) return;
+  chip.classList.add('picked');
+
+  const tags = splitTags(state.sentences[index] || '');
+  const tag = tags[pos];
+  if (!tag) return;
+
+  const rect = chip.getBoundingClientRect();
+  showTagBar(index, pos, tag, tags.length, rect);
+}
+
+function showTagBar(index, pos, tag, total, rect) {
+  removeSelectionBar();
+
+  const bar = document.createElement('div');
+  bar.className = 'position-fixed d-flex gap-1 p-1 bg-dark rounded shadow';
+  bar.style.zIndex = '1080';
+  bar.style.top = '0px';
+  bar.style.left = '-9999px';
+  document.body.append(bar);
+  selectionBar = bar;
+
+  bar.addEventListener('mousedown', (ev) => ev.preventDefault());
+  bar.addEventListener('click', (ev) => ev.stopPropagation());
+
+  const mk = (label, cls, handler, disabled = false) => {
+    const b = document.createElement('button');
+    b.className = `btn btn-sm ${cls}`;
+    b.textContent = label;
+    b.onclick = handler;
+    if (disabled) b.disabled = true;
+    return b;
+  };
+
+  const favBtn = mk(isFavorite(tag) ? '★' : '☆', 'btn-outline-light',
+    () => toggleFavorite(tag, favBtn));
+  favBtn.title = isFavorite(tag) ? '取消收藏' : `收藏 ${tag}`;
+  bar.append(favBtn);
+
+  // 前移 / 后移 / 置顶：首尾置灰，避免点了没反应
+  bar.append(mk('←', 'btn-outline-light', () => moveTagAt(index, pos, pos - 1), pos === 0));
+  bar.append(mk('→', 'btn-outline-light', () => moveTagAt(index, pos, pos + 1), pos === total - 1));
+  bar.append(mk('置顶', 'btn-outline-light', () => moveTagAt(index, pos, 0), pos === 0));
+
+  bar.append(mk('替换为…', 'btn-light', () => {
+    // 复用现有替换弹窗：把整行当作"原文"、tag 当作选中片段，
+    // 这样 start/end 落到整行里的精确区间，applyEnglishEdit 的校验能通过。
+    const line = state.sentences[index] || '';
+    const start = tagStartOffset(line, tag, pos);
+    openReplaceDialog(index, tag, start, start + tag.length);
+  }));
+
+  bar.append(mk('删除', 'btn-outline-light', () => removeTagAt(index, pos)));
+
+  bar.append(mk('×', 'btn-outline-secondary', () => clearWordSelection()));
+
+  // 量宽度后定位；上方空间不够就翻到下方（和散文浮条同一套规则）
+  const bw = bar.offsetWidth || 320;
+  let left = rect.left;
+  left = Math.min(Math.max(8, left), Math.max(8, window.innerWidth - bw - 8));
+  let top = rect.top - 42;
+  if (top < 8) top = Math.min(rect.bottom + 8, window.innerHeight - 48);
+  bar.style.top = `${top}px`;
+  bar.style.left = `${left}px`;
+}
+
+/**
+ * 第 pos 个 tag 在整行里的起始偏移。
+ *
+ * 不能用 indexOf(tag)：重复 tag（一行里两个 loli）会永远返回第一个，
+ * 替换就会改错位置。按切分顺序逐块累加逗号，能定位到具体那一个。
+ */
+function tagStartOffset(line, tag, pos) {
+  const blocks = splitTags(line);
+  let cursor = 0;
+  for (let k = 0; k < blocks.length; k += 1) {
+    // 从 cursor 往后跳过分隔符（可能有一个逗号 + 空白）
+    const at = line.indexOf(blocks[k], cursor);
+    if (at < 0) break;
+    if (k === pos) return at;
+    cursor = at + blocks[k].length;
+  }
+  return Math.max(0, line.indexOf(tag));
+}
+
+/** 改整行 tag 列表的唯一入口：压栈 → 改 → 标脏 → 重绘。 */
+function applyTagList(index, tags, label) {
+  pushHistory(label);
+  state.sentences[index] = joinTags(tags);
+  // 整行变了，旧散文译文不可信
+  state.translations[index] = null;
+  markDirty();
+  clearWordSelection();
+  renderEditor();
+}
+
+function removeTagAt(index, pos) {
+  const tags = splitTags(state.sentences[index] || '');
+  const tag = tags[pos];
+  if (tag === undefined) return;
+  applyTagList(index, tags.filter((_, k) => k !== pos), `删除 tag「${tag}」`);
+}
+
+function moveTagAt(index, pos, to) {
+  const tags = splitTags(state.sentences[index] || '');
+  if (to < 0 || to >= tags.length) return;
+  const moved = moveTag(tags, pos, to);
+  if (moved.join('\u0000') === tags.join('\u0000')) return;
+  const label = to === 0 ? `置顶「${tags[pos]}」` : `移动「${tags[pos]}」`;
+  applyTagList(index, moved, label);
+}
+
+/** 行尾追加一个 tag。复用替换弹窗的输入辅助（打中文给英文候选）。 */
+function openAddTagDialog(index) {
+  pendingAddTag = { index };
+  const input = document.getElementById('addTagInput');
+  input.value = '';
+  document.getElementById('addTagHelp').textContent = '';
+  bootstrap.Modal.getOrCreateInstance(
+    document.getElementById('addTagModal')).show();
+  // 复用输入辅助：打中文出英文候选，和替换弹窗同一套
+  loadAddTagHelp();
+  setTimeout(() => input.focus(), 120);
+}
+
+let pendingAddTag = null;
+let addTagTimer = null;
+
+function loadAddTagHelp() {
+  const input = document.getElementById('addTagInput');
+  const help = document.getElementById('addTagHelp');
+  const chips = document.getElementById('addTagSuggest');
+  const text = input.value.trim();
+
+  clearTimeout(addTagTimer);
+  chips.textContent = '';
+  help.textContent = '';
+
+  if (!text) return;
+  if (!looksChinese(text)) {
+    help.textContent = '英文 tag，直接确认即可';
+    return;
+  }
+  help.textContent = '查英文候选…';
+  addTagTimer = setTimeout(async () => {
+    const hits = await searchTags(text, 8);
+    if (input.value.trim() !== text) return;
+    if (!hits.length) {
+      help.textContent = '词库没查到，可以直接输入英文';
+      return;
+    }
+    help.textContent = '点一个填入';
+    hits.slice(0, 8).forEach((h) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'suggest-chip';
+      b.textContent = h.name;
+      if (h.zh) {
+        const z = document.createElement('span');
+        z.className = 'chip-zh';
+        z.textContent = h.zh;
+        b.append(z);
+      }
+      b.title = h.zh || h.name;
+      b.onclick = () => {
+        input.value = h.name;
+        loadAddTagHelp();
+        input.focus();
+      };
+      chips.append(b);
+    });
+  }, 500);
+}
+
+function applyAddTag() {
+  if (!pendingAddTag) return;
+  const { index } = pendingAddTag;
+  const input = document.getElementById('addTagInput');
+  const value = input.value.trim();
+  if (!value) {
+    toast('先输入要新增的 tag', 'warning');
+    return;
+  }
+  const tags = splitTags(state.sentences[index] || '');
+  // 已有就不重复加（tag 大小写不敏感，和词库/收藏一致）
+  if (tags.some((t) => t.toLowerCase() === value.toLowerCase())) {
+    toast('这个 tag 已经有了', 'info');
+    return;
+  }
+  bootstrap.Modal.getInstance(document.getElementById('addTagModal'))?.hide();
+  pendingAddTag = null;
+  applyTagList(index, tags.concat([value]), `新增 tag「${value}」`);
+  toast(`已添加 ${value}`, 'success');
 }
 
 function buildPair(en, i, hits = currentHits()) {
@@ -1357,10 +1810,6 @@ function currentHits() {
   return { tokens, zh: cjk ? q : '' };
 }
 
-function wordHasHit(lowerWord, hits) {
-  return !!hits && hits.tokens.some((t) => lowerWord.startsWith(t));
-}
-
 function buildWordSpans(en, hits) {
   const frag = document.createDocumentFragment();
   // split 是 String 的方法，正则只是分隔符参数：en.split(WORD_SPLIT)。
@@ -1373,7 +1822,9 @@ function buildWordSpans(en, hits) {
       w.className = 'word';
       w.textContent = piece;
       w.dataset.word = piece;
+      w.title = '左键选中；右键收藏';
       if (wordHasHit(piece.toLowerCase(), hits)) w.classList.add('hit');
+      bindFavoriteContextMenu(w, piece);
       frag.append(w);
     } else {
       // 偶数下标 = 词之间的原始分隔（空格、逗号、括号…），原样保留保证可逆
@@ -1391,7 +1842,7 @@ function bindWordPicking(enText, index) {
     const target = ev.target.closest('.word');
     if (!target) {
       // 点到空白处：清掉选词
-      clearWordSelection(enText);
+      clearWordSelection();
       return;
     }
     const words = [...enText.querySelectorAll('.word')];
@@ -1412,27 +1863,44 @@ function bindWordPicking(enText, index) {
   });
 }
 
-function clearWordSelection(enText) {
-  enText.querySelectorAll('.word.picked').forEach((el) => el.classList.remove('picked'));
+function clearWordSelection() {
+  // 必须清全文档，不能只清当前句：选词状态只有一个（wordPick / selectionBar），
+  // 点另一句的词时上一句的 .picked 会留在 DOM 上，看起来像两句同时选中。
+  // tag chip 用同一套选中态语义，一起清。
+  document.querySelectorAll('.word.picked, .tag-chip.picked')
+    .forEach((el) => el.classList.remove('picked'));
   removeSelectionBar();
+  wordPick.index = -1;
+  wordPick.anchor = -1;
 }
 
+/**
+ * 每个词在原句里的精确区间 —— 实现在 core.js（wordOffsets）。
+ * 不能用 join(' ') 重建短语：原文里的逗号、括号和连续空格会丢。
+ */
+
 function applyWordRange(enText, words, range, index) {
-  words.forEach((el) => el.classList.remove('picked'));
+  // 全文档先清：selectionBar 和 wordPick 都是全局单例，跨句点词时
+  // 只清当前句会让上一句的橙色残留（实测两句同时高亮）。
+  document.querySelectorAll('.word.picked, .tag-chip.picked')
+    .forEach((el) => el.classList.remove('picked'));
   const picked = words.slice(range[0], range[1] + 1);
   picked.forEach((el) => el.classList.add('picked'));
 
-  // 拼回选中的原文：不是简单 join(' ')，因为原文里词之间的空白可能是换行/多空格。
-  // 直接按 DOM 文本拼接，能保住原始间隔。
-  const text = picked.map((el) => el.textContent).join(' ');
+  // 用原句切片，而不是把词用空格拼回去：中间标点和原始空格必须一起保留。
+  const original = state.sentences[index] || '';
+  const offsets = wordOffsets(original, words.map((el) => el.textContent));
+  const start = offsets[range[0]] ? offsets[range[0]].start : 0;
+  const end = offsets[range[1]] ? offsets[range[1]].end : start;
+  const text = original.slice(start, end);
   if (!text) return;
 
   const rect = picked[0].getBoundingClientRect();
   const lastRect = picked[picked.length - 1].getBoundingClientRect();
-  showSelectionBar(index, text, rect, lastRect);
+  showSelectionBar(index, text, start, end, rect, lastRect);
 }
 
-function showSelectionBar(index, picked, firstRect, lastRect) {
+function showSelectionBar(index, picked, start, end, firstRect, lastRect) {
   removeSelectionBar();
 
   const bar = document.createElement('div');
@@ -1458,17 +1926,25 @@ function showSelectionBar(index, picked, firstRect, lastRect) {
     return b;
   };
 
-  // 替换为…
+  // 收藏当前片段 / 替换为…
   // 注意：不能用 window.prompt —— ComfyUI Desktop 基于 Electron，原生 prompt 被禁用，
   // 调用后直接返回 null 或静默失败，表现为「点了没反应」。改用 Bootstrap 弹窗。
+  // 注意：这里没有 pendingReplace 上下文（浮动条在弹窗之前出现，
+  // pendingReplace 可能是上一轮残留），中文交给后端去查。
+  const favBtn = mk(isFavorite(picked) ? '★' : '☆', 'btn-outline-light', () => {
+    toggleFavorite(picked, favBtn);
+  });
+  favBtn.title = isFavorite(picked) ? '取消收藏' : '收藏这个片段';
+  bar.append(favBtn);
+
   bar.append(mk('替换为…', 'btn-light', () => {
-    openReplaceDialog(index, picked);
+    openReplaceDialog(index, picked, start, end);
   }));
 
   // 删除选中的词
   bar.append(mk('删除词', 'btn-outline-light', () => {
     if (!confirm(`从英文里删除这段？\n\n${picked}\n\n可以撤销。`)) return;
-    applyEnglishEdit(index, picked, '', `删除「${picked.slice(0, 16)}」`);
+    applyEnglishEdit(index, picked, '', `删除「${picked.slice(0, 16)}」`, start, end);
   }));
 
   // 查一下这句的中文，把选中的英文单独翻出来供参考
@@ -1488,9 +1964,7 @@ function showSelectionBar(index, picked, firstRect, lastRect) {
   }));
 
   bar.append(mk('×', 'btn-outline-secondary', () => {
-    const box = document.querySelector(`.sent-pair[data-index="${index}"] .en-text`);
-    if (box) clearWordSelection(box);
-    else removeSelectionBar();
+    clearWordSelection();
   }));
 
   // 现在才量宽度：工具条已在 DOM 里，offsetWidth 有效
@@ -1513,8 +1987,8 @@ let pendingReplace = null;
 // 打开弹窗时的异步任务：译文/候选词回来时如果弹窗已经关了或换了词，就丢弃结果
 let replaceToken = 0;
 
-function openReplaceDialog(index, picked) {
-  pendingReplace = { index, picked };
+function openReplaceDialog(index, picked, start, end) {
+  pendingReplace = { index, picked, start, end };
   document.getElementById('replaceOriginal').textContent = picked;
   document.getElementById('replaceOriginalZh').textContent = '';
   // tooltip 也要清：上一轮的「Danbooru 热度」留着会挂到新词上
@@ -1532,6 +2006,17 @@ function openReplaceDialog(index, picked) {
   renderSuggest([]);
   document.getElementById('replaceSuggestWrap').hidden = true;
   removeSelectionBar();
+  const favSearch = document.getElementById('favoriteSearch');
+  if (favSearch) favSearch.value = '';
+  renderFavorites();
+  syncFavoritePickedButton();
+  syncFavoriteInputButton();
+  ensureFavorites().catch((e) => {
+    toast('收藏夹加载失败：' + e.message, 'warning');
+  });
+  // ensureFavorites 已加载时会直接返回，不再触发补全；上一轮补全时正在
+  // 查词的那几条也要靠这里兜一次（fillMissingGlosses 自己有 busy 和空缺口短路）
+  fillMissingGlosses();
 
   const modalEl = document.getElementById('replaceModal');
   const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
@@ -1547,23 +2032,11 @@ function openReplaceDialog(index, picked) {
 }
 
 /**
- * 词形归一化：把一个英文词压到可比较的骨架。
+ * 词形归一化：把一个英文词压到可比较的骨架 —— 实现在 core.js（wordStem）。
  *
  * 反查「乳房」得到的是 breast，而原文可能是 breasts / breast's / Breasts ——
  * 只比小写会把这类"其实和原文同一个词"的候选留着，用户点下去发现没变。
- * 这里只做粗粒度归并（复数、所有格、常见 -ing/-ed），不做词干提取。
  */
-function wordStem(w) {
-  let s = w.toLowerCase().replace(/[^a-z'-]/g, '');
-  s = s.replace(/['''`]s?$/, '');       // breast's / breasts' → breast
-  if (s.length > 4 && s.endsWith('ies')) s = s.slice(0, -3) + 'y';      // bodies → body
-  // -es 只在词干以 s/x/z/ch/sh 结尾时才是复数（dresses → dress、boxes → box），
-  // 否则 eye→es 会变成 ey / toe→es 变成 to，是错的
-  if (s.length > 4 && /(s|x|z|ch|sh)es$/.test(s)) s = s.slice(0, -2);
-  // 剩下的单一 -s：eyes → eye、tails → tail。排除 ss 结尾（glass/class 不是复数）
-  if (s.length > 3 && s.endsWith('s') && !s.endsWith('ss')) s = s.slice(0, -1);
-  return s;
-}
 
 /**
  * 词库访问。后端有 14 万条 Danbooru tag + 1 万条中文对照，离线可用。
@@ -1621,6 +2094,9 @@ async function loadReplaceHelp(picked) {
     zh.textContent = hit.zh ? `≈ ${hit.zh}` : '';
     zh.title = `Danbooru tag · 热度 ${hit.count.toLocaleString()}`
       + (hit.category ? ` · ${hit.category}` : '');
+    // 顺手记到待替换上下文里：用户在弹窗里点 ☆ 收藏时直接用这份中文，
+    // 不用后端再查一次词库/翻译。
+    if (pendingReplace) pendingReplace.zh = hit.zh || '';
     await loadTagSuggestions(word, token, hit);
     return;
   }
@@ -1634,6 +2110,7 @@ async function loadReplaceHelp(picked) {
   if (token !== replaceToken) return;
   if (zhText) {
     zhEl.textContent = '≈ ' + zhText;
+    if (pendingReplace) pendingReplace.zh = zhText;
     await loadFallbackSuggestions(zhText, word, token);
   }
   document.getElementById('replaceSuggestWrap').hidden = false;
@@ -1708,7 +2185,7 @@ function renderSuggest(words, metaItems) {
     // 有热度/中文就带上，帮用户判断哪个更常见
     if (m) {
       b.title = [m.zh || '', m.count ? `热度 ${m.count.toLocaleString()}` : '']
-        .filter(Boolean).join(' · ') || '填入替换框';
+        .filter(Boolean).join(' · ') || '左键填入替换框；右键收藏';
       if (m.zh) {
         const z = document.createElement('span');
         z.className = 'chip-zh';
@@ -1716,9 +2193,10 @@ function renderSuggest(words, metaItems) {
         b.append(z);
       }
     } else {
-      b.title = '填入替换框';
+      b.title = '左键填入替换框；右键收藏';
     }
     b.onclick = () => fillReplaceInput(w);
+    bindFavoriteContextMenu(b, w, m.zh || '');
     box.append(b);
   });
 }
@@ -1729,6 +2207,7 @@ function fillReplaceInput(w) {
   input.value = w;
   input.focus();
   loadInputHelp();
+  syncFavoriteInputButton();
 }
 
 async function translateOne(text, from, to) {
@@ -1758,10 +2237,7 @@ async function translateMany(sentences, from, to) {
  */
 let inputHelpTimer = null;
 
-// 有没有中日韩字符，就判断是不是中文输入
-function looksChinese(s) {
-  return /[\u4e00-\u9fff]/.test(s);
-}
+// 有没有中日韩字符 → core.js 的 looksChinese
 
 function loadInputHelp() {
   const ta = document.getElementById('replaceInput');
@@ -1833,7 +2309,8 @@ function showInputChips(names, metaItems) {
     b.className = 'suggest-chip';
     b.textContent = w;
     b.title = [m.zh || '', m.count ? `热度 ${m.count.toLocaleString()}` : '']
-      .filter(Boolean).join(' · ') || '填入替换框';
+      .filter(Boolean).join(' · ') || '左键填入替换框；右键收藏';
+    if (m.zh || m.count) b.title += '；右键收藏';
     if (m.zh) {
       const z = document.createElement('span');
       z.className = 'chip-zh';
@@ -1841,6 +2318,7 @@ function showInputChips(names, metaItems) {
       b.append(z);
     }
     b.onclick = () => fillReplaceInput(w);
+    bindFavoriteContextMenu(b, w, m.zh || '');
     box.append(b);
   });
   emptyEl.hidden = names.length > 0;
@@ -1863,16 +2341,368 @@ function expandEnglish(en) {
   return en ? [en] : [];
 }
 
-function dedupe(list) {
-  const seen = new Set();
-  const out = [];
-  for (const w of list) {
-    const k = w.trim().toLowerCase();
-    if (!k || seen.has(k)) continue;
-    seen.add(k);
-    out.push(w.trim());
+/* ------------------------------------------------------------------ */
+/* 词汇收藏夹                                                          */
+/*                                                                     */
+/* favoriteKey / favoriteLooksEnglish 在 core.js：两者都是纯字符串函数，   */
+/* 后端 favorites.py 里有一模一样的规则，改一处要两边一起改。              */
+/* ------------------------------------------------------------------ */
+
+function sortFavorites() {
+  state.favorites.sort((a, b) =>
+    ((b.last_used || 0) - (a.last_used || 0))
+    || ((b.created || 0) - (a.created || 0))
+    || String(a.text || '').localeCompare(String(b.text || '')));
+}
+
+function syncFavoriteKeys() {
+  state.favoriteKeys = new Set(
+    state.favorites.map((item) => item.key || favoriteKey(item.text)).filter(Boolean));
+}
+
+function isFavorite(text) {
+  const k = favoriteKey(text);
+  return !!k && state.favoriteKeys.has(k);
+}
+
+let favoritesPromise = null;
+
+/** Load the shared list once; concurrent callers share the same request. */
+async function ensureFavorites(force = false) {
+  if (!force && state.favoritesLoaded) return true;
+  if (!force && favoritesPromise) return favoritesPromise;
+
+  favoritesPromise = (async () => {
+    try {
+      const data = await api('/favorites');
+      state.favorites = (Array.isArray(data.items) ? data.items : [])
+        .filter((item) => item && favoriteKey(item.text));
+      sortFavorites();
+      syncFavoriteKeys();
+      state.favoritesLoaded = true;
+      renderFavorites();
+      syncFavoritePickedButton();
+      syncFavoriteInputButton();
+      return true;
+    } catch (e) {
+      state.favoritesLoaded = false;
+      throw e;
+    }
+  })();
+
+  try {
+    const ok = await favoritesPromise;
+    // 老收藏只有英文（早于中文功能），加载完在后台补一次中文。
+    // 不 await：补全要走词库/翻译，不能拦住弹窗打开。
+    if (ok) fillMissingGlosses();
+    return ok;
+  } finally {
+    favoritesPromise = null;
   }
-  return out;
+}
+
+// 后端每次最多补 8 条（见 routes.FAVORITE_GLOSS_BATCH），循环到补齐为止。
+// 失败的条目后端会记下来跳过，所以这里靠 remaining 判断收工，
+// 而不是「这一轮没补上就停」——没补上可能只是因为那一条查不到。
+let glossBusy = false;
+
+async function fillMissingGlosses() {
+  if (glossBusy) return;
+  if (!state.favorites.some((item) => !item.zh)) return;
+  glossBusy = true;
+  try {
+    // 最多 3 轮 × 8 条：一次补 24 条足够覆盖正常收藏夹。
+    // 还剩的就留给下次打开弹窗（openReplaceDialog 会再调一次），不在这儿死循环。
+    for (let pass = 0; pass < 3; pass += 1) {
+      const out = await api('/favorites/gloss', { method: 'POST', body: '{}' });
+      const items = Array.isArray(out.items) ? out.items : [];
+      if (items.length) upsertFavorites(items);
+      if (!out.filled || !out.remaining) break;
+    }
+    renderFavorites();
+  } catch {
+    // 中文只是展示辅助，补不上不影响收藏和替换
+  } finally {
+    glossBusy = false;
+  }
+}
+
+function upsertFavorite(item) {
+  if (!item || !favoriteKey(item.text)) return;
+  const k = item.key || favoriteKey(item.text);
+  state.favorites = state.favorites.filter(
+    (row) => (row.key || favoriteKey(row.text)) !== k);
+  state.favorites.push({ ...item, key: k });
+  sortFavorites();
+  syncFavoriteKeys();
+}
+
+/** 批量合并（补中文时后端一次回整份列表） */
+function upsertFavorites(items) {
+  (items || []).forEach((item) => {
+    if (!item || !favoriteKey(item.text)) return;
+    const k = item.key || favoriteKey(item.text);
+    state.favorites = state.favorites.filter(
+      (row) => (row.key || favoriteKey(row.text)) !== k);
+    state.favorites.push({ ...item, key: k });
+  });
+  sortFavorites();
+  syncFavoriteKeys();
+}
+
+function updateFavoriteButton(btn, text) {
+  if (!btn) return;
+  const on = !!favoriteKey(text) && isFavorite(text);
+  btn.textContent = on ? '★' : '☆';
+  btn.title = on ? '取消收藏' : '收藏';
+}
+
+function syncFavoritePickedButton() {
+  const btn = document.getElementById('btnFavoritePicked');
+  if (!btn) return;
+  const text = pendingReplace ? pendingReplace.picked : '';
+  updateFavoriteButton(btn, text);
+  const ok = favoriteLooksEnglish(text);
+  btn.disabled = !ok;
+  if (!ok) btn.title = '没有可收藏的英文片段';
+}
+
+function syncFavoriteInputButton() {
+  const btn = document.getElementById('btnFavoriteInput');
+  if (!btn) return;
+  const input = document.getElementById('replaceInput');
+  const text = input ? input.value.trim() : '';
+  updateFavoriteButton(btn, text);
+  const ok = favoriteLooksEnglish(text);
+  btn.disabled = !ok;
+  if (!ok) {
+    btn.title = text ? '收藏夹只收英文词或短语' : '先输入英文再收藏';
+  }
+}
+
+async function toggleFavorite(text, btn = null, zh = '') {
+  const clean = String(text || '').trim();
+  if (!favoriteLooksEnglish(clean)) {
+    toast('收藏夹只收英文词或短语', 'warning');
+    return;
+  }
+
+  if (btn) btn.disabled = true;
+  try {
+    await ensureFavorites();
+    if (isFavorite(clean)) {
+      await api('/favorites/remove', {
+        method: 'POST',
+        body: JSON.stringify({ text: clean }),
+      });
+      const k = favoriteKey(clean);
+      state.favorites = state.favorites.filter(
+        (row) => (row.key || favoriteKey(row.text)) !== k);
+      syncFavoriteKeys();
+      toast('已取消收藏', 'info');
+    } else {
+      await addFavorite(clean, zh);
+    }
+    renderFavorites();
+    syncFavoritePickedButton();
+    syncFavoriteInputButton();
+    if (btn) updateFavoriteButton(btn, clean);
+  } catch (e) {
+    toast('收藏操作失败：' + e.message, 'danger');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+/** Right-click uses add-only semantics: it should never remove an existing favorite. */
+async function addFavorite(text, zh = '') {
+  const clean = String(text || '').trim();
+  if (!favoriteLooksEnglish(clean)) {
+    toast('收藏夹只收英文词或短语', 'warning');
+    return false;
+  }
+  await ensureFavorites();
+  if (isFavorite(clean)) {
+    toast('已在收藏夹', 'info');
+    return false;
+  }
+  const out = await api('/favorites/add', {
+    method: 'POST',
+    // 已知中文就一起带上（候选词带词库释义），省后端一次词库/翻译查询
+    body: JSON.stringify({ text: clean, zh: String(zh || '').trim() }),
+  });
+  if (out.item) upsertFavorite(out.item);
+  renderFavorites();
+  syncFavoritePickedButton();
+  syncFavoriteInputButton();
+  toast(out.created ? '已收藏' : '已在收藏夹', out.created ? 'success' : 'info');
+  // 词库里查不到中文的新收藏（生僻词、短语）在后台补机翻。
+  // 不 await：收藏本身已经成功，不该让用户等一次翻译往返。
+  if (out.item && !out.item.zh) fillMissingGlosses();
+  return true;
+}
+
+function bindFavoriteContextMenu(el, text, zh = '') {
+  if (!el || !el.addEventListener) return;
+  el.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    addFavorite(text, zh).catch((e) => {
+      toast('收藏操作失败：' + e.message, 'danger');
+    });
+  });
+}
+
+function markFavoriteUsed(text) {
+  const k = favoriteKey(text);
+  if (!k || !state.favoritesLoaded) return;
+  const item = state.favorites.find((row) => (row.key || favoriteKey(row.text)) === k);
+  if (!item) return;
+  item.uses = (item.uses || 0) + 1;
+  item.last_used = Math.floor(Date.now() / 1000);
+  sortFavorites();
+  renderFavorites();
+  api('/favorites/use', {
+    method: 'POST',
+    body: JSON.stringify({ text: item.text }),
+  }).then((out) => {
+    if (out && out.item) {
+      upsertFavorite(out.item);
+      renderFavorites();
+    }
+  }).catch(() => {
+    // 使用次数只是排序辅助，失败不影响替换
+  });
+}
+
+/**
+ * 收藏列表渲染。替换弹窗和工具栏的「单词收藏夹」共用一套。
+ *
+ * 两处的差别只有「点一下做什么」：弹窗里是填进替换框，独立面板里是复制英文。
+ * 其余（中文副标题、搜索、删除按钮、数量、空提示、超量提示）必须一致——
+ * 各写一份的话，下次改样式或加字段就会漏掉其中一处。
+ *
+ * 用户内容一律 textContent：收藏文本来自字幕文件，是不可信数据。
+ */
+const FAVORITE_LIST_LIMIT = 80;
+
+function renderFavoriteList(opts, onUse) {
+  const box = document.getElementById(opts.list);
+  if (!box) return;
+
+  const search = document.getElementById(opts.search);
+  const q = favoriteKey(search ? search.value : '');
+  const all = state.favorites;
+  // 中文也能搜：用户多半记得「那个词是『头发』」而不是拼写
+  const items = q
+    ? all.filter((item) => favoriteKey(item.text).includes(q)
+      || favoriteKey(item.zh).includes(q))
+    : all;
+
+  const count = document.getElementById(opts.count);
+  if (count) count.textContent = all.length ? `${all.length} 个` : '';
+
+  box.textContent = '';
+  items.slice(0, FAVORITE_LIST_LIMIT).forEach((item) => {
+    const row = document.createElement('div');
+    row.className = 'favorite-row';
+
+    const use = document.createElement('button');
+    use.type = 'button';
+    use.className = 'suggest-chip favorite-use';
+    use.textContent = item.text;
+    use.title = item.zh ? `${opts.useHint} · ${item.zh}` : opts.useHint;
+    // 中文必须在英文后面单独成 span：拼进按钮文本的话，
+    // item.text 才是要写进字幕的内容，中文会被一起带过去。
+    if (item.zh) {
+      const z = document.createElement('span');
+      z.className = 'chip-zh';
+      z.textContent = item.zh;
+      use.append(z);
+    }
+    use.onclick = () => onUse(item);
+
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'favorite-remove';
+    del.textContent = '×';
+    del.title = '取消收藏';
+    del.setAttribute('aria-label', '取消收藏');
+    del.onclick = () => toggleFavorite(item.text, del);
+
+    row.append(use, del);
+    box.append(row);
+  });
+
+  const empty = document.getElementById(opts.empty);
+  if (empty) {
+    empty.hidden = items.length > 0;
+    empty.textContent = all.length
+      ? '没有匹配的收藏词'
+      : '还没有收藏。编辑区选中词后点 ☆ 或右键即可收藏。';
+  }
+
+  const more = document.getElementById(opts.more);
+  if (more) {
+    more.hidden = items.length <= FAVORITE_LIST_LIMIT;
+    more.textContent = items.length > FAVORITE_LIST_LIMIT
+      ? `还有 ${items.length - FAVORITE_LIST_LIMIT} 个，输入搜索缩小范围`
+      : '';
+  }
+}
+
+function renderFavorites() {
+  renderFavoriteList({
+    list: 'favoriteList',
+    search: 'favoriteSearch',
+    count: 'favoriteCount',
+    empty: 'favoriteEmpty',
+    more: 'favoriteMore',
+    useHint: '填入替换框',
+  }, (item) => {
+    fillReplaceInput(item.text);
+    markFavoriteUsed(item.text);
+  });
+
+  // 独立收藏夹面板也一起刷新：删除/新增后它可能正开着
+  renderFavoritesModalList();
+}
+
+/** 独立面板：没有替换上下文，点词只能复制英文。 */
+function renderFavoritesModalList() {
+  const modalList = document.getElementById('favoritesModalList');
+  if (!modalList) return;
+  renderFavoriteList({
+    list: 'favoritesModalList',
+    search: 'favoritesModalSearch',
+    count: 'favoritesModalCount',
+    empty: 'favoritesModalEmpty',
+    more: 'favoritesModalMore',
+    useHint: '复制英文',
+  }, (item) => {
+    copyText(item.text).then(
+      () => {
+        markFavoriteUsed(item.text);
+        toast(`已复制 ${item.text}`, 'success');
+      },
+      () => toast('复制失败，请手动选择', 'warning'),
+    );
+  });
+}
+
+/** 工具栏入口：打开独立的收藏夹面板（没有替换上下文）。 */
+function openFavoritesModal() {
+  const search = document.getElementById('favoritesModalSearch');
+  if (search) search.value = '';
+  renderFavoritesModalList();
+  ensureFavorites().catch((e) => {
+    toast('收藏夹加载失败：' + e.message, 'warning');
+  });
+  // 和替换弹窗同一个理由：ensureFavorites 命中缓存时不会触发补全，
+  // 上一轮没跑完的中文靠这里兜一次（fillMissingGlosses 自己有 busy 短路）。
+  fillMissingGlosses();
+  bootstrap.Modal.getOrCreateInstance(
+    document.getElementById('favoritesModal')).show();
 }
 
 /** 通用候选渲染：点一下填入输入框 */
@@ -1891,14 +2721,15 @@ function renderChips(box, words, onClick) {
 
 function applyReplaceDialog() {
   if (!pendingReplace) return;
-  const { index, picked } = pendingReplace;
+  const { index, picked, start, end } = pendingReplace;
   const replacement = document.getElementById('replaceInput').value;
 
   bootstrap.Modal.getInstance(document.getElementById('replaceModal'))?.hide();
   pendingReplace = null;
 
   applyEnglishEdit(index, picked, replacement,
-    replacement ? `替换「${picked.slice(0, 20)}」` : `删除「${picked.slice(0, 20)}」`);
+    replacement ? `替换「${picked.slice(0, 20)}」` : `删除「${picked.slice(0, 20)}」`,
+    start, end);
 }
 
 function showResultDialog(title, source, translated) {
@@ -1909,16 +2740,18 @@ function showResultDialog(title, source, translated) {
   bootstrap.Modal.getOrCreateInstance(document.getElementById('resultModal')).show();
 }
 
-function applyEnglishEdit(index, picked, replacement, label) {
+// replaceAtRange 在 core.js：切片段与空白处理是纯字符串逻辑，单独有测试。
+
+function applyEnglishEdit(index, picked, replacement, label, start, end) {
   const original = state.sentences[index];
-  const at = original.indexOf(picked);
-  if (at < 0) {
+  const at = Number.isInteger(start) ? start : original.indexOf(picked);
+  const stop = Number.isInteger(end) ? end : at + picked.length;
+  if (at < 0 || stop < at || original.slice(at, stop) !== picked) {
     toast('没找到选中的片段，可能已被修改', 'warning');
     removeSelectionBar();
     return;
   }
-  let updated = original.slice(0, at) + replacement + original.slice(at + picked.length);
-  updated = updated.replace(/\s{2,}/g, ' ').trim();
+  const updated = replaceAtRange(original, at, stop, replacement);
 
   // 先压栈再改，保证撤销能回到改动前
   pushHistory(label || '编辑英文');
@@ -1942,10 +2775,10 @@ document.addEventListener('click', (ev) => {
   if (selectionBar.contains(ev.target)) return;
   if (ev.target.closest && ev.target.closest('.word')) return;
   if (ev.target.closest && ev.target.closest('.en-text')) return;
-  document.querySelectorAll('.word.picked').forEach((el) => el.classList.remove('picked'));
-  removeSelectionBar();
-  wordPick.index = -1;
-  wordPick.anchor = -1;
+  // tag chip 的点击由 selectTag 自己管（它会先 clearWordSelection 再选中新 chip），
+  // 这里必须放过，否则刚选中的 chip 会被立刻清掉。
+  if (ev.target.closest && ev.target.closest('.tag-chip')) return;
+  clearWordSelection();
 });
 
 /* ------------------------------------------------------------------ */
@@ -1955,7 +2788,7 @@ document.addEventListener('click', (ev) => {
 function renderRawMode(pane) {
   const ta = document.createElement('textarea');
   ta.className = 'raw-editor';
-  ta.value = joinSentences();
+  ta.value = bodyText();
   ta.spellcheck = false;
 
   const hint = document.createElement('div');
@@ -1990,7 +2823,92 @@ function splitSentencesClient(text) {
 /* ------------------------------------------------------------------ */
 
 async function translate() {
+  // tag 模式下的「翻译本图」是另一件事：不整行机翻（65 个 tag 翻成一段是糊的），
+  // 而是给每个 chip 补中文。词库为主，查不到才看要不要机翻。
+  if (state.tagMode) {
+    await translateTagGlosses(false);
+    return;
+  }
   await translateRange(state.sentences.map((_, i) => i), false);
+}
+
+/**
+ * tag 模式的「翻译本图」：把这一图所有 tag 的中文补齐。
+ *
+ * force=false 时只补还没有中文的；force=true 时清缓存重查（对应「重翻」）。
+ * 机翻是否参与由 state.tagGlossTranslate 决定，用户可在 tag 模式下点开关。
+ */
+async function translateTagGlosses(force) {
+  if (force) tagGlossCache.clear();
+  const btn = document.getElementById('btnTranslate');
+  const old = btn.textContent;
+  btn.disabled = true;
+
+  try {
+    const all = [];
+    state.sentences.forEach((text) => {
+      splitTags(text).forEach((t) => all.push(t));
+    });
+    const seen = new Set();
+    const todo = all.filter((t) => {
+      const k = t.toLowerCase();
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return force || !tagGlossCache.has(k);
+    });
+
+    if (!todo.length) {
+      toast('这些 tag 的中文已经查过了', 'info');
+      return;
+    }
+
+    btn.textContent = `查中文 ${todo.length} 个…`;
+
+    // 并发查：每个 tag 最多试几个候选键，词库是本地内存，很快。
+    // 机翻打开时会慢，但那是用户主动选的。
+    let done = 0;
+    let withZh = 0;
+    const CONCURRENCY = 8;
+    let cursor = 0;
+
+    const worker = async () => {
+      while (cursor < todo.length) {
+        const tag = todo[cursor];
+        cursor += 1;
+        const zh = await resolveTagGlossAndCache(tag);
+        if (zh) withZh += 1;
+        done += 1;
+        btn.textContent = `查中文 ${done}/${todo.length}…`;
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(CONCURRENCY, todo.length) }, worker));
+
+    // 补进芯片：重绘整屏比逐个定位更简单，而且缓存已经热了
+    renderEditor();
+
+    const missing = todo.length - withZh;
+    if (missing) {
+      toast(`完成：${withZh} 个有中文，${missing} 个没查到`
+        + (state.tagGlossTranslate ? '' : '（可开「机翻补全」再试）'), 'info');
+    } else {
+      toast(`完成：${withZh} 个 tag 都有中文了`, 'success');
+    }
+  } catch (e) {
+    toast('查中文失败：' + e.message, 'danger');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+/** 查一个 tag 的中文并写缓存；缓存键统一小写，避免大小写重复查。 */
+async function resolveTagGlossAndCache(tag) {
+  const key = tag.toLowerCase();
+  if (tagGlossCache.has(key)) return tagGlossCache.get(key);
+  const zh = await resolveTagGloss(tag);
+  tagGlossCache.set(key, zh);
+  return zh;
 }
 
 async function translateRange(indices, force) {
@@ -2047,7 +2965,7 @@ async function save() {
   if (!state.currentStem) return;
   // 用原始分隔符拼回，保留段落空行。原来写死 " ".join，
   // 多段落 caption 一保存就变成一行，且逐句视图上看不出任何异常。
-  const text = joinSentences().trim();
+  const text = bodyText();
   try {
     await api('/caption', {
       method: 'POST',
@@ -2544,6 +3462,11 @@ function bindEvents() {
   document.getElementById('btnThumbToggle')
     .classList.toggle('active', state.thumbMode);
   document.getElementById('btnRetranslate').onclick = () => {
+    if (state.tagMode) {
+      // tag 模式下没有「整行机翻」这回事，重翻 = 清缓存重查中文
+      translateTagGlosses(true);
+      return;
+    }
     if (!confirm('忽略缓存，重新翻译本图全部句子？会消耗百度额度。')) return;
     translateRange(state.sentences.map((_, i) => i), true);
   };
@@ -2589,7 +3512,52 @@ function bindEvents() {
     }
   });
   // 输入框：打中文给英文候选，打英文回一句中文
-  document.getElementById('replaceInput').addEventListener('input', loadInputHelp);
+  document.getElementById('replaceInput').addEventListener('input', () => {
+    loadInputHelp();
+    syncFavoriteInputButton();
+  });
+  document.getElementById('btnFavoritePicked').onclick = () => {
+    if (pendingReplace) toggleFavorite(pendingReplace.picked,
+      document.getElementById('btnFavoritePicked'), pendingReplace.zh || '');
+  };
+  document.getElementById('btnFavoriteInput').onclick = () => {
+    const input = document.getElementById('replaceInput');
+    // 输入框旁的中文在 replaceInputMode 里（「≈ 长头发」），命中词库时也可能为空，
+    // 取不到就交给后端查
+    const modeEl = document.getElementById('replaceInputMode');
+    const zh = (modeEl ? modeEl.textContent : '').replace(/^≈\s*/, '').trim();
+    toggleFavorite(input.value, document.getElementById('btnFavoriteInput'), zh);
+  };
+  document.getElementById('favoriteSearch').addEventListener('input', renderFavorites);
+
+  // Tag 审阅模式
+  document.getElementById('btnTagMode').onclick = toggleTagMode;
+  document.getElementById('btnTagGloss').onclick = () => {
+    state.tagGlossTranslate = !state.tagGlossTranslate;
+    syncTagModeButton();
+    if (state.tagGlossTranslate) {
+      toast('已开启：词库查不到的 tag 会用机器翻译补上', 'info');
+    } else {
+      toast('已关闭机翻补全，只用词库', 'info');
+    }
+  };
+  document.getElementById('addTagInput').addEventListener('input', loadAddTagHelp);
+  document.getElementById('addTagInput').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); applyAddTag(); }
+  });
+  document.getElementById('btnAddTagApply').onclick = applyAddTag;
+  document.getElementById('addTagModal').addEventListener('hidden.bs.modal', () => {
+    pendingAddTag = null;
+    clearTimeout(addTagTimer);
+  });
+
+  // 工具栏的独立收藏夹入口
+  document.getElementById('btnFavorites').onclick = openFavoritesModal;
+  document.getElementById('favoritesModalSearch')
+    .addEventListener('input', renderFavoritesModalList);
+  document.getElementById('favoritesModal').addEventListener('shown.bs.modal', () => {
+    document.getElementById('favoritesModalSearch').focus();
+  });
   // 候选词刷新：重新按选中词查一遍词库
   document.getElementById('btnSuggestRefresh').onclick = () => {
     const picked = pendingReplace?.picked;
@@ -2608,8 +3576,7 @@ function bindEvents() {
   // 结果弹窗：复制
   document.getElementById('btnResultCopy').onclick = () => {
     const t = document.getElementById('resultText');
-    t.select();
-    navigator.clipboard.writeText(t.value).then(
+    copyText(t.value).then(
       () => toast('已复制', 'success'),
       () => toast('复制失败，请手动选择', 'warning'),
     );
@@ -2692,6 +3659,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   } catch (e) {
     toast('初始化失败：' + e.message, 'danger');
   }
+  ensureFavorites().catch((e) => {
+    toast('收藏夹加载失败：' + e.message, 'warning');
+  });
 });
 
 /**

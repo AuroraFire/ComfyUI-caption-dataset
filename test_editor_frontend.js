@@ -150,18 +150,35 @@ const sandbox = {
   prompt: () => '',
   URLSearchParams,
   URL,
+  // 面板点词会 toast 提示「已复制」，toast 走 bootstrap.Toast
+  bootstrap: {
+    Toast: class { constructor() {} show() {} },
+    Modal: {
+      getOrCreateInstance: () => ({ show() {}, hide() {} }),
+      getInstance: () => ({ hide() {} }),
+    },
+  },
+  setImmediate,
+  process,
 };
 
 vm.createContext(sandbox);
 
-const APP = path.join(__dirname, 'editor', 'app.js');
-const src = fs.readFileSync(APP, 'utf8');
+// 顺序必须和 index.html 一致：core.js 先，app.js 后。两者共享同一个沙箱，
+// 所以 app.js 调 core.js 的函数是走全局查找——和浏览器里完全一样的行为。
+const SCRIPTS = [
+  { file: 'editor/core.js', label: 'core.js' },
+  { file: 'editor/app.js', label: 'app.js' },
+];
 
-try {
-  vm.runInContext(src, sandbox, { filename: 'editor/app.js' });
-} catch (e) {
-  console.error('app.js 加载失败：', e.message);
-  process.exit(1);
+for (const { file, label } of SCRIPTS) {
+  const src = fs.readFileSync(path.join(__dirname, file), 'utf8');
+  try {
+    vm.runInContext(src, sandbox, { filename: file });
+  } catch (e) {
+    console.error(`${label} 加载失败：`, e.message);
+    process.exit(1);
+  }
 }
 
 // 顶层 const/let 落在 context 的全局词法域里，函数声明则是全局属性。
@@ -327,9 +344,247 @@ const cut2 = splitW(rewritten);
 check('整段重写保留空行', joinSentences(cut2.sentences, cut2.seps) === rewritten,
   JSON.stringify(joinSentences(cut2.sentences, cut2.seps)));
 
-console.log('\n' + '='.repeat(68));
-if (failures.length) {
-  console.log(`失败 ${failures.length} 项: ${failures.join(', ')}`);
-  process.exit(1);
+console.log('\n5. 收藏夹归一与短语区间');
+const favoriteKey = get('favoriteKey');
+check('收藏键忽略大小写和连续空格', favoriteKey('  Long   Hair  ') === 'long hair',
+  favoriteKey('  Long   Hair  '));
+check('收藏键保留标点', favoriteKey('long hair, blue eyes') === 'long hair, blue eyes',
+  favoriteKey('long hair, blue eyes'));
+check('空文本没有收藏键', favoriteKey('   ') === '');
+const favoriteLooksEnglish = get('favoriteLooksEnglish');
+check('英文词可收藏', favoriteLooksEnglish('long hair') === true);
+check('中文不直接收藏', favoriteLooksEnglish('长头发') === false);
+
+const wordOffsets = get('wordOffsets');
+const phrase = 'A long hair, blue eyes.';
+const po = wordOffsets(phrase, ['A', 'long', 'hair', 'blue', 'eyes']);
+check('短语从第一个词开始', phrase.slice(po[1].start, po[2].end) === 'long hair',
+  phrase.slice(po[1].start, po[2].end));
+check('短语保留中间逗号和空格',
+  phrase.slice(po[2].start, po[3].end) === 'hair, blue',
+  phrase.slice(po[2].start, po[3].end));
+check('短语不吞尾随句号',
+  phrase.slice(po[1].start, po[4].end) === 'long hair, blue eyes',
+  phrase.slice(po[1].start, po[4].end));
+const repeat = 'blue hair and blue eyes';
+const ro = wordOffsets(repeat, ['blue', 'hair', 'and', 'blue', 'eyes']);
+check('重复词按顺序定位', repeat.slice(ro[3].start, ro[3].end) === 'blue',
+  repeat.slice(ro[3].start, ro[3].end));
+check('重复词第二次区间不在开头', ro[3].start > ro[0].start,
+  `${ro[0].start} vs ${ro[3].start}`);
+
+const replaceAtRange = get('replaceAtRange');
+const keepSpace = 'A long hair, blue eyes.';
+const keepAt = keepSpace.indexOf('long hair, blue');
+check('替换短语保留内部空格',
+  replaceAtRange(keepSpace, keepAt, keepAt + 'long hair, blue'.length,
+    'short  hair, green') === 'A short  hair, green eyes.',
+  replaceAtRange(keepSpace, keepAt, keepAt + 'long hair, blue'.length,
+    'short  hair, green'));
+check('删除片段时收掉接缝双空格',
+  replaceAtRange('A long hair, blue eyes.', 2, 17, '') === 'A eyes.',
+  replaceAtRange('A long hair, blue eyes.', 2, 17, ''));
+
+console.log('\n11. 回归：跨句点词只能有一处高亮');
+// 选词状态（selectionBar / wordPick）是全局单例，清选词必须扫全文档。
+// 曾经只清当前句，点第二句的词时第一句还亮着，看起来像两句同时选中。
+const clearWordSelection = get('clearWordSelection');
+const madeWords = [makeEl('span'), makeEl('span'), makeEl('span')];
+madeWords.forEach((el) => el.classList.add('picked'));
+const realQSA = documentStub.querySelectorAll;
+// 清选中现在同时覆盖 .word.picked 和 .tag-chip.picked（两套选中态同源），
+// 所以桩要匹配组合选择器，用 includes 而不是全等。
+documentStub.querySelectorAll = (sel) => (String(sel).includes('.picked') ? madeWords : []);
+try {
+  clearWordSelection();
+  check('清掉所有句子上的 picked',
+    madeWords.every((el) => !el.classList.contains('picked')),
+    madeWords.map((el) => el.classList.contains('picked')).join(','));
+  const pick = get('wordPick');
+  check('选词锚点一起重置', pick.index === -1 && pick.anchor === -1,
+    JSON.stringify(pick));
+
+  // applyWordRange 也要先全局清：只清当前句等于没修
+  madeWords.forEach((el) => el.classList.add('picked'));
+  setState(`sentences = ['her head'];`);
+  const applyWordRange = get('applyWordRange');
+  const her = makeEl('span');
+  her.textContent = 'her';
+  applyWordRange(makeEl('span'), [her], [0, 0], 0);
+  check('applyWordRange 清掉其它句的高亮',
+    madeWords.every((el) => !el.classList.contains('picked')),
+    madeWords.map((el) => el.classList.contains('picked')).join(','));
+  check('当前词被选中', her.classList.contains('picked'),
+    String(her.classList.contains('picked')));
+} finally {
+  documentStub.querySelectorAll = realQSA;
 }
-console.log('全部通过');
+
+console.log('\n12. 收藏夹列表带中文');
+const renderFavorites = get('renderFavorites');
+setState(`favorites = [
+  { text: 'long hair', zh: '长头发', key: 'long hair', last_used: 2 },
+  { text: 'tongue', zh: '', key: 'tongue', last_used: 1 },
+];`);
+// 打桩的 getElementById 会按需造节点，所以要走它而不是直接查 map
+documentStub.getElementById('favoriteSearch').value = '';
+renderFavorites();
+const favList = elementsById.get('favoriteList');
+check('两条收藏都渲染', favList.children.length === 2, String(favList.children.length));
+const firstRow = favList.children[0];
+const firstUse = firstRow.children[0];
+const zhSpan = (firstUse.children || []).find((c) => c.className === 'chip-zh');
+check('收藏词带中文释义', !!zhSpan && zhSpan.textContent === '长头发',
+  zhSpan ? zhSpan.textContent : '(没有中文节点)');
+check('英文仍是按钮主文本', firstUse.textContent === 'long hair',
+  JSON.stringify(firstUse.textContent));
+
+// 点收藏只把英文填进替换框，中文不能跟着进去
+firstUse.onclick();
+check('点收藏只填入英文',
+  elementsById.get('replaceInput').value === 'long hair',
+  JSON.stringify(elementsById.get('replaceInput').value));
+
+// 中文也能搜到
+const favSearch = elementsById.get('favoriteSearch');
+favSearch.value = '头发';
+renderFavorites();
+check('按中文能搜到收藏', favList.children.length === 1,
+  String(favList.children.length));
+favSearch.value = '子宫';
+renderFavorites();
+check('搜不到时列表为空', favList.children.length === 0,
+  String(favList.children.length));
+favSearch.value = '';
+renderFavorites();
+
+console.log('\n13. 独立收藏夹面板（工具栏入口）');
+const renderFavoritesModalList = get('renderFavoritesModalList');
+documentStub.getElementById('favoritesModalSearch').value = '';
+renderFavoritesModalList();
+const modalList = elementsById.get('favoritesModalList');
+check('面板也渲染同两份收藏', modalList.children.length === 2,
+  String(modalList.children.length));
+const modalUse = modalList.children[0].children[0];
+const modalZh = (modalUse.children || []).find((c) => c.className === 'chip-zh');
+check('面板里同样显示中文', !!modalZh && modalZh.textContent === '长头发',
+  modalZh ? modalZh.textContent : '(没有中文节点)');
+
+// 面板没有替换上下文，点词应该是复制而不是填替换框。
+// 剪贴板是异步的，所以这一段（含结尾汇总）放进回调里跑。
+const copied = [];
+sandbox.navigator.clipboard = { writeText: async (v) => { copied.push(v); } };
+const beforeInput = documentStub.getElementById('replaceInput').value;
+modalUse.onclick();
+
+setImmediate(() => {
+  check('面板点词复制英文', copied.length === 1 && copied[0] === 'long hair',
+    JSON.stringify(copied));
+  check('面板点词不改替换框',
+    documentStub.getElementById('replaceInput').value === beforeInput,
+    JSON.stringify(documentStub.getElementById('replaceInput').value));
+
+  // 两处共用一套渲染，数量/空提示也应一致
+  check('面板数量与主列表一致',
+    documentStub.getElementById('favoritesModalCount').textContent
+      === documentStub.getElementById('favoriteCount').textContent,
+    `${documentStub.getElementById('favoritesModalCount').textContent} vs `
+    + documentStub.getElementById('favoriteCount').textContent);
+
+  console.log('\n14. Tag 切分与拼回');
+  const splitTags = get('splitTags');
+  const joinTags = get('joinTags');
+  const looksLikeTags = get('looksLikeTags');
+  const moveTag = get('moveTag');
+
+  check('按逗号切', JSON.stringify(splitTags('a, b, c')) === JSON.stringify(['a', 'b', 'c']),
+    JSON.stringify(splitTags('a, b, c')));
+  check('去掉两侧空白', JSON.stringify(splitTags('  a ,b  ')) === JSON.stringify(['a', 'b']),
+    JSON.stringify(splitTags('  a ,b  ')));
+  check('空块丢弃', JSON.stringify(splitTags('a,,b')) === JSON.stringify(['a', 'b']),
+    JSON.stringify(splitTags('a,,b')));
+  check('空串得空数组', splitTags('').length === 0, JSON.stringify(splitTags('')));
+  check('拼回用逗号空格', joinTags(['a', 'b']) === 'a, b', JSON.stringify(joinTags(['a', 'b'])));
+
+  // 真实 tag 内容往返（0003.txt 的前半截）
+  const REAL_TAGS = 'dagasi, multiple girls, 2girls, pussy, animal ears, furry female, '
+    + 'anus, breasts, blush, tiger ears, open mouth, green eyes, uncensored, tail';
+  check('真实 tag 往返一致',
+    joinTags(splitTags(REAL_TAGS)) === REAL_TAGS,
+    JSON.stringify(joinTags(splitTags(REAL_TAGS))));
+
+  // 转义括号不能被拆坏：这是 39/177 张里真实存在的形态
+  const ESCAPED = 'dagasi, shimaidon \\(sex\\), pussy, tail, eyes, `boy`';
+  check('转义括号整体保留',
+    splitTags(ESCAPED).includes('shimaidon \\(sex\\)'),
+    JSON.stringify(splitTags(ESCAPED)));
+
+  console.log('\n15. Tag 模式自动识别');
+  check('真实 tag 行识别为 tags', looksLikeTags(REAL_TAGS) === true,
+    String(looksLikeTags(REAL_TAGS)));
+  check('散文识别为 prose',
+    looksLikeTags('A muscular blue lizard man pins a tan-furred dog woman to '
+      + 'the floor on all fours and takes her from behind, one hand gripping her head.')
+      === false,
+    String(looksLikeTags('A muscular blue lizard man pins a tan-furred dog woman to '
+      + 'the floor on all fours and takes her from behind, one hand gripping her head.')));
+  // 表情 tag（? / @ @ / ^ ^^）不会被误判成句子结尾 —— 这是最初按句号判断时踩的坑
+  check('含表情 tag 仍识别为 tags',
+    looksLikeTags('dagasi, 1girl, ? , pink hair, loli, 1boy, hetero, @ @, blush, tail')
+      === true,
+    String(looksLikeTags('dagasi, 1girl, ? , pink hair, loli, 1boy, hetero, @ @, blush, tail')));
+  check('块太少不算 tags', looksLikeTags('a, b, c') === false,
+    String(looksLikeTags('a, b, c')));
+  check('空串不算 tags', looksLikeTags('') === false, String(looksLikeTags('')));
+
+  console.log('\n16. Tag 重排');
+  const base = ['a', 'b', 'c', 'd'];
+  check('插到最前', JSON.stringify(moveTag(base, 3, 0)) === JSON.stringify(['d', 'a', 'b', 'c']),
+    JSON.stringify(moveTag(base, 3, 0)));
+  check('后移一位', JSON.stringify(moveTag(base, 0, 1)) === JSON.stringify(['b', 'a', 'c', 'd']),
+    JSON.stringify(moveTag(base, 0, 1)));
+  check('不改入参', base.join(',') === 'a,b,c,d', base.join(','));
+  check('越界原样返回', JSON.stringify(moveTag(base, 9, 0)) === JSON.stringify(base),
+    JSON.stringify(moveTag(base, 9, 0)));
+  check('同位置不动', JSON.stringify(moveTag(base, 1, 1)) === JSON.stringify(base),
+    JSON.stringify(moveTag(base, 1, 1)));
+
+  console.log('\n17. Tag 词库查询键');
+  const tagLookupKeys = get('tagLookupKeys');
+  // 词库的键是小写下划线（long_hair），字幕里是空格且可能大写。
+  // 只查原文几乎必然落空 —— 实测 dagasi 命中率 0%，试多种写法才到 84%。
+  const lk = tagLookupKeys('Long Hair');
+  check('包含小写下划线形式', lk.includes('long_hair'), JSON.stringify(lk));
+  check('包含小写空格形式', lk.includes('long hair'), JSON.stringify(lk));
+  check('包含原文', lk.includes('Long Hair'), JSON.stringify(lk));
+  check('不含空串', lk.every((k) => k), JSON.stringify(lk));
+  check('空输入得空数组', tagLookupKeys('').length === 0,
+    JSON.stringify(tagLookupKeys('')));
+
+  // 转义括号：字幕写 shimaidon \(sex\)，词库里不带反斜杠
+  const lkEsc = tagLookupKeys('shimaidon \\(sex\\)');
+  check('转义括号提供去反斜杠形式',
+    lkEsc.includes('shimaidon (sex)'), JSON.stringify(lkEsc));
+
+  const firstSynonym = get('firstSynonym');
+  check('只取第一个同义词',
+    firstSynonym('张开腿|M字张腿|桃色蹲姿') === '张开腿',
+    firstSynonym('张开腿|M字张腿|桃色蹲姿'));
+  check('没有竖线时原样返回', firstSynonym('肛门') === '肛门', firstSynonym('肛门'));
+  check('空值返回空串', firstSynonym('') === '', JSON.stringify(firstSynonym('')));
+
+  const isSameAsSource = get('isSameAsSource');
+  // 机翻把画师名原样吐回来等于没翻，不能当成中文挂上去
+  check('原样返回判定为相同', isSameAsSource('dagasi', 'dagasi') === true);
+  check('大小写不算区别', isSameAsSource('Dagasi', 'dagasi') === true);
+  check('尾部标点不算区别', isSameAsSource('dagasi.', 'dagasi') === true);
+  check('真译文不算相同', isSameAsSource('橙色毛皮', 'orange fur') === false);
+  check('空译文不算相同', isSameAsSource('', 'dagasi') === false);
+
+  console.log('\n' + '='.repeat(68));
+  if (failures.length) {
+    console.log(`失败 ${failures.length} 项: ${failures.join(', ')}`);
+    process.exit(1);
+  }
+  console.log('全部通过');
+});

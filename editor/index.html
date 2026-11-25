@@ -108,6 +108,18 @@
       <div class="card h-100 d-flex flex-column">
         <div class="card-header py-1 d-flex flex-wrap gap-2 align-items-center">
           <small class="fw-bold me-auto">英文 / 中文 逐句对照</small>
+          <!-- Tag 审阅模式：整行逗号分隔的 tag 按块渲染。打开文件时按内容自动判断，
+               手动切过之后就以手动为准（app.js 的 syncTagModeButton / selectFile）。 -->
+          <button class="btn btn-sm btn-outline-secondary" id="btnTagMode"
+                  title="把整行 tags 按逗号分块审阅">Tag 模式</button>
+          <!-- 只在 tag 模式下可见：词库没收录的 tag 要不要送机翻。
+               默认关 —— 一行几十个 tag 全机翻是几十次请求、按字数计费。 -->
+          <button class="btn btn-sm btn-outline-secondary" id="btnTagGloss"
+                  hidden title="词库没收录的 tag 也用机器翻译补上">机翻补全</button>
+          <!-- 收藏夹的独立入口。这里是浏览/检索，不是替换流程的一部分，
+               所以点收藏词是复制英文（见 app.js 的 openFavoritesModal）。 -->
+          <button class="btn btn-sm btn-outline-secondary" id="btnFavorites"
+                  title="查看和管理收藏的英文词/短语">单词收藏夹</button>
           <button class="btn btn-sm btn-outline-primary" id="btnTranslate">翻译本图</button>
           <button class="btn btn-sm btn-outline-secondary" id="btnRetranslate" title="忽略缓存重新翻译">重翻</button>
           <div class="btn-group btn-group-sm" role="group">
@@ -220,6 +232,8 @@
           <!-- 选中词的译文。命中词库时显示 Danbooru 中文+热度，
                否则是机器翻译（title 会说明来源） -->
           <span class="replace-hint" id="replaceOriginalZh"></span>
+          <button type="button" class="btn btn-link btn-sm p-0 align-baseline"
+                  id="btnFavoritePicked" title="收藏这段">☆</button>
         </div>
         <div class="replace-preview mb-2" id="replaceOriginal"></div>
 
@@ -230,6 +244,7 @@
             <span>这个词的其它说法</span>
             <button type="button" class="btn btn-link btn-sm p-0 align-baseline"
                     id="btnSuggestRefresh" title="重新查询">↻</button>
+            <span class="text-muted fw-normal">右键收藏</span>
             <span class="text-muted fw-normal" id="replaceSuggestEmpty" hidden>
               —— 没查到别的说法
             </span>
@@ -239,8 +254,24 @@
           <div class="suggest-aliases" id="replaceAliases" hidden></div>
         </div>
 
+        <!-- 跨数据集共享的收藏词；点一下只填入下面的替换框，不直接改文本 -->
+        <div class="mb-2">
+          <div class="small text-muted mb-1 d-flex align-items-center gap-2">
+            <span>我的收藏</span>
+            <span class="text-muted fw-normal" id="favoriteCount"></span>
+            <span class="ms-auto text-muted fw-normal">点词填入替换框</span>
+          </div>
+          <input type="search" class="form-control form-control-sm favorite-search"
+                 id="favoriteSearch" placeholder="搜索收藏词…" autocomplete="off">
+          <div class="favorite-list" id="favoriteList"></div>
+          <div class="text-muted small" id="favoriteEmpty" hidden></div>
+          <div class="text-muted small" id="favoriteMore" hidden></div>
+        </div>
+
         <div class="small text-muted mb-1 d-flex align-items-center gap-1">
           <span>替换为：</span>
+          <button type="button" class="btn btn-link btn-sm p-0 align-baseline"
+                  id="btnFavoriteInput" title="收藏输入框里的英文">☆</button>
           <span class="text-muted fw-normal" id="replaceInputMode"></span>
         </div>
         <textarea class="form-control form-control-sm" id="replaceInput" rows="3"
@@ -250,6 +281,7 @@
         <div class="mt-2" id="inputSuggestWrap" hidden>
           <div class="small text-muted mb-1 d-flex align-items-center gap-1">
             <span>你输入的中文对应的英文</span>
+            <span class="text-muted fw-normal">右键收藏</span>
             <span class="text-muted fw-normal" id="inputSuggestEmpty" hidden>
               —— 没查到，换个说法试试
             </span>
@@ -299,6 +331,60 @@
   </div>
 </div>
 
+<!-- 单词收藏夹：工具栏的独立入口。
+     和替换弹窗里那块收藏列表共用 state.favorites，只是这里的「点一下」
+     没有替换上下文，所以是复制英文而不是填替换框。 -->
+<div class="modal fade" id="favoritesModal" tabindex="-1">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header py-2">
+        <h6 class="modal-title">
+          单词收藏夹
+          <span class="text-muted fw-normal small" id="favoritesModalCount"></span>
+        </h6>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div class="small text-muted mb-2">
+          跨数据集共享。点词复制英文，× 移除。在编辑区选中词后点 ☆ 或右键即可收藏。
+        </div>
+        <input type="search" class="form-control form-control-sm favorite-search"
+               id="favoritesModalSearch" placeholder="搜索（英文或中文）…" autocomplete="off">
+        <div class="favorite-list favorite-list-wide" id="favoritesModalList"></div>
+        <div class="text-muted small" id="favoritesModalEmpty" hidden></div>
+        <div class="text-muted small" id="favoritesModalMore" hidden></div>
+      </div>
+      <div class="modal-footer py-1">
+        <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">关闭</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 新增 tag：tags 模式下点行尾「+ 新增」打开。
+     复用「打中文 → 英文候选」那套输入辅助，不引入新入口。 -->
+<div class="modal fade" id="addTagModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header py-2">
+        <h6 class="modal-title">新增 tag</h6>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div class="small text-muted mb-1">追加到这一行末尾。打中文可以查英文 tag。</div>
+        <input type="text" class="form-control form-control-sm" id="addTagInput"
+               placeholder="例如 tail，或打「尾巴」查候选" autocomplete="off">
+        <div class="small text-muted mt-1" id="addTagHelp"></div>
+        <div class="suggest-chips mt-2" id="addTagSuggest"></div>
+      </div>
+      <div class="modal-footer py-1">
+        <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">取消</button>
+        <button type="button" class="btn btn-sm btn-primary" id="btnAddTagApply">添加</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- 译文查看弹窗（替代 prompt 显示结果） -->
 <div class="modal fade" id="resultModal" tabindex="-1">
   <div class="modal-dialog modal-dialog-centered">
@@ -324,6 +410,9 @@
 <div class="toast-container position-fixed bottom-0 end-0 p-3" id="toastBox"></div>
 
 <script src="/caption-editor/web/vendor/bootstrap.bundle.min.js"></script>
+<!-- core.js 必须排在 app.js 前面：两者都是普通脚本，共享全局作用域，
+     core.js 里的函数声明要先落地，app.js 才能直接调用。 -->
+<script src="/caption-editor/web/core.js"></script>
 <script src="/caption-editor/web/app.js"></script>
 </body>
 </html>

@@ -1,0 +1,299 @@
+/* 散文字幕编辑器 —— 纯逻辑
+ *
+ * 这里只放**不碰 DOM、不读 state** 的函数：给定入参就返回结果，同样的入参
+ * 永远同样的返回。它们守的是最容易出事故的地方——分隔符保真、词区间定位、
+ * 替换时的空白处理——所以抽出来单独成文件，改动时一眼就能看到边界。
+ *
+ * 加载顺序：core.js 必须排在 app.js 之前（见 index.html）。两者都是普通
+ * <script>，函数声明落在共享的全局词法环境里，所以 app.js 直接调用即可。
+ * 测试用 vm 把两个文件依次灌进同一个沙箱，也是同样的道理。
+ *
+ * 不要往这个文件里加：DOM 操作、fetch、读 state 的选择器、任何异步。
+ * 那些放进 app.js 对应的小节。
+ */
+
+/* ------------------------------------------------------------------ */
+/* 文本归一                                                            */
+/* ------------------------------------------------------------------ */
+
+function wordStem(w) {
+  let s = w.toLowerCase().replace(/[^a-z'-]/g, '');
+  s = s.replace(/['''`]s?$/, '');       // breast's / breasts' → breast
+  if (s.length > 4 && s.endsWith('ies')) s = s.slice(0, -3) + 'y';      // bodies → body
+  // -es 只在词干以 s/x/z/ch/sh 结尾时才是复数（dresses → dress、boxes → box），
+  // 否则 eye→es 会变成 ey / toe→es 变成 to，是错的
+  if (s.length > 4 && /(s|x|z|ch|sh)es$/.test(s)) s = s.slice(0, -2);
+  // 剩下的单一 -s：eyes → eye、tails → tail。排除 ss 结尾（glass/class 不是复数）
+  if (s.length > 3 && s.endsWith('s') && !s.endsWith('ss')) s = s.slice(0, -1);
+  return s;
+}
+
+function dedupe(list) {
+  const seen = new Set();
+  const out = [];
+  for (const w of list) {
+    const k = w.trim().toLowerCase();
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push(w.trim());
+  }
+  return out;
+}
+
+// 有没有中日韩字符，就判断是不是中文输入
+function looksChinese(s) {
+  return /[\u4e00-\u9fff]/.test(s);
+}
+
+/* ------------------------------------------------------------------ */
+/* 句子数组 ↔ 原文                                                     */
+/*                                                                     */
+/* 英文在界面上是逐句的，但磁盘上是一整段文本。拼回去必须沿用每句原本的    */
+/* 分隔符：数据集里多段落 caption 用空行分段，一律用空格拼会把段落结构压平， */
+/* 而这种损坏在逐句视图里看不出来。                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 按原始分隔符拼回整段英文。最后一句后面不再追加分隔符（结尾空白最终会 trim 掉）。
+ *
+ * 没有默认参数：默认值会读 state，那样这个文件就和 app.js 的状态耦上了。
+ * 调用方显式传 state.sentences / state.seps。
+ */
+function joinSentences(sentences, seps) {
+  const list = sentences || [];
+  const gaps = seps || [];
+  const last = list.length - 1;
+  let out = '';
+  for (let i = 0; i <= last; i += 1) {
+    out += list[i];
+    if (i === last) break;
+    // 中间那句的分隔符缺失或为空时退回一个空格。宁可多一个空格，
+    // 也不能把相邻两句粘成一个词——那种损坏比丢一个空行更难发现。
+    out += gaps[i] || ' ';
+  }
+  return out.trim();
+}
+
+/** 从整段文本推出句子和分隔符。用于「整段重写」后重新切句。 */
+function splitSentencesClientWithSeps(text) {
+  const trimmed = text.trim();
+  if (!trimmed) return { sentences: [], seps: [] };
+  // 和 translate.py 的 _SEP_SPLIT 同构：切在标点之后，并把空白一起捕获
+  const parts = trimmed.split(/(?<=[.!?])(\s+)/);
+  const sentences = [];
+  const seps = [];
+  for (let k = 0; k < parts.length; k += 2) {
+    const piece = (parts[k] || '').trim();
+    const sep = parts[k + 1] || '';
+    if (!piece) continue;
+    sentences.push(piece);
+    seps.push(sep);
+  }
+  return { sentences, seps };
+}
+
+/* ------------------------------------------------------------------ */
+/* 选词区间与替换                                                      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 每个词在原句里的精确区间。
+ *
+ * 不能用 join(' ') 重建短语：原文里的逗号、括号和连续空格会丢。
+ * 逐词从上一个词的末尾往后找，能正确处理同一句里重复出现的词。
+ */
+function wordOffsets(original, words) {
+  let cursor = 0;
+  return words.map((word) => {
+    const at = original.indexOf(word, cursor);
+    const start = at >= 0 ? at : cursor;
+    const end = start + word.length;
+    cursor = end;
+    return { start, end };
+  });
+}
+
+/** 搜索命中判定：英文按词首匹配，和路由那边同一套语义。 */
+function wordHasHit(lowerWord, hits) {
+  return !!hits && hits.tokens.some((t) => lowerWord.startsWith(t));
+}
+
+function replaceAtRange(original, start, end, replacement) {
+  const clean = String(replacement || '').trim();
+  let updated = original.slice(0, start) + clean + original.slice(end);
+  // 删除片段时两侧空格可能撞在一起；替换非空文本时不能压缩，
+  // 否则收藏短语里的连续空格会被静默改掉。
+  if (!clean) updated = updated.replace(/\s{2,}/g, ' ');
+  return updated.trim();
+}
+
+/* ------------------------------------------------------------------ */
+/* Tag 堆砌（Danbooru 风格）                                           */
+/*                                                                     */
+/* dagasi 那类数据集是 "dagasi, 2girls, pussy, ..." 一整行逗号分隔的 tag，  */
+/* 没有句号可切，整行会被当成一句话。这些函数把它拆成块来渲染和编辑，      */
+/* 改完再拼回去——state.sentences 始终存整行文本，存储格式零改动。         */
+/*                                                                     */
+/* 实测 177 张 dagasi 字幕：分隔符 5682 次全是 ", "，没有权重 :1.2，       */
+/* 没有 [] / {} 嵌套，但有 39 张含转义括号 shimaidon \(sex\)。             */
+/* 所以这里是**纯逗号切**，不解析括号——按括号解析会把转义 tag 拆坏。       */
+/* ------------------------------------------------------------------ */
+
+/** 整行 tags → 块数组。空块丢弃，两侧空白去掉。 */
+function splitTags(text) {
+  return String(text || '')
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
+/** 块数组 → 整行。统一用 ", " 连接 —— tags 格式本身就要求这个形态。 */
+function joinTags(tags) {
+  return (tags || []).filter((t) => String(t || '').trim()).join(', ');
+}
+
+/**
+ * 这行文本像不像 tag 堆砌。
+ *
+ * 判据是「逗号块的平均长度」而不是「有没有句号」：tags 里常有 `?`、`^ ^^`、
+ * `@ @` 这类表情 tag，数句号会把它们误判成句子结尾（实测 3/177 误判）。
+ * tag 块几乎总是 ≤4 个词（cum in pussy 是 3 词），散文块普遍更长。
+ *
+ * 实测 dagasi 177 张：105 张 tags、71 张散文，本规则全对。
+ */
+function looksLikeTags(text) {
+  const blocks = splitTags(text);
+  // 太短的（"dagasi, 2girls"）不像 tag 堆砌，也无所谓要不要分块
+  if (blocks.length < 5) return false;
+  const short = blocks.filter((b) => b.split(/\s+/).length <= 4).length;
+  return short / blocks.length >= 0.8;
+}
+
+/**
+ * 把第 from 个 tag 移到第 to 个位置。返回新数组，不改入参。
+ *
+ * 移动和交换是两件事：交换两个相邻位置看不出来，但「置顶」要的是插入。
+ * 越界时原样返回，调用方不必自己判。
+ */
+function moveTag(tags, from, to) {
+  const list = (tags || []).slice();
+  if (!Number.isInteger(from) || !Number.isInteger(to)) return list;
+  if (from < 0 || from >= list.length) return list;
+  if (to < 0 || to >= list.length) return list;
+  if (from === to) return list;
+  const [moved] = list.splice(from, 1);
+  list.splice(to, 0, moved);
+  return list;
+}
+
+/**
+ * tag 在词库里的候选键。
+ *
+ * 词库的键是**小写下划线**（long_hair），而字幕里是**空格**且可能带大写
+ * （Long Hair）。直接拿原文查几乎全部落空——实测 dagasi 5859 个 tag 实例
+ * 里，只查原文命中 0%，试了这几种写法才到 84%。
+ *
+ * 返回值按"最可能命中"排序，调用方依次试到第一个有结果的。
+ */
+function tagLookupKeys(tag) {
+  const raw = String(tag || '').trim();
+  if (!raw) return [];
+  const lower = raw.toLowerCase();
+  const keys = new Set([
+    raw,
+    lower,
+    raw.replace(/\s+/g, '_'),
+    lower.replace(/\s+/g, '_'),
+  ]);
+  // 转义括号是 tags 里的写法（shimaidon \(sex\)），词库里是不带反斜杠的
+  const unescaped = raw.replace(/\\([()])/g, '$1');
+  if (unescaped !== raw) {
+    keys.add(unescaped);
+    keys.add(unescaped.toLowerCase());
+    keys.add(unescaped.toLowerCase().replace(/\s+/g, '_'));
+  }
+  return [...keys].filter(Boolean);
+}
+
+/**
+ * 词库中文里 `|` 分隔多个同义译名（spread legs → 张开腿|M字张腿|桃色蹲姿|V字张腿）。
+ *
+ * tag 模式下每行几十个 chip，全部展开会把卡面撑散，读起来也乱。
+ * 只留第一个 —— 完整列表由调用方放进 tooltip。
+ */
+function firstSynonym(zh) {
+  const s = String(zh || '');
+  const at = s.indexOf('|');
+  return (at < 0 ? s : s.slice(0, at)).trim();
+}
+
+/* ------------------------------------------------------------------ */
+/* 路径显示                                                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 把长路径压成能区分开的样子。
+ *
+ * 原来固定取末 40 个字符，结果这两个目录都显示成 `…\kambo_v2`：
+ *   E:\Kiel\Desktop\Comfy\LoRA\train\kambo_v2
+ *   E:\Kiel\Desktop\Comfy\kambo\kambo_v2
+ * 末段相同、只有中间不同，所以保留"末段 + 倒数第二段的父级"，让区别露出来。
+ */
+function shortPath(p) {
+  const MAX = 40;
+  if (p.length <= MAX) return p;
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  if (parts.length >= 2) {
+    // 末两段：kambo\kambo_v2、train\kambo_v2 —— 足以区分同名的兄弟目录
+    const tail = '…\\' + parts.slice(-2).join('\\');
+    if (tail.length <= MAX) return tail;
+    return '…\\' + parts[parts.length - 1];
+  }
+  return '…' + p.slice(-(MAX - 1));
+}
+
+/* ------------------------------------------------------------------ */
+/* 百度凭据                                                                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 百度凭据「明显异常」检查。
+ *
+ * 用途只有一个：抓住粘贴时明显漏掉一大段的情况（比如只贴了 7 位）。
+ *
+ * 重要教训：不要假设固定长度。我一开始按"16 位 / 32 位"写校验，
+ * 结果用户一个完全可用的凭据是 17 + 20 位，界面反而误报「格式异常」，
+ * 而那时翻译其实是通的。百度并不承诺固定长度，长度的权威判据只有真正
+ * 调一次接口（失败时报 52003）。所以这里只做下限判断，且只是警告。
+ *
+ * app.js 显示「已保存的 APP ID 只有 N 位」时也读这个常量。
+ */
+const BAIDU_MIN_LEN = 8;
+
+function checkBaiduCredentials(appId, secret) {
+  const problems = [];
+  // 密钥框留空表示"不修改"，不参与校验（界面上写了「留空 = 不改」）
+  if (appId && appId.length < BAIDU_MIN_LEN) {
+    problems.push(`APP ID 只有 ${appId.length} 位，看起来像是没贴全`);
+  }
+  if (secret && secret.length < BAIDU_MIN_LEN) {
+    problems.push(`密钥只有 ${secret.length} 位，看起来像是没贴全`);
+  }
+  return problems;
+}
+
+/* ------------------------------------------------------------------ */
+/* 收藏键                                                              */
+/* ------------------------------------------------------------------ */
+
+// 和后端 favorites.key() 保持同一套规则：大小写与连续空格归一，标点保留。
+function favoriteKey(text) {
+  const s = String(text || '').trim();
+  return s ? s.split(/\s+/).join(' ').toLowerCase() : '';
+}
+
+// 替换目标是英文字幕；中文只用于查词，不直接收藏。
+function favoriteLooksEnglish(text) {
+  const s = String(text || '').trim();
+  return !!favoriteKey(s) && /[A-Za-z0-9]/.test(s) && !/[\u4e00-\u9fff]/.test(s);
+}

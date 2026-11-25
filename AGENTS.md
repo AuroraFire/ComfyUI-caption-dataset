@@ -22,16 +22,32 @@ ComfyUI 自定义节点包，两件事：
 | 文件 | 行数 | 职责 | 改动风险 |
 |---|---|---|---|
 | `nodes.py` | 305 | 三个节点 | 低，但改了要跑 `test_nodes.py`（需 `kambo_test` 目录） |
-| `routes.py` | 1134 | 全部 HTTP 接口 | **高**：所有路径安全都在这里 |
+| `routes.py` | 1249 | 全部 HTTP 接口 | **高**：所有路径安全都在这里 |
 | `translate.py` | 425 | 百度翻译 + 切句 + 磁盘缓存 | 中：切句影响保存 |
 | `history.py` | 205 | 版本历史存取 | 中：uid 语义见 §5 |
 | `difftext.py` | 225 | 行级 + 词级 diff | 中：只此一份实现 |
 | `tagdict.py` | 182 | Danbooru 词库 | 低 |
-| `editor/app.js` | 2723 | 编辑器全部前端逻辑 | 高 |
-| `editor/style.css` | 1295 | 样式 | 中：见 §6 的按钮尺寸陷阱 |
-| `editor/index.html` | 329 | 编辑器结构 | 中：id 被 app.js 大量引用 |
+| `favorites.py` | 219 | 跨数据集收藏夹存取（含中文释义） | 低：文本快照，不碰数据集路径 |
+| `editor/core.js` | 299 | **纯逻辑**：切句/拼接、tag 切分、词区间、替换、路径压缩、收藏键 | 低：无 DOM、不读 state |
+| `editor/app.js` | 3643 | 编辑器全部前端逻辑 | 高 |
+| `editor/style.css` | 1521 | 样式 | 中：见 §6 的按钮尺寸陷阱 |
+| `editor/index.html` | 414 | 编辑器结构 | 中：id 被 app.js 大量引用 |
 | `editor/manage.js` | 483 | 译文管理页 | 低 |
 | `js/caption_editor_hotkey.js` | — | 画布扩展，**只做导航** | 低 |
+
+**`core.js` 与 `app.js` 的分界**：`core.js` 只放**不碰 DOM、不读 `state`、不异步**的纯函数。
+给定入参就返回结果，同样入参永远同样返回。`joinSentences` 因为原本有读 `state` 的默认参数，
+搬过去时去掉了默认值，改由 `app.js` 里的 `bodyText()` 负责绑定当前状态。
+
+**加载顺序不能改**：`index.html` 里 `core.js` 必须在 `app.js` 之前。两者都是普通
+`<script>`，共享全局作用域；函数声明跨文件同名会**静默互相覆盖**，出问题极难排查。
+新增函数前先确认另一个文件里没有同名声明：
+
+```bash
+comm -12 <(grep -o "^function [a-zA-Z_]*" editor/core.js | sed 's/function //' | sort) \
+         <(grep -o "^function [a-zA-Z_]*" editor/app.js | sed 's/function //' | sort)
+# 输出必须为空
+```
 
 `editor/vendor/` 是本地化的 Bootstrap，**不要**移到 `js/`（见 §6.1）。
 
@@ -54,9 +70,11 @@ ComfyUI 自定义节点包，两件事：
   aiohttp 路由在 import 时注册，改代码不重启不生效。每次改完都提醒用户重启，
   不要假装验证过。ComfyUI Desktop **不会**自己重启后端。
 - **前端 `app.js` 改动必须 `node --check editor/app.js`**。它没有模块导出，
-  语法错误不会被任何 Python 测试抓到。
+  语法错误不会被任何 Python 测试抓到。改了 `core.js` 同样要
+  `node --check editor/core.js`。
 - **所有写进 DOM 的磁盘内容必须走 `textContent`**。字幕原文、搜索词、文件名
-  都是不可信数据。`innerHTML` 只在写死字面量时用（见 §5.3 的回归测试）。
+  都是不可信数据。`innerHTML` 只在写死字面量时用（`test_editor_frontend.js`
+  第 8 节有 XSS 回归测试）。
 
 ---
 
@@ -68,18 +86,24 @@ ComfyUI 自定义节点包，两件事：
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_routes.py
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_tagdict.py
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_history.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_favorites.py
 node custom_nodes/ComfyUI-caption-dataset/test_editor_frontend.js
 ```
 
 - **`-I` 是必须的**：隔离模式，避免 `sys.path` 里混进别的东西。
 - **必须用 ComfyUI 的 `.venv`**，不是系统 Python。`nodes.py` 依赖 `torch`。
-- 五套全绿才算改完。`test_nodes.py` 需要预先存在的 `kambo_test` 目录，
+- 六套全绿才算改完。`test_nodes.py` 需要预先存在的 `kambo_test` 目录，
   默认跑不起来是正常的，不用管。
 - 前端那套用 `node vm` + DOM 打桩整体加载 `app.js`，不起浏览器、不发请求。
   它守的是「改坏了立刻能发现」，不是覆盖率。
+  加载顺序和 `index.html` 一致（`core.js` → `app.js`，共享同一个沙箱），
+  所以「core.js 里的函数在浏览器里拿不到」这类错误它也能抓到。
 
 **测试写法约定**：`check(name, cond, detail)`，中文断言名，失败时打印 detail。
 每个测试文件自己 `sys.path.insert` + `importlib` 加载模块，不依赖包安装。
+**涉及外部服务的路径必须打桩**：`test_routes.py` 把 `routes._favorite_zh`
+换成假函数，否则收藏测试会真的查词库并可能调用百度翻译——本机
+`baidu_config.json` 里有真密钥，一次误调用就是真实计费。
 
 ---
 
@@ -99,7 +123,27 @@ kambo_v2 是 0/60 含空行，所以这个 bug 一直没暴露——**训练时�
 
 降级规则：中间某句的 sep 缺失时退回一个空格。宁可多空格，也不能把两句粘成一个词。
 
-### 5.2 历史：`sha` 标识内容，`uid` 标识事件
+### 5.2 凭据：遮罩值绝不能进输入框，更不能落盘
+
+`GET /api/config` **不返回 APP ID 的任何片段**，连 `"2026***"` 都不给。
+只给 `baidu_has_app_id`（布尔）和 `baidu_app_id_len`（长度）。
+
+踩过的坑：曾经返回 `app_id[:4] + "***"`，前端把它填进 `#appIdInput`。
+用户打开设置页点「保存设置」，`saveSettings()` 把输入框的值原样提交，
+那串 7 位的 `2026***` 就写进了 `baidu_config.json`——**真实凭据被静默覆盖**。
+
+现在的规矩：
+
+- APP ID 输入框**永远不填值**，和密钥框一致：留空 = 不改
+- 用 placeholder 说明已配置多少位（`已配置 17 位（留空 = 不改）`）
+- 后端 `api_save_config` 再挡一次：**带 `*` 的值一律当成"没填"**，
+  保留磁盘上的原值。宁可让用户重新贴一次，也不能把凭据写坏
+- `POST /api/config` 的返回也要带这组状态字段，否则保存后 placeholder
+  和「位数不足」提示刷新不了
+
+界面上只需要知道「有没有存、存了几位」，不需要看到任何明文片段。
+
+### 5.3 历史：`sha` 标识内容，`uid` 标识事件
 
 - `history.load()` 每行给一个 `uid`（`sha + 行号`），`.bak` 的 `uid` 固定为 `'bak'`
 - **回滚会把旧内容原样再记一遍**，所以同一个 `sha` 在时间线上合法地出现两次
@@ -108,7 +152,7 @@ kambo_v2 是 0/60 含空行，所以这个 bug 一直没暴露——**训练时�
 踩过的坑：曾经用 `sha` 匹配选中态 → 两个节点同时点亮；回滚按 `sha` 查历史 →
 取到较早那行，确认框时间张冠李戴、写进错误的版本内容。
 
-### 5.3 路径安全：三层
+### 5.4 路径安全：三层
 
 | 位置 | 做法 |
 |---|---|
@@ -120,15 +164,80 @@ kambo_v2 是 0/60 含空行，所以这个 bug 一直没暴露——**训练时�
 这个接口会在服务端起进程（`explorer`），接受任意路径等于「让 ComfyUI 代你
 打开任何目录」。现在只监听 127.0.0.1，但加 `--listen 0.0.0.0` 之后就是漏洞。
 
-### 5.4 diff 只在服务端算
+### 5.5 diff 只在服务端算
 
 `difftext.py` 是唯一实现。**不要在浏览器里再写一份**——会多出一处没有测试覆盖
 的分叉，出问题时不知道该修哪边。
 
-### 5.5 译文不写回 `.txt`
+### 5.6 译文不写回 `.txt`
 
 字幕文件只存英文。中文纯粹是校对辅助，存在 `translation_cache.jsonl`（句级哈希）。
 `force=true`（「重翻」）跳过缓存并把新结果写回。
+
+### 5.7 收藏词：英文是内容，中文是标注
+
+`favorites.json` 每条是 `{text, zh, created, last_used, uses}`：
+
+- **`text` 是要插进字幕的内容，`zh` 只是给人看的**。点收藏词时只把 `text`
+  填进替换框——把 `zh` 拼进按钮文本（或塞进 `item.text`）会让中文写进字幕
+- 中文按「词库优先、机翻兜底」解析一次就存下来，之后显示不再查
+- **`fill_gloss()` 只补空缺，绝不覆盖已有 `zh`**：用户可能已经看过并接受了
+  那条释义，后台自动补全不能把它改掉
+- 老文件没有 `zh` 字段是正常状态（`_load` 补空串），不是损坏
+- **两处列表必须共用 `renderFavoriteList()`**（替换弹窗 / 工具栏面板），
+  两者只差「点一下做什么」：弹窗填替换框，独立面板复制英文。各写一份的话，
+  下次加字段或改样式必定漏掉一处。收藏文本来自字幕文件，一律 `textContent`
+
+### 5.8 选词高亮是全局单例
+
+`.word.picked` / `.tag-chip.picked` / `selectionBar` / `wordPick` 描述的是**同一处**选中。
+所以任何「清空选中」都必须扫**全文档**，两个选择器都要带上：
+
+```js
+document.querySelectorAll('.word.picked, .tag-chip.picked')  // 对
+```
+
+踩过的坑：`applyWordRange` 只清了 `enText` 内的词，点第二句时第一句还亮着，
+界面上像两句同时选中。撤销的地方是 `clearWordSelection()`（无参数），
+浮动条的 ×、点空白、点别处都走它。
+
+### 5.9 Tag 模式不改数据层
+
+`state.sentences[i]` **始终存整行原文**（`"dagasi, 2girls, pussy, ..."`）。
+tag 数组是渲染时的临时视图，用 `splitTags()` 现算、`joinTags()` 拼回。
+
+- 保存走原来的 `bodyText()` → `joinSentences()`，`seps` 保真不受影响
+- 撤销/版本历史直接复用——`state.sentences` 里存的就是完整文本
+- **不要为 tag 模式新增状态字段**。一旦把 tags 数组也存进 state，
+  两处真相就会不同步（改了一处忘另一处）
+
+**自动识别的判据是逗号块长度，不是句号**：
+
+```js
+// core.js:looksLikeTags —— 短块(≤4词)占比 ≥80%
+```
+
+第一版按「无句号 + 逗号多」判断，177 张里误判 3 张——tags 含 `?`、`^ ^^`、
+`@ @` 这类表情 tag，被当成句子结尾了。按块长度判断 177 张全对。
+
+**手动切换优先**：`state.tagManual` 一旦为 true，自动识别不再覆盖。
+否则用户切了模式，打开下一个文件又被改回去。
+
+**拼回会规整分隔符**：`joinTags` 统一用 `", "`。实测 dagasi 5682 次分隔符
+100% 是 `", "`，所以不改内容；但若原文件有 `,,` 会被规整掉。这是可接受的，
+tags 格式本身要求 `", "`。
+
+**tag 的中文查询要试多个键**：词库的键是**小写下划线**（`long_hair`），字幕里是
+**空格**且可能大写（`Long Hair`）。直接拿原文查几乎必然落空——实测 dagasi 5859 个
+tag 实例，只查原文命中 0%，试 `tagLookupKeys()` 给的几种写法才到 84%。
+转义括号（`shimaidon \(sex\)`）还要额外去掉反斜杠。
+
+**中文挂在 chip 的独立 span 上，不能拼进 `.tag-chip-label`**：那个 button 的
+`textContent` 是 tag 原文，`selectTag` / `applyTagGloss` 都靠它做定位校验，
+混进中文就对不上了。同义译名（`|` 分隔）只显示第一个，完整列表放 tooltip。
+
+**机翻结果等于原文时不算译文**（`dagasi → dagasi`）。专有名词机翻会原样返回，
+当成中文显示比留空更让人困惑。见 `isSameAsSource()`。
 
 ---
 
@@ -183,8 +292,8 @@ ComfyUI 会把 `WEB_DIRECTORY` 下**每个 `*.js`** 注入前端执行。所以�
 ```
 1. 读相关文件的现有注释 —— 大部分坑都写在注释里了，别再踩一次
 2. 改代码
-3. node --check editor/app.js        （改了前端时）
-4. 跑五套测试
+3. node --check editor/core.js editor/app.js   （改了前端时，两个都要）
+4. 跑六套测试
 5. 需要真机验证的，提醒用户重启 ComfyUI，然后自己用 curl / 浏览器验
 6. 清理测试产物（数据集里的临时 .txt/.png/.bak/.caption_history）
 7. git commit（中文 commit message，说明「为什么」而不只是「改了什么」）
@@ -222,8 +331,8 @@ git ls-files | grep -Ei 'baidu_config|editor_config|translation_cache|thumb_cach
 # ④ 密钥从未进过历史
 git log --all --oneline -- baidu_config.json    # 空
 
-# ⑤ 五套测试全绿（在 dev 上跑）
-for t in test_editor test_routes test_tagdict test_history; do
+# ⑤ 六套测试全绿（在 dev 上跑）
+for t in test_editor test_routes test_tagdict test_history test_favorites; do
   .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/$t.py | tail -1
 done
 node custom_nodes/ComfyUI-caption-dataset/test_editor_frontend.js | tail -1
@@ -290,7 +399,10 @@ curl -s http://127.0.0.1:8188/caption-editor/api/tags/info
   共享缓存会让重复句子不重复计费，但 UI 上没有批量入口。
 - **「只看待标注」筛选**：灯能看出状态，但没有一键过滤。
 - **`.bak` 会在数据集目录里堆积**：目前只有单个还原，没有「清理全部」。
-- **完整 Tag 分块编辑器**（WebUI 那种按逗号切 + 权重 + 拖拽重排）：
-  本机数据集多是完整英文句子，按逗号切会切成半截，所以只做了词库辅助。
-  如果将来有 tag 风格数据集（kiel_v2 / ralsei_v2）需要，再单独立项。
+- **Tag 模式还没做的**（见 `docs/superpowers/specs/2026-11-25-tag-review-mode-design.md`）：
+  - **拖拽重排**：现在靠浮条 `←` `→` `置顶` 三个按钮。密集 chip 布局里拖拽目标太小，
+    留到实际用下来觉得别扭再加。
+  - **权重语法**（`:1.2`、`(x)1.2`）和 **`[]`/`{}` 嵌套**：实测 dagasi 177 张里 0 张用到，
+    没实现。真出现时 `splitTags` 纯逗号切会切坏，届时再补解析。
+  - **批量操作**：仍是一张一张审。
 - **没有 CI**：测试靠手动跑。改完务必自己跑一遍。

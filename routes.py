@@ -28,6 +28,7 @@ from . import translate as tr
 from . import tagdict as td
 from . import history as hist
 from . import difftext as dt
+from . import favorites as fav
 from .nodes import IMAGE_EXTS
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -37,6 +38,7 @@ PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 EDITOR_DIR = os.path.join(PLUGIN_DIR, "editor")
 CONFIG_FILE = os.path.join(PLUGIN_DIR, "editor_config.json")
 CACHE_FILE = os.path.join(PLUGIN_DIR, "translation_cache.jsonl")
+FAVORITES_FILE = os.path.join(PLUGIN_DIR, "favorites.json")
 
 ROUTE_PREFIX = "/caption-editor"
 
@@ -177,7 +179,11 @@ async def api_config(request):
         "recent_roots": recent,
         "baidu_configured": configured,
         "baidu_has_creds": bool(app_id and secret),
-        "baidu_app_id": app_id[:4] + "***" if app_id else "",
+        # 绝不返回 APP ID 的任何片段，哪怕是 "2026***"。
+        # 曾经返回过遮罩值，前端把它填进输入框，用户点保存时就把这串带星号的
+        # 假值写回了 baidu_config.json —— 真实凭据被静默覆盖。
+        # 界面上只需要知道"有没有存"，所以只给布尔和长度。
+        "baidu_has_app_id": bool(app_id),
         "baidu_app_id_len": len(app_id),
         "has_secret": bool(secret),
         "cache_entries": len(_get_cache()._data),
@@ -230,6 +236,138 @@ async def api_tags_info(request):
     return web.json_response({"size": td.DICT.size})
 
 
+# --------------------------------------------------------------------------- #
+# 词汇收藏夹
+#
+# 收藏跨数据集共享，所以这里不接 root。文本是用户选中的英文词/短语，
+# 只影响替换框里的候选，不会写回字幕文件。
+#
+# 每条收藏还带一句中文。英文才是要插进字幕的内容，中文是给人看的：
+# 列表里不写中文的话，几十个收藏词根本认不出哪条是哪条。
+# --------------------------------------------------------------------------- #
+
+# 一次补多少条缺中文的收藏。旧数据没有 zh 字段，加载时补；
+# 上限存在的意义是别让一次请求把整份收藏都送去机器翻译（按字数计费）。
+FAVORITE_GLOSS_BATCH = 8
+# 查不到中文的收藏键。进程内记忆，重启后清空（届时会再试一次，也算合理）。
+_GLOSS_FAILED: set[str] = set()
+
+
+async def _favorite_zh(text: str, allow_translate: bool = True) -> str:
+    """收藏词的中文：先查 Danbooru 词库，查不到再用机器翻译。
+
+    词库命中的中文是人工整理的 tag 译名，比机翻准；而且命中时不用调外部
+    API，省一次计费。短语（"long hair, blue eyes"）几乎不会命中词库，
+    自然落到机翻那条路。
+
+    allow_translate=False 只查本地词库：新增收藏时走这条，接口可以立刻返回，
+    机翻留给后台补全（见 api_favorite_gloss）。否则右键收藏一个生僻词，
+    用户要盯着按钮等一次网络往返。
+    """
+    name = str(text or "").strip()
+    if not name:
+        return ""
+
+    # 词库的键是下划线形式（long_hair），而字幕里是空格。两种都试一次：
+    # "long hair" 命中 long_hair 的中文比机翻准，还免费。
+    for candidate in (name, name.replace(" ", "_")):
+        hit = td.DICT.get(candidate)
+        if hit and hit.get("zh"):
+            return fav.display_zh(hit["zh"])
+
+    if not allow_translate:
+        return ""
+
+    app_id, secret = tr.load_credentials(PLUGIN_DIR)
+    if not app_id or not secret:
+        return ""
+    try:
+        results = await tr.translate_sentences(
+            [name], app_id, secret, _get_cache(), from_lang="en", to_lang="zh")
+    except Exception:  # noqa: BLE001 - 中文只是展示用，取不到不该让收藏失败
+        return ""
+    row = results[0] if results else None
+    return fav.display_zh(row.get("translated") or "") if row else ""
+
+
+async def api_favorites(request):
+    items = fav.list_items(FAVORITES_FILE)
+    return web.json_response({"items": items, "total": len(items)})
+
+
+async def api_favorite_add(request):
+    body = await request.json()
+    text = str(body.get("text") or "")
+    # 前端已经查过词义时可以直接带上中文，省一次外部调用
+    zh = fav.display_zh(body.get("zh"))
+    try:
+        if not zh:
+            # 新增时只查本地词库，机翻交给 /favorites/gloss 在后台补
+            zh = await _favorite_zh(text, allow_translate=False)
+        item, created = fav.add(FAVORITES_FILE, text, zh=zh)
+    except (TypeError, ValueError) as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=400)
+    except OSError as e:
+        return web.json_response({"ok": False, "error": f"保存收藏失败: {e}"},
+                                 status=500)
+    return web.json_response({"ok": True, "created": created, "item": item})
+
+
+async def api_favorite_gloss(request):
+    """给缺中文的老收藏补上中文，一次最多 FAVORITE_GLOSS_BATCH 条。
+
+    老版本只存英文，文件里没有 zh 字段。补全放在加载时做：用户看到的是
+    一份完整的中文列表，不需要自己挨个点。
+
+    查不到中文的键记进 _GLOSS_FAILED（进程内），后续调用跳过它——
+    否则每次加载都会把同 8 条送去机翻，而排在后面的收藏永远轮不到。
+    """
+    items = fav.list_items(FAVORITES_FILE)
+    missing = [row for row in items
+               if not row.get("zh") and row["key"] not in _GLOSS_FAILED]
+    missing = missing[:FAVORITE_GLOSS_BATCH]
+    filled = 0
+    for row in missing:
+        gloss = await _favorite_zh(row["text"])
+        if gloss and fav.fill_gloss(FAVORITES_FILE, row["text"], gloss):
+            filled += 1
+        else:
+            _GLOSS_FAILED.add(row["key"])
+    items = fav.list_items(FAVORITES_FILE)
+    return web.json_response({"ok": True, "items": items, "filled": filled,
+                              "remaining": sum(1 for r in items
+                                               if not r.get("zh")
+                                               and r["key"] not in _GLOSS_FAILED)})
+
+
+async def api_favorite_remove(request):
+    body = await request.json()
+    text = str(body.get("text") or "")
+    if not fav.key(text):
+        return web.json_response({"ok": False, "error": "缺少收藏内容"}, status=400)
+    try:
+        removed = fav.remove(FAVORITES_FILE, text)
+    except OSError as e:
+        return web.json_response({"ok": False, "error": f"保存收藏失败: {e}"},
+                                 status=500)
+    return web.json_response({"ok": True, "removed": removed})
+
+
+async def api_favorite_use(request):
+    body = await request.json()
+    text = str(body.get("text") or "")
+    if not fav.key(text):
+        return web.json_response({"ok": False, "error": "缺少收藏内容"}, status=400)
+    try:
+        item = fav.touch(FAVORITES_FILE, text)
+    except OSError as e:
+        return web.json_response({"ok": False, "error": f"保存收藏失败: {e}"},
+                                 status=500)
+    if item is None:
+        return web.json_response({"ok": False, "error": "收藏不存在"}, status=404)
+    return web.json_response({"ok": True, "item": item})
+
+
 async def api_save_config(request):
     body = await request.json()
     cfg = _load_config()
@@ -245,15 +383,30 @@ async def api_save_config(request):
 
     app_id = str(body.get("app_id") or "").strip()
     secret = str(body.get("secret_key") or "").strip()
+    # 遮罩值绝不能落盘。前端曾经把 "2026***" 填进输入框并回传，真实凭据被
+    # 静默覆盖。现在前端不再回填，但这里再挡一次：带 '*' 的当成"没填"，
+    # 保留原有值。宁可让用户重新贴一次，也不能把凭据写坏。
+    if "*" in app_id:
+        app_id = ""
+    if "*" in secret:
+        secret = ""
     if app_id or secret:
         old_id, old_secret = tr.load_credentials(PLUGIN_DIR)
         tr.save_credentials(PLUGIN_DIR,
                             app_id or old_id,
                             secret or old_secret)
 
+    # 保存后前端要用这些字段刷新 placeholder 和「位数不足」提示，
+    # 所以和 GET /config 返回同一组凭据状态（仍然只给布尔和长度）。
+    app_id, secret = tr.load_credentials(PLUGIN_DIR)
     return web.json_response({"ok": True, "config": {
         "root": cfg.get("root", ""),
         "recent_roots": cfg.get("recent_roots", []),
+        "baidu_configured": tr.credentials_look_valid(app_id, secret),
+        "baidu_has_creds": bool(app_id and secret),
+        "baidu_has_app_id": bool(app_id),
+        "baidu_app_id_len": len(app_id),
+        "has_secret": bool(secret),
     }})
 
 
@@ -1092,6 +1245,11 @@ ROUTES = [
     ("GET", "/caption-editor/api/tags/search", api_tags_search),
     ("GET", "/caption-editor/api/tags/lookup", api_tags_lookup),
     ("GET", "/caption-editor/api/tags/info", api_tags_info),
+    ("GET", "/caption-editor/api/favorites", api_favorites),
+    ("POST", "/caption-editor/api/favorites/add", api_favorite_add),
+    ("POST", "/caption-editor/api/favorites/gloss", api_favorite_gloss),
+    ("POST", "/caption-editor/api/favorites/remove", api_favorite_remove),
+    ("POST", "/caption-editor/api/favorites/use", api_favorite_use),
     ("GET", "/caption-editor/api/list", api_list),
     # 以文搜图：就地过滤文件列表用
     ("GET", "/caption-editor/api/search", api_search),

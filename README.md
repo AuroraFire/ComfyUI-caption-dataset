@@ -39,7 +39,13 @@
   - `force=true`（「重翻」）跳过缓存并把新结果写回
 - 译文**不写回 `.txt`**，字幕文件只存英文，中文纯粹是校对辅助
 
-凭据存在 `baidu_config.json`（已 gitignore），API 只返回是否已配置，不返回密钥。
+凭据存在 `baidu_config.json`（已 gitignore），API **只返回「有没有存、存了几位」**，
+不返回 APP ID 或密钥的任何片段。
+
+设置页的两个凭据输入框都遵循同一条规矩：**留空 = 不改**。输入框里显示的
+是「已配置 17 位（留空 = 不改）」这样的提示，不是真实值——把真实值或部分
+打码的值填进输入框，一旦点保存就会把它当成新凭据写回文件。后端也会拒绝
+任何带 `*` 的值（当成没填），双保险。
 
 ## 词库（`tagdict.py` + `data/`）
 
@@ -64,8 +70,78 @@ GET /caption-editor/api/tags/lookup?name=boobs        # 单条精确 + 别名解
 GET /caption-editor/api/tags/info                     # 词库规模
 ```
 
-**只用于散文式字幕的用词辅助**，不是 WebUI 那种按逗号切 tag 的分块编辑器：
-本机数据集多数是完整英文句子（kambo_v2 60/60 全是散文），按逗号切会切成半截句子。
+**散文数据集用词库辅助；tag 堆砌数据集用下面的 Tag 模式。**
+
+## Tag 审阅模式
+
+dagasi 那类数据集是整行逗号分隔的 tag（`dagasi, 2girls, pussy, ...`，平均 51 个）。
+散文视图会把整行当成一句话、译成一锅粥，所以有专门的审阅模式。
+
+工具栏中间那个 **「Tag 模式」** 按钮切换。**打开文件时按内容自动判断**：
+逗号块里短块（≤4 词）占 80% 以上就是 tag 堆砌，自动进 tag 模式；否则保持逐句对照。
+手动切过之后就以手动为准，自动识别不再覆盖——否则你切了模式，换个文件又被改回去。
+
+进入后每个 tag 是一个 chip：
+
+```
+┌ 1      78 个 tag                          [+ 新增] ┐
+│ [dagasi ×] [multiple girls ×] [2girls ×] [pussy ×] │
+│ [animal ears ×] [furry female ×] [anus ×] …        │
+└────────────────────────────────────────────────────┘
+```
+
+- **点 chip** 选中，浮条给出 `☆ 收藏` / `←` `→` `置顶` 重排 / `替换为…` / `删除`
+- **点 × 直接删**，不用先选中
+- **`+ 新增`** 在行尾追加一个 tag，可以打中文查英文候选
+- 首尾的 `←` / `顶` / `→` 会置灰，不会点了没反应
+- 重排、删除、新增全部可撤销
+
+### 中文释义
+
+每个 chip 里英文右边直接显示中文（`[breasts 乳房 ×]`），**进 tag 模式就自动补**，
+不用点任何按钮。
+
+来源是本地 Danbooru 词库，覆盖 dagasi 的 **95%**（78 个 tag 里 74 个）。
+词库一个词条可能有多个同义译名（`spread legs` → 张开腿|M字张腿|桃色蹲姿|V字张腿），
+chip 上只显示第一个，鼠标悬停能看到完整的。
+
+词库查不到的（画师名 `dagasi`、组合词 `furry with furry`）默认空着。工具栏的
+**「机翻补全」** 打开后会用百度翻译补上——注意这是按字数计费的，一行几十个 tag
+会攒出真金白银的调用，所以默认关闭。机翻把专有名词原样吐回来时（`dagasi → dagasi`）
+不当成译文，仍然留空。
+
+tag 模式下工具栏的「翻译本图 / 重翻」会变成 **「补中文 / 重查」**——它们做的是
+查 tag 中文，不是整行机翻（65 个 tag 翻成一段是糊的，没意义）。
+
+**磁盘格式一个字符都不变。** 整行原文始终存在 `state.sentences` 里，tag 数组只是
+渲染时的临时视图，保存时按原样拼回。所以 `seps` 保真、版本历史、撤销全部照旧。
+
+已知限制：不解析权重语法（`:1.2`）和 `[]`/`{}` 嵌套——实测 dagasi 177 张里 0 张用到。
+不支持拖拽重排，靠浮条按钮移动。
+
+详细设计与取舍见 [设计文档](docs/superpowers/specs/2026-11-25-tag-review-mode-design.md)。
+
+## 词汇收藏夹
+
+有两处入口，共用同一份数据：
+
+- **工具栏「单词收藏夹」**：独立面板，只浏览/检索。点词**复制英文**，× 移除
+- **替换弹窗里那块**：选词后点浮动条的 ☆ 打开，点收藏词**填入替换框**
+
+共同的规则：
+
+- 选中词/短语后点浮动条的 ☆；弹窗里的原词、候选词和输入框英文也能收藏
+- **候选词和英文原词支持右键直接收藏**；左键仍是填入替换框/选中
+- 短语保留中间标点和原始空格，不包含最后一个词后面的标点
+- **每条收藏都带中文释义**：列表里英文下面显示一行中文，搜索也能用中文
+  （记得「那个词是『头发』」但拼不出来时，直接搜「头发」）
+- 中文来源：Danbooru 词库命中就用它的人工译名，查不到再走机器翻译
+- 收藏按最近使用排序；两处都支持搜索，× 可以移除单条
+- 收藏存在 `favorites.json`（已 gitignore），不随数据集目录移动
+
+`favorites.json` 里每条形如 `{"text": "long hair", "zh": "长头发", ...}`。
+老版本存的收藏没有 `zh` 字段，加载收藏夹时会在后台分批补上（每次最多 8 条，
+补不到中文的保持为空，不会反复重试）。
 
 ## 以文搜图（`/api/search`）
 
@@ -170,6 +246,7 @@ POST /caption-editor/api/reveal  {path: "<已在配置里>", stem?: "001.png"}
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_routes.py
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_tagdict.py
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_history.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_favorites.py
 
 # 前端纯逻辑（node vm + DOM 打桩，不起 ComfyUI、不用真浏览器）
 node custom_nodes/ComfyUI-caption-dataset/test_editor_frontend.js
@@ -177,11 +254,23 @@ node custom_nodes/ComfyUI-caption-dataset/test_editor_frontend.js
 
 `test_editor.py` 覆盖切句、**分隔符保真**、缓存、百度签名、HTTP 错误路径、缓存管理；
 `test_routes.py` 覆盖路径越界防护、字幕读写、`seps` 往返、`.bak` 语义与还原、
-译文管理接口、导出格式、以文搜图、`/reveal` 路径白名单、**版本历史三接口**；
+译文管理接口、导出格式、以文搜图、`/reveal` 路径白名单、**版本历史三接口**、
+**收藏夹接口与中文补全**；
 `test_tagdict.py` 覆盖词库加载、前缀搜索、中文搜索、别名解析、中文覆盖率、边界；
 `test_history.py` 覆盖历史写入去重、容量裁剪、stem 越界防护、`.bak` 视图、
 行级/词级 diff、CRLF 归一；
-`test_editor_frontend.js` 覆盖词干归一、搜索过滤、状态灯、XSS 回归、`joinSentences`。
+`test_favorites.py` 覆盖收藏去重、首次文本保留、中文释义（含老数据补全不覆盖已有）、
+使用排序、删除、损坏文件降级；
+`test_editor_frontend.js` 覆盖词干归一、搜索过滤、状态灯、XSS 回归、`joinSentences`、
+跨句选词清理、收藏列表的中文显示与中文搜索、独立收藏夹面板、
+Tag 切分与拼回（含转义括号）、tag 模式自动识别、tag 重排边界。
+
+前端代码分两个文件，测试按 `index.html` 的同样顺序加载，共享一个沙箱：
+
+| 文件 | 内容 | 特点 |
+|---|---|---|
+| `editor/core.js` | 切句/拼接、词区间、替换、路径压缩、收藏键 | 纯函数：无 DOM、不读 `state`、不异步 |
+| `editor/app.js` | 其余全部前端逻辑 | 状态、渲染、事件、网络 |
 
 Python 各套用假 client，不联网、不消耗百度额度；`test_tagdict.py` 只读本地 CSV。
 

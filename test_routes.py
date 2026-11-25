@@ -39,7 +39,7 @@ pkg = types.ModuleType("cdpack")
 pkg.__path__ = [HERE]
 sys.modules["cdpack"] = pkg
 
-for name in ("nodes", "translate", "tagdict", "history", "difftext", "routes"):
+for name in ("nodes", "translate", "tagdict", "history", "difftext", "favorites", "routes"):
     spec = importlib.util.spec_from_file_location(f"cdpack.{name}",
                                                  os.path.join(HERE, f"{name}.py"))
     mod = importlib.util.module_from_spec(spec)
@@ -96,7 +96,12 @@ check("页面路由存在", "/caption-editor" in paths)
 check("静态资源路由存在", "/caption-editor/web/{name:.+}" in paths)
 for need in ("/caption-editor/api/config", "/caption-editor/api/list",
              "/caption-editor/api/image", "/caption-editor/api/caption",
-             "/caption-editor/api/translate", "/caption-editor/api/browse"):
+             "/caption-editor/api/translate", "/caption-editor/api/browse",
+             "/caption-editor/api/favorites",
+             "/caption-editor/api/favorites/add",
+             "/caption-editor/api/favorites/gloss",
+             "/caption-editor/api/favorites/remove",
+             "/caption-editor/api/favorites/use"):
     check(f"接口 {need}", need in paths)
 
 methods = {(m, p) for m, p, _ in ROUTES}
@@ -516,6 +521,12 @@ try:
     check("返回 200", status == 200, str(status))
     check("不含明文字段 secret_key", "secret_key" not in blob, blob[:150])
     check("仅返回是否已配置", "baidu_configured" in body, blob[:150])
+    # 绝不返回 APP ID 的任何片段。曾经返回 "2026***"，前端回填后保存
+    # 就把那串假值写进了 baidu_config.json，真实凭据被静默覆盖。
+    check("不含带星号的遮罩值", "*" not in blob, blob[:200])
+    check("不返回 baidu_app_id 字段", "baidu_app_id" not in body, blob[:200])
+    check("只给 has_app_id 布尔", isinstance(body.get("baidu_has_app_id"), bool),
+          str(body.get("baidu_has_app_id")))
 
     # 历史目录里的死链接要滤掉：点已删除的目录只会得到 404
     print("   最近目录过滤")
@@ -533,6 +544,44 @@ try:
     check("空凭据不算配置", not tr.credentials_look_valid("", ""))
     check("只有 app_id 不算配置", not tr.credentials_look_valid("1234567890123456", ""))
     check("只有密钥不算配置", not tr.credentials_look_valid("", "a" * 32))
+
+    print("   回归：遮罩值不得落盘")
+    # 前端曾经把 "2026***" 填进输入框，保存时整串回传，真实 APP ID 被覆盖成
+    # 7 位假值。现在前端不回填，后端也必须再挡一次：带 '*' 的当"没填"。
+    #
+    # 用临时目录，绝不碰真实的 baidu_config.json —— 那里有真密钥。
+    cred_dir = os.path.join(tmp, "credtest")
+    os.makedirs(cred_dir, exist_ok=True)
+    plugin_backup = routes.PLUGIN_DIR
+    try:
+        routes.PLUGIN_DIR = cred_dir
+        tr.save_credentials(cred_dir, "20260930002693499", "real-secret-value")
+
+        call(routes.api_save_config,
+             FakeRequest(body={"app_id": "2026***", "secret_key": ""}))
+        got_id, got_secret = tr.load_credentials(cred_dir)
+        check("带星号的 app_id 不覆盖真实值",
+              got_id == "20260930002693499", repr(got_id))
+        check("带星号时密钥保持原样", got_secret == "real-secret-value",
+              repr(got_secret))
+
+        call(routes.api_save_config,
+             FakeRequest(body={"app_id": "", "secret_key": "sec***"}))
+        got_id, got_secret = tr.load_credentials(cred_dir)
+        check("带星号的密钥也不覆盖", got_secret == "real-secret-value",
+              repr(got_secret))
+        check("空 app_id 保留原值", got_id == "20260930002693499", repr(got_id))
+
+        # 保存接口的返回也不能带星号（前端要拿它刷新 placeholder）
+        status, body, err = call(routes.api_save_config, FakeRequest(body={}))
+        check("保存返回不含星号",
+              status == 200 and "*" not in json.dumps(body, ensure_ascii=False),
+              str(body)[:200])
+        check("保存返回带上凭据状态字段",
+              isinstance(body.get("config", {}).get("baidu_has_app_id"), bool),
+              str(body.get("config")))
+    finally:
+        routes.PLUGIN_DIR = plugin_backup
 
     print("\n10. 以文搜图")
 
@@ -800,6 +849,147 @@ try:
     }))
     check("uid='bak' 能定位初始版本",
           st == 200 and body.get("ok"), f"{st} {err}")
+
+    print("\n12. 词汇收藏夹接口")
+
+    fav_backup = routes.FAVORITES_FILE
+    routes.FAVORITES_FILE = os.path.join(tmp, "favorites.json")
+    # 收藏时会去查中文（词库 / 百度翻译）。测试必须打桩，否则真的会发网络请求，
+    # 而且本机 baidu_config.json 里有真密钥。
+    zh_backup = routes._favorite_zh
+    GLOSSES = {"Long   Hair": "长头发"}
+
+    async def fake_zh(text, allow_translate=True):
+        return fav_mod.display_zh(GLOSSES.get(str(text).strip(), ""))
+
+    routes._favorite_zh = fake_zh
+    fav_mod = sys.modules["cdpack.favorites"]
+    try:
+        st, body, err = call(routes.api_favorites, FakeRequest())
+        check("空收藏夹 200", st == 200 and body.get("items") == [],
+              f"{st} {body}")
+
+        st, body, err = call(routes.api_favorite_add,
+                             FakeRequest(body={"text": "  Long   Hair  "}))
+        check("新增收藏 200", st == 200 and body.get("ok"), f"{st} {err}")
+        check("新增标记 created", body.get("created") is True, str(body))
+        check("收藏保留内部空格", body["item"]["text"] == "Long   Hair",
+              repr(body["item"]["text"]))
+        check("新增时带上中文", body["item"]["zh"] == "长头发",
+              repr(body["item"].get("zh")))
+
+        st, body, err = call(routes.api_favorite_add,
+                             FakeRequest(body={"text": "long hair"}))
+        check("重复收藏不新增", st == 200 and body.get("created") is False,
+              f"{st} {body}")
+        check("重复时保留首次文本", body["item"]["text"] == "Long   Hair",
+              repr(body["item"]["text"]))
+
+        st, body, err = call(routes.api_favorites, FakeRequest())
+        check("列表只有一条", st == 200 and body.get("total") == 1, str(body))
+
+        st, body, err = call(routes.api_favorite_use,
+                             FakeRequest(body={"text": "LONG HAIR"}))
+        check("标记使用 200", st == 200 and body.get("ok"), f"{st} {err}")
+        check("使用次数加一", body["item"]["uses"] == 1, str(body))
+
+        st, body, err = call(routes.api_favorite_remove,
+                             FakeRequest(body={"text": " long   hair "}))
+        check("删除收藏 200", st == 200 and body.get("removed") == 1,
+              f"{st} {body}")
+
+        st, body, err = call(routes.api_favorites, FakeRequest())
+        check("删除后为空", st == 200 and body.get("total") == 0, str(body))
+
+        st, body, err = call(routes.api_favorite_add,
+                             FakeRequest(body={"text": "   "}))
+        check("空收藏报 400", st == 400, f"{st} {body}")
+
+        st, body, err = call(routes.api_favorite_use,
+                             FakeRequest(body={"text": "missing"}))
+        check("使用不存在的收藏报 404", st == 404, f"{st} {body}")
+
+        print("\n12b. 收藏中文释义")
+
+        # 新增收藏只查本地词库，不能在请求里等一次机翻
+        translate_flags = []
+
+        async def track_zh(text, allow_translate=True):
+            translate_flags.append(allow_translate)
+            return GLOSSES.get(str(text).strip(), "")
+
+        routes._favorite_zh = track_zh
+        st, body, err = call(routes.api_favorite_add,
+                             FakeRequest(body={"text": "womb"}))
+        check("后端查不到中文时存空", st == 200 and body["item"]["zh"] == "",
+              repr(body.get("item", {}).get("zh")))
+        check("新增收藏不触发机翻", translate_flags == [False],
+              str(translate_flags))
+
+        # 老数据：直接写一个没有 zh 字段的文件，模拟升级前的收藏
+        with open(routes.FAVORITES_FILE, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "items": [
+                {"text": "womb", "created": 1, "last_used": 1, "uses": 0}]}, f)
+
+        async def gloss_womb(text, allow_translate=True):
+            return "子宫" if str(text).strip() == "womb" else ""
+
+        routes._favorite_zh = gloss_womb
+        st, body, err = call(routes.api_favorite_gloss, FakeRequest())
+        check("补全接口 200", st == 200 and body.get("ok"), f"{st} {err}")
+        check("补上了 1 条", body.get("filled") == 1, str(body.get("filled")))
+        check("返回补后的中文", body["items"][0]["zh"] == "子宫",
+              repr(body["items"][0].get("zh")))
+        check("补全不改展示文本", body["items"][0]["text"] == "womb",
+              repr(body["items"][0]["text"]))
+
+        st, body, err = call(routes.api_favorite_gloss, FakeRequest())
+        check("已经补齐时不再重复补", body.get("filled") == 0,
+              str(body.get("filled")))
+
+        # 查不到中文的条目要记住跳过，否则每次都把同一批送去机翻，
+        # 排在后面的收藏永远轮不到
+        with open(routes.FAVORITES_FILE, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "items": [
+                {"text": "nozh_one", "created": 1, "last_used": 3, "uses": 0},
+                {"text": "nozh_two", "created": 1, "last_used": 2, "uses": 0},
+                {"text": "womb", "created": 1, "last_used": 1, "uses": 0}]}, f)
+        tried = []
+
+        async def picky_zh(text, allow_translate=True):
+            tried.append(text)
+            return "子宫" if str(text).strip() == "womb" else ""
+
+        routes._favorite_zh = picky_zh
+        routes._GLOSS_FAILED.clear()
+        st, body, err = call(routes.api_favorite_gloss, FakeRequest())
+        check("跳过查不到的条目后仍补上能查的", body.get("filled") == 1,
+              str(body.get("filled")))
+        check("记下了 2 条查不到", len(routes._GLOSS_FAILED) == 2,
+              str(routes._GLOSS_FAILED))
+        tried.clear()
+        st, body, err = call(routes.api_favorite_gloss, FakeRequest())
+        check("查不到的条目不会被反复送机翻", tried == [], str(tried))
+        check("剩余数量如实上报", body.get("remaining") == 0,
+              str(body.get("remaining")))
+        routes._GLOSS_FAILED.clear()
+
+        # 前端已经知道中文时直接传过来，后端不该再调用解析
+        calls = []
+
+        async def counting_zh(text, allow_translate=True):
+            calls.append(text)
+            return "不该被调用"
+
+        routes._favorite_zh = counting_zh
+        st, body, err = call(routes.api_favorite_add,
+                             FakeRequest(body={"text": "ahoge", "zh": "呆毛"}))
+        check("带上中文时直接用", body["item"]["zh"] == "呆毛",
+              repr(body["item"].get("zh")))
+        check("带上中文时不查词库/翻译", calls == [], str(calls))
+    finally:
+        routes.FAVORITES_FILE = fav_backup
+        routes._favorite_zh = zh_backup
 
 finally:
     shutil.rmtree(tmp, ignore_errors=True)

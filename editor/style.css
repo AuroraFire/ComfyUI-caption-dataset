@@ -747,6 +747,73 @@ textarea.zh-hit {
   font-size: 11px;
 }
 
+/* 收藏夹：列表限高，数量多时滚动；每行右侧留一个明确的移除按钮。
+ * 不用纯悬停操作——列表本身会滚动，悬停目标会跑。 */
+.favorite-search {
+  margin-bottom: .35rem;
+}
+
+.favorite-list {
+  max-height: 8.5rem;
+  overflow-y: auto;
+  padding: 1px;
+}
+
+/* 独立收藏夹面板：弹窗比替换框高得多，8.5rem 会挤成一小条。
+ * 用视口高度算，保证长列表能滚但不会把弹窗撑出屏幕。 */
+.favorite-list-wide {
+  max-height: min(60vh, 24rem);
+  margin-top: .5rem;
+}
+
+.favorite-list-wide .favorite-use {
+  max-width: 100%;
+}
+
+.favorite-row {
+  display: inline-flex;
+  align-items: stretch;
+  margin: 0 .35rem .35rem 0;
+  min-width: 0;
+}
+
+.favorite-use {
+  border-radius: 999px 0 0 999px !important;
+  border-right: 0 !important;
+  max-width: 18rem;
+  text-align: left;
+  white-space: normal;
+  word-break: break-word;
+}
+
+/* 收藏词后面的中文释义。和候选词里的 .chip-zh 同一套观感，
+ * 但收藏条目可能很长（整句短语），所以允许换行并单独给个上边距。 */
+.favorite-use .chip-zh {
+  display: block;
+  margin: .1rem 0 0;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--ce-zh-text);
+  opacity: .85;
+}
+
+.favorite-remove {
+  padding: 0 .45rem;
+  border: 1px solid var(--ce-border-strong);
+  border-left: 0;
+  border-radius: 0 999px 999px 0;
+  background: var(--ce-panel-bg);
+  color: var(--ce-muted);
+  font-size: 13px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.favorite-remove:hover {
+  border-color: #dc3545;
+  color: #dc3545;
+}
+
 /* 等价写法提示 */
 .suggest-aliases {
   margin-top: .3rem;
@@ -1291,5 +1358,164 @@ textarea.zh-hit {
 
   .history-diff {
     max-height: 34vh;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Tag 审阅模式                                                        */
+/*                                                                     */
+/* chip 流而不是表格：dagasi 平均 51 个 tag、最多 110 个，表格每行一个     */
+/* 会滚很久，而且看不出 tag 堆砌的原貌。chip 用 flex-wrap 自然铺开。       */
+/* ------------------------------------------------------------------ */
+
+.tag-pair {
+  padding: .35rem .45rem .45rem;
+}
+
+.tag-head {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  margin-bottom: .35rem;
+}
+
+.tag-head .idx {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--ce-idx);
+  user-select: none;
+}
+
+.tag-count {
+  font-size: 11px;
+  color: var(--ce-muted);
+  user-select: none;
+}
+
+.tag-flow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .3rem;
+  line-height: 1.9;
+}
+
+/* 一个 tag = 标签 + × 两段。中间不留缝（和收藏夹条目同一套观感），
+ * 否则密集布局里鼠标划过会出现一闪一闪的间隙。 */
+.tag-chip {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--ce-border-strong);
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--ce-panel-bg);
+  transition: border-color .1s, background-color .1s;
+}
+
+.tag-chip:hover {
+  border-color: #0d6efd;
+}
+
+/* 选中态和散文选词共用一套视觉语言（实心橙），一眼就知道"这是当前操作对象" */
+.tag-chip.picked {
+  border-color: #c85f00;
+  box-shadow: 0 0 0 1px #fd7e14;
+}
+
+.tag-chip.picked .tag-chip-label {
+  background: #fd7e14;
+  color: #fff;
+}
+
+.tag-chip-label {
+  padding: 0 .5rem;
+  border: 0;
+  background: transparent;
+  color: var(--ce-en-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.75;
+  cursor: pointer;
+  max-width: 22rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tag-chip-label:hover {
+  background: var(--ce-hover-bg);
+}
+
+.tag-chip.picked .tag-chip-label:hover {
+  background: #fd7e14;
+}
+
+.tag-chip-del {
+  padding: 0 .4rem;
+  border: 0;
+  border-left: 1px solid var(--ce-border);
+  background: transparent;
+  color: var(--ce-muted);
+  font-size: 13px;
+  line-height: 1.75;
+  cursor: pointer;
+}
+
+.tag-chip-del:hover {
+  background: #dc3545;
+  color: #fff;
+}
+
+/* 深色主题：橙色底配白字对比度不够时用更亮的橙，和词命中高亮一致 */
+[data-bs-theme="dark"] .tag-chip.picked .tag-chip-label {
+  background: #e8701a;
+  color: #1a1a1e;
+}
+
+[data-bs-theme="dark"] .tag-chip.picked {
+  border-color: #ffa94d;
+  box-shadow: 0 0 0 1px #e8701a;
+}
+
+/* tag 后面的中文释义：跟在英文右边，小一号、淡一点，主次分明。
+ *
+ * 不能拼进 .tag-chip-label 的文本——那个 button 的 textContent 是 tag 原文，
+ * selectTag / applyTagGloss 都靠它做定位校验，混进中文就对不上了。 */
+.tag-gloss {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 .45rem 0 .35rem;
+  border-left: 1px solid var(--ce-border);
+  color: var(--ce-zh-text);
+  font-family: "微软雅黑", "Microsoft YaHei", sans-serif;
+  font-size: 11px;
+  line-height: 1.75;
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: .85;
+}
+
+/* 机翻补全开关按下时给个明确的视觉状态（Bootstrap 的 .active 在
+ * btn-outline-secondary 上不够明显） */
+#btnTagGloss.active {
+  background: #0d6efd;
+  border-color: #0d6efd;
+  color: #fff;
+}
+
+[data-bs-theme="dark"] #btnTagGloss.active {
+  background: #4d8bff;
+  border-color: #4d8bff;
+  color: #10131a;
+}
+
+/* 编辑器工具栏：tag 模式多出「机翻补全」后，窄屏会把「保存」挤到第二行。
+ *
+ * 标题（英文 / 中文 逐句对照）纯装饰，最先让位；按钮一个都不能丢。
+ * 1280 宽下实测：有标题会换行，隐藏标题后单行放得下。 */
+@media (max-width: 1500px) {
+  .card-header > small.me-auto {
+    display: none;
   }
 }
