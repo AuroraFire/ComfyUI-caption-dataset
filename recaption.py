@@ -14,6 +14,7 @@ must never read stdout as the result.
 
 import base64
 import io
+import json
 import os
 import re
 import sys
@@ -58,6 +59,38 @@ MODE_PROMPTS = {
     "character": CHARACTER_PROMPT,
     "style": STYLE_PROMPT,
 }
+
+# 个性化提示词覆盖文件。默认值留在代码里（继续和 workflow 对齐、被测试锁定），
+# 这个 gitignored 文件只存「覆盖」：缺键回退默认、空串或删键 = 用默认、
+# 删文件 = 全部恢复默认。子进程每次点击都重新读它，所以改完无需重启。
+PROMPTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "recaption_prompts.json")
+
+
+def load_prompts() -> dict:
+    """Return the effective prompts: defaults overlaid with any file overrides.
+
+    Keys are "system" / "character" / "style". A present-but-empty value falls
+    back to the default too, so "恢复默认" = delete the key (or the file).
+    """
+    effective = {"system": SYSTEM_PROMPT,
+                 "character": CHARACTER_PROMPT,
+                 "style": STYLE_PROMPT}
+    if not os.path.isfile(PROMPTS_FILE):
+        return effective
+    try:
+        with open(PROMPTS_FILE, encoding="utf-8") as f:
+            overrides = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        # 覆盖文件损坏时不挡推理：退回默认，比让整个重写失败强。
+        return effective
+    if not isinstance(overrides, dict):
+        return effective
+    for key in ("system", "character", "style"):
+        val = overrides.get(key)
+        if isinstance(val, str) and val.strip():
+            effective[key] = val
+    return effective
 
 DRY_RUN_TEXT = "A goat woman stands in a stone corridor.\n\nShe wears a dark cloak."
 
@@ -384,7 +417,7 @@ def build_messages(prompt: str, image_path: str) -> list:
     """Build a llama-cpp chat message list: system + one multimodal user message."""
     b64 = base64.b64encode(load_and_resize(image_path)).decode("ascii")
     return [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": load_prompts()["system"]},
         {"role": "user", "content": [
             {"type": "text", "text": prompt},
             {"type": "image_url",
@@ -428,8 +461,8 @@ def run_recaption(image_path: str, mode: str, out_path: str, dry_run: bool = Fal
     banner lines to stdout) and runs one completion. Any model/inference error is
     printed to stderr and the process exits non-zero.
     """
-    prompt = MODE_PROMPTS.get(mode)
-    if prompt is None:
+    prompt = load_prompts().get(mode)
+    if not prompt:
         raise ValueError(
             f"未知重写模式: {mode!r}（可选: {', '.join(sorted(MODE_PROMPTS))}）"
         )

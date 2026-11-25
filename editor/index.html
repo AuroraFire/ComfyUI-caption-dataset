@@ -195,6 +195,35 @@
           <div class="cred-hint" id="credHint" hidden></div>
           <div class="form-text">凭据存在服务端 <code>baidu_config.json</code>，不会发送到浏览器。</div>
         </div>
+
+        <hr>
+
+        <div class="mb-2">
+          <div class="d-flex align-items-center mb-1">
+            <label class="form-label small fw-bold mb-0">重新描述提示词（个性化）</label>
+            <button type="button" class="btn btn-sm btn-outline-secondary ms-auto"
+                    id="btnRecaptionPromptsReset">恢复默认</button>
+          </div>
+          <div class="form-text mb-2">留空 = 用默认。改完下次点「重新描述」即生效，无需重启。</div>
+          <div class="row g-2">
+            <div class="col-md-4">
+              <label class="form-label small text-muted mb-1">系统提示词</label>
+              <textarea class="form-control form-control-sm mono" id="recaptionSystemInput"
+                        rows="4" placeholder="（默认）"></textarea>
+            </div>
+            <div class="col-md-4">
+              <label class="form-label small text-muted mb-1">人物版提示词</label>
+              <textarea class="form-control form-control-sm mono" id="recaptionCharacterInput"
+                        rows="4" placeholder="（默认）"></textarea>
+            </div>
+            <div class="col-md-4">
+              <label class="form-label small text-muted mb-1">画风版提示词</label>
+              <textarea class="form-control form-control-sm mono" id="recaptionStyleInput"
+                        rows="4" placeholder="（默认）"></textarea>
+            </div>
+          </div>
+          <div class="small text-muted" id="recaptionPromptsState"></div>
+        </div>
       </div>
       <div class="modal-footer py-1">
         <span class="small text-muted me-auto" id="settingsState"></span>

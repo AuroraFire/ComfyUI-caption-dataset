@@ -5,6 +5,7 @@
 
 import importlib.util
 import io
+import json
 import os
 import shutil
 import sys
@@ -147,6 +148,34 @@ try:
                   f"\n  recaption: {got!r}\n  caption-clean: {want!r}")
     else:
         print("  跳过一致性对比（找不到 ComfyUI-caption-clean）")
+
+    print("\n7. 提示词个性化覆盖 load_prompts")
+    # load_prompts 读 PROMPTS_FILE，缺键回退默认、空串回退默认、损坏文件回退默认。
+    prompts_backup = rec.PROMPTS_FILE
+    rec.PROMPTS_FILE = os.path.join(tmp, "prompts_override.json")
+    try:
+        # 无文件 → 全默认
+        p = rec.load_prompts()
+        check("无覆盖文件时全默认",
+              p["system"] == rec.SYSTEM_PROMPT
+              and p["character"] == rec.CHARACTER_PROMPT
+              and p["style"] == rec.STYLE_PROMPT)
+
+        # 写部分覆盖（只改 system，style 设空串应回退默认）
+        with open(rec.PROMPTS_FILE, "w", encoding="utf-8") as f:
+            json.dump({"system": "Custom system.", "style": ""}, f)
+        p = rec.load_prompts()
+        check("覆盖 system 生效", p["system"] == "Custom system.")
+        check("空串 style 回退默认", p["style"] == rec.STYLE_PROMPT)
+        check("未覆盖 character 回退默认", p["character"] == rec.CHARACTER_PROMPT)
+
+        # 损坏文件 → 全默认，不抛异常
+        with open(rec.PROMPTS_FILE, "w", encoding="utf-8") as f:
+            f.write("{ not json")
+        p = rec.load_prompts()
+        check("损坏文件回退默认", p["style"] == rec.STYLE_PROMPT)
+    finally:
+        rec.PROMPTS_FILE = prompts_backup
 
 finally:
     shutil.rmtree(tmp, ignore_errors=True)

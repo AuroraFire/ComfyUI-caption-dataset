@@ -11,6 +11,7 @@ baidu_config.json
 editor_config.json
 translation_cache.jsonl
 favorites.json
+recaption_prompts.json
 thumb_cache/
 *.bak
 *.tmp

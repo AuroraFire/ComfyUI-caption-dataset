@@ -564,6 +564,61 @@ async function applyRoot(root) {
 }
 
 /**
+ * 重新描述提示词：加载当前生效的三段（默认 + 文件覆盖后的合并结果）。
+ *
+ * 和凭据不同，提示词不是敏感信息，直接回填输入框没问题；空串 = 未覆盖 = 用默认，
+ * placeholder 标「（默认）」。
+ */
+async function loadRecaptionPrompts() {
+  try {
+    const data = await api('/recaption/prompts');
+    const p = data.prompts || {};
+    document.getElementById('recaptionSystemInput').value = p.system || '';
+    document.getElementById('recaptionCharacterInput').value = p.character || '';
+    document.getElementById('recaptionStyleInput').value = p.style || '';
+    const stateEl = document.getElementById('recaptionPromptsState');
+    if (stateEl) {
+      stateEl.textContent = data.has_custom ? '已自定义' : '全部使用默认';
+    }
+  } catch (e) {
+    toast('加载重新描述提示词失败：' + e.message, 'warning');
+  }
+}
+
+/**
+ * 保存重新描述提示词覆盖。空串 = 删键 = 回退默认，所以「恢复默认」也是走这里。
+ */
+async function saveRecaptionPrompts() {
+  const body = {
+    system: document.getElementById('recaptionSystemInput').value,
+    character: document.getElementById('recaptionCharacterInput').value,
+    style: document.getElementById('recaptionStyleInput').value,
+  };
+  const stateEl = document.getElementById('recaptionPromptsState');
+  try {
+    const data = await api('/recaption/prompts', { method: 'POST', body: JSON.stringify(body) });
+    // 后端删键后回填空串，输入框与落盘一致
+    const p = data.prompts || {};
+    document.getElementById('recaptionSystemInput').value = p.system || '';
+    document.getElementById('recaptionCharacterInput').value = p.character || '';
+    document.getElementById('recaptionStyleInput').value = p.style || '';
+    if (stateEl) stateEl.textContent = '已保存';
+    toast('提示词已保存', 'success');
+  } catch (e) {
+    if (stateEl) stateEl.textContent = '';
+    toast('保存提示词失败：' + e.message, 'danger');
+  }
+}
+
+/** 恢复默认 = 三个输入框清空后保存（空串删键 = 回退默认）。 */
+function resetRecaptionPrompts() {
+  document.getElementById('recaptionSystemInput').value = '';
+  document.getElementById('recaptionCharacterInput').value = '';
+  document.getElementById('recaptionStyleInput').value = '';
+  saveRecaptionPrompts();
+}
+
+/**
  * 百度凭据「明显异常」检查 —— 实现在 core.js（checkBaiduCredentials / BAIDU_MIN_LEN）。
  * 这里原本有一份拷贝，抽走是为了让「长度下限」只有一处定义；
  * 上面那段踩坑教训也一起挪到了 core.js。
@@ -3453,8 +3508,10 @@ function pathJoin(base, name) {
 function bindEvents() {
   document.getElementById('btnSettings').onclick = () => {
     document.getElementById('settingsState').textContent = '';
+    loadRecaptionPrompts();
   };
   document.getElementById('btnSaveSettings').onclick = saveSettings;
+  document.getElementById('btnRecaptionPromptsReset').onclick = resetRecaptionPrompts;
 
   document.getElementById('btnBrowse').onclick = () => {
     const start = document.getElementById('rootInput').value.trim();

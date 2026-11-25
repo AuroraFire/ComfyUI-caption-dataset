@@ -1073,6 +1073,40 @@ try:
     finally:
         routes._run_recaption_subprocess = orig_recaption
 
+    print("\n14. 重新描述提示词（个性化覆盖）")
+
+    prompts_backup = routes.RECAPTION_PROMPTS_FILE
+    # 测试用临时文件，绝不碰真实 recaption_prompts.json
+    routes.RECAPTION_PROMPTS_FILE = os.path.join(tmp, "recap_prompts_test.json")
+    try:
+        # 未配置时返回全空 + has_custom=False
+        st, body, err = call(routes.api_recaption_prompts_get, FakeRequest())
+        check("GET 未配置返回全空", st == 200 and body.get("ok")
+              and body.get("prompts", {}).get("style") == "", str(body))
+        check("未配置 has_custom=False", body.get("has_custom") is False, str(body))
+
+        # 保存部分键（只改 style）
+        st, body, err = call(routes.api_recaption_prompts_save,
+                             FakeRequest(body={"style": "Custom style prompt."}))
+        check("POST 部分键 200", st == 200 and body.get("ok"), f"{st} {err}")
+        check("保存后 has_custom=True", body.get("has_custom") is True, str(body))
+
+        # GET 反映覆盖
+        st, body, err = call(routes.api_recaption_prompts_get, FakeRequest())
+        check("GET 反映覆盖 style", body.get("prompts", {}).get("style") == "Custom style prompt.",
+              str(body.get("prompts")))
+        check("未覆盖键仍为空（=用默认）", body.get("prompts", {}).get("character") == "",
+              str(body.get("prompts")))
+
+        # 全空保存 = 删文件 = 恢复默认
+        st, body, err = call(routes.api_recaption_prompts_save,
+                             FakeRequest(body={"system": "", "character": "", "style": ""}))
+        check("全空保存恢复默认", st == 200 and body.get("has_custom") is False, str(body))
+        st, body, err = call(routes.api_recaption_prompts_get, FakeRequest())
+        check("恢复后全空", all(not v for v in body.get("prompts", {}).values()), str(body))
+    finally:
+        routes.RECAPTION_PROMPTS_FILE = prompts_backup
+
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

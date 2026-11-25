@@ -41,6 +41,7 @@ EDITOR_DIR = os.path.join(PLUGIN_DIR, "editor")
 CONFIG_FILE = os.path.join(PLUGIN_DIR, "editor_config.json")
 CACHE_FILE = os.path.join(PLUGIN_DIR, "translation_cache.jsonl")
 FAVORITES_FILE = os.path.join(PLUGIN_DIR, "favorites.json")
+RECAPTION_PROMPTS_FILE = os.path.join(PLUGIN_DIR, "recaption_prompts.json")
 
 ROUTE_PREFIX = "/caption-editor"
 
@@ -1314,6 +1315,65 @@ async def api_recaption(request):
     return web.json_response({"ok": True, "text": text})
 
 
+# --------------------------------------------------------------------------- #
+# 重新描述提示词（个性化覆盖）
+# --------------------------------------------------------------------------- #
+#
+# 默认提示词在 recaption.py 里（继续和 workflow 对齐、被测试锁定）。用户在设置
+# 弹窗里能改的，是 recaption_prompts.json 这个 gitignored 覆盖文件。它只存「覆盖」：
+# 缺键回退默认、空串或删键 = 用默认、删文件 = 全部恢复默认。
+#
+# 关键点：/api/recaption 每次起子进程，子进程启动时重新读这个文件，所以改完
+# 提示词**不用重启 ComfyUI**（只有新增/修改 routes.py 这条路由需要重启一次）。
+
+async def api_recaption_prompts_get(request):
+    """返回当前生效的三段提示词（默认 + 文件覆盖后的合并结果）。"""
+    overrides = {}
+    try:
+        if os.path.isfile(RECAPTION_PROMPTS_FILE):
+            with open(RECAPTION_PROMPTS_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                overrides = data
+    except (OSError, json.JSONDecodeError):
+        overrides = {}
+
+    out = {
+        "system": str(overrides.get("system") or "").strip(),
+        "character": str(overrides.get("character") or "").strip(),
+        "style": str(overrides.get("style") or "").strip(),
+    }
+    return web.json_response({"ok": True, "prompts": out,
+                              "has_custom": any(v for v in out.values())})
+
+
+async def api_recaption_prompts_save(request):
+    """保存个性化提示词覆盖。空串/缺失 = 删键 = 回退默认。"""
+    body = await request.json()
+    keys = ("system", "character", "style")
+    # 只收这三个键，忽略前端多带的字段，避免文件里混进垃圾
+    overrides = {k: str(body.get(k) or "").strip() for k in keys}
+
+    # 空串一律删键：语义统一成「用默认」，不留 "" 让文件变脏
+    overrides = {k: v for k, v in overrides.items() if v}
+
+    if overrides:
+        tmp = RECAPTION_PROMPTS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(overrides, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, RECAPTION_PROMPTS_FILE)
+    else:
+        # 全空 = 恢复默认 = 删文件
+        try:
+            os.remove(RECAPTION_PROMPTS_FILE)
+        except OSError:
+            pass
+
+    return web.json_response({"ok": True,
+                              "prompts": {k: overrides.get(k, "") for k in keys},
+                              "has_custom": bool(overrides)})
+
+
 ROUTES = [
     ("GET", "/caption-editor", page),
     ("GET", "/caption-editor/manage", page_manage),
@@ -1356,6 +1416,9 @@ ROUTES = [
     ("POST", "/caption-editor/api/reveal", api_reveal),
     # 一键重新描述当前图（起子进程跑 ToriiGate，串行锁）
     ("POST", "/caption-editor/api/recaption", api_recaption),
+    # 重新描述提示词：个性化覆盖（设置弹窗里改，子进程每次启动重读）
+    ("GET", "/caption-editor/api/recaption/prompts", api_recaption_prompts_get),
+    ("POST", "/caption-editor/api/recaption/prompts", api_recaption_prompts_save),
 ]
 
 

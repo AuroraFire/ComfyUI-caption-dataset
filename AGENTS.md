@@ -22,17 +22,17 @@ ComfyUI 自定义节点包，两件事：
 | 文件 | 行数 | 职责 | 改动风险 |
 |---|---|---|---|
 | `nodes.py` | 305 | 三个节点 | 低，但改了要跑 `test_nodes.py`（需 `kambo_test` 目录） |
-| `routes.py` | 1374 | 全部 HTTP 接口 | **高**：所有路径安全都在这里 |
-| `recaption.py` | 178 | 子进程：ToriiGate 重新描述单张图 | 中：唯一新推理代码，改提示词要同步测试 |
+| `routes.py` | 1437 | 全部 HTTP 接口 | **高**：所有路径安全都在这里 |
+| `recaption.py` | 534 | 子进程：ToriiGate 重新描述单张图 + CaptionClean 清洗链 + 提示词覆盖 | 中：唯一新推理代码，改提示词/清洗要同步测试 |
 | `translate.py` | 425 | 百度翻译 + 切句 + 磁盘缓存 | 中：切句影响保存 |
 | `history.py` | 205 | 版本历史存取 | 中：uid 语义见 §5 |
 | `difftext.py` | 225 | 行级 + 词级 diff | 中：只此一份实现 |
 | `tagdict.py` | 182 | Danbooru 词库 | 低 |
 | `favorites.py` | 219 | 跨数据集收藏夹存取（含中文释义） | 低：文本快照，不碰数据集路径 |
 | `editor/core.js` | 299 | **纯逻辑**：切句/拼接、tag 切分、词区间、替换、路径压缩、收藏键 | 低：无 DOM、不读 state |
-| `editor/app.js` | 3772 | 编辑器全部前端逻辑 | 高 |
+| `editor/app.js` | 3829 | 编辑器全部前端逻辑 | 高 |
 | `editor/style.css` | 1521 | 样式 | 中：见 §6 的按钮尺寸陷阱 |
-| `editor/index.html` | 426 | 编辑器结构 | 中：id 被 app.js 大量引用 |
+| `editor/index.html` | 455 | 编辑器结构 | 中：id 被 app.js 大量引用 |
 | `editor/manage.js` | 483 | 译文管理页 | 低 |
 | `js/caption_editor_hotkey.js` | — | 画布扩展，**只做导航** | 低 |
 
