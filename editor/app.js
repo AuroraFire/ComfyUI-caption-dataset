@@ -3510,7 +3510,10 @@ function bindEvents() {
     document.getElementById('settingsState').textContent = '';
     loadRecaptionPrompts();
   };
-  document.getElementById('btnSaveSettings').onclick = saveSettings;
+  document.getElementById('btnSaveSettings').onclick = async () => {
+    await saveSettings();
+    await saveRecaptionPrompts();
+  };
   document.getElementById('btnRecaptionPromptsReset').onclick = resetRecaptionPrompts;
 
   document.getElementById('btnBrowse').onclick = () => {
