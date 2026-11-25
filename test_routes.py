@@ -991,6 +991,88 @@ try:
         routes.FAVORITES_FILE = fav_backup
         routes._favorite_zh = zh_backup
 
+    print("\n13. 重新描述（recaption）")
+
+    # 打桩 _run_recaption_subprocess —— 它才是真正起子进程的地方，handler 通过
+    # asyncio.to_thread 调它。换掉它就不需要碰真模型，也不需要 mock subprocess。
+    orig_recaption = routes._run_recaption_subprocess
+    try:
+        # 成功：假子进程返回散文，正文不得含子进程 stdout 日志
+        def fake_ok(image_path, mode):
+            return "A goat woman stands...\n\nShe wears a cloak."
+
+        routes._run_recaption_subprocess = fake_ok
+        st, body, err = call(routes.api_recaption,
+                             FakeRequest(body={"root": dataset, "stem": "001",
+                                               "mode": "style"}))
+        check("recaption 成功 200", st == 200 and body.get("ok") is True,
+              f"{st} {err}")
+        check("返回散文正文", body.get("text", "").startswith("A goat woman"),
+              repr(body.get("text"))[:80])
+        check("正文不含子进程日志",
+              "[llama-cpp-python]" not in body.get("text", ""),
+              str(body.get("text"))[:80])
+
+        # mode 非法 → 400
+        st, body, err = call(routes.api_recaption,
+                             FakeRequest(body={"root": dataset, "stem": "001",
+                                               "mode": "bogus"}))
+        check("mode 非法 400", st == 400, f"{st} {body}")
+
+        # stem 越界 / 不存在 → 404（走 _pair 查不到，不落到磁盘任意文件）
+        st, body, err = call(routes.api_recaption,
+                             FakeRequest(body={"root": dataset, "stem": "..\\secret",
+                                               "mode": "style"}))
+        check("越界 stem 404", st == 404, f"{st} {body}")
+        st, body, err = call(routes.api_recaption,
+                             FakeRequest(body={"root": dataset, "stem": "999",
+                                               "mode": "style"}))
+        check("不存在 stem 404", st == 404, f"{st} {body}")
+
+        # 子进程非零退出（错误路径）→ 500 + 错误文本
+        def fake_fail(image_path, mode):
+            raise routes.web.HTTPInternalServerError(text="重新描述失败：显存不足")
+
+        routes._run_recaption_subprocess = fake_fail
+        st, body, err = call(routes.api_recaption,
+                             FakeRequest(body={"root": dataset, "stem": "001",
+                                               "mode": "style"}))
+        check("子进程非零退出 500", st == 500, f"{st} {body}")
+        check("500 带错误文本", "显存不足" in str(body), repr(body))
+
+        # 并发拒绝：占住锁后第二个请求 409
+        routes._run_recaption_subprocess = fake_ok
+        asyncio.run(routes._recaption_lock.acquire())
+        try:
+            st, body, err = call(routes.api_recaption,
+                                 FakeRequest(body={"root": dataset, "stem": "001",
+                                                   "mode": "style"}))
+            check("并发重写被拒 409", st == 409, f"{st} {body}")
+            check("409 带 error 提示",
+                  body.get("ok") is False and bool(body.get("error")), str(body))
+        finally:
+            routes._recaption_lock.release()
+
+        # 真实传输契约：走真子进程（RECAPTION_DRY_RUN 不加载模型、不打印横幅），
+        # 验证 routes.py 的 argv（--image/--mode/--out）与 recaption.py 对齐，
+        # 且结果确实从 --out 临时文件读回。这条是防两个文件悄悄改参数就断开的钉子。
+        image_path = os.path.join(dataset, "001.png")
+        prev_dry = os.environ.get("RECAPTION_DRY_RUN")
+        os.environ["RECAPTION_DRY_RUN"] = "1"
+        try:
+            text = orig_recaption(image_path, "style")
+            check("真实子进程 argv 契约成立（dry-run）",
+                  bool(text) and "A goat woman" in text, repr(text)[:80])
+            check("dry-run 结果不含 llama_cpp 横幅",
+                  "[llama-cpp-python]" not in text, repr(text)[:80])
+        finally:
+            if prev_dry is None:
+                os.environ.pop("RECAPTION_DRY_RUN", None)
+            else:
+                os.environ["RECAPTION_DRY_RUN"] = prev_dry
+    finally:
+        routes._run_recaption_subprocess = orig_recaption
+
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

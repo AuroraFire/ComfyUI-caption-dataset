@@ -11,6 +11,7 @@ anywhere on disk is the kind of thing that stops being harmless the moment someo
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import hashlib
 import io
@@ -20,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 from aiohttp import web
@@ -1234,6 +1236,84 @@ async def api_reveal(request):
     return web.json_response({"ok": True, "path": target, "selected": bool(stem)})
 
 
+RECAPTION_TIMEOUT = 300
+_recaption_lock = asyncio.Lock()
+
+
+def _run_recaption_subprocess(image_path, mode):
+    """Run recaption.py as a one-shot child process, returning the prose it wrote.
+
+    The prose comes back ONLY from the ``--out`` temp file: ``import llama_cpp``
+    prints 4 banner lines to stdout, so stdout is never read as the result. The
+    temp file is unlinked on every exit path (success, non-zero exit, timeout,
+    read error).
+    """
+    # 用 __file__ 定位，而不是 PLUGIN_DIR：后者是模块级变量，测试会为了把
+    # 缩略图缓存重定向到临时区而临时改写它（且不恢复）。script 必须始终指向
+    # 真实插件目录，否则子进程找不到 recaption.py。
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "recaption.py")
+    fd, out_path = tempfile.mkstemp(suffix=".txt")
+    os.close(fd)
+    try:
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-I", script, "--image", image_path,
+                 "--mode", mode, "--out", out_path],
+                capture_output=True, text=True, timeout=RECAPTION_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise web.HTTPInternalServerError(text="重新描述超时（超过 300 秒）")
+        if proc.returncode != 0:
+            tail = (proc.stderr or "").strip().splitlines()
+            detail = tail[-1] if tail else f"exit code {proc.returncode}"
+            raise web.HTTPInternalServerError(text=f"重新描述失败：{detail}")
+        try:
+            with open(out_path, encoding="utf-8") as f:
+                text = f.read().strip()
+        except OSError as e:
+            raise web.HTTPInternalServerError(text=f"读取结果失败：{e}")
+        if not text:
+            raise web.HTTPInternalServerError(text="重新描述返回了空文本")
+        return text
+    finally:
+        os.unlink(out_path)
+
+
+async def api_recaption(request):
+    """一键重新描述当前图：起子进程跑 ToriiGate，散文当草稿回给前端。
+
+    不接任意路径 —— root 校验目录、stem 从 _pair 查回真实文件名、再走
+    _safe_join 拼绝对路径。子进程跑在线程执行器里（不阻塞事件循环），
+    进程内一把锁保证同一时刻只有一次重写，再来返回 409。
+    """
+    body = await request.json()
+
+    root = os.path.abspath(str(body.get("root") or ""))
+    if not os.path.isdir(root):
+        raise web.HTTPBadRequest(text="目录无效")
+
+    stem = os.path.basename(str(body.get("stem") or ""))
+    if not stem:
+        raise web.HTTPBadRequest(text="缺少 stem")
+
+    mode = str(body.get("mode") or "")
+    if mode not in ("character", "style"):
+        raise web.HTTPBadRequest(text="mode 无效")
+
+    item = next((it for it in _pair(root) if it["stem"] == stem), None)
+    if item is None:
+        raise web.HTTPNotFound(text="图片不存在")
+
+    image_path = _safe_join(root, item["image"])
+
+    if _recaption_lock.locked():
+        return web.json_response({"ok": False, "error": "已有一次重新描述在运行，请稍候"},
+                                 status=409)
+    async with _recaption_lock:
+        text = await asyncio.to_thread(_run_recaption_subprocess, image_path, mode)
+
+    return web.json_response({"ok": True, "text": text})
+
+
 ROUTES = [
     ("GET", "/caption-editor", page),
     ("GET", "/caption-editor/manage", page_manage),
@@ -1274,6 +1354,8 @@ ROUTES = [
     ("GET", "/caption-editor/api/browse", api_browse),
     # 在系统资源管理器里打开数据集目录（只接受配置里的路径）
     ("POST", "/caption-editor/api/reveal", api_reveal),
+    # 一键重新描述当前图（起子进程跑 ToriiGate，串行锁）
+    ("POST", "/caption-editor/api/recaption", api_recaption),
 ]
 
 
