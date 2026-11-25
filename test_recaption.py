@@ -127,6 +127,19 @@ try:
                        keep_paragraphs=True)
     check("Lucario 被改写为外观描述", "lucario" not in leak.lower(), repr(leak)[:120])
 
+    # 无主语 be 动词句：模型断句时漏主语（"...floor. is one of..."），补 It 保留内容。
+    # 注意 process() 有「不足 25 词返回原文」的兜底，所以样例要足够长才能走真实清洗路径。
+    fixed = rec.process(
+        "In the background, there is a small snail on the tiled floor. "
+        "is one of satisfaction, with the character appearing relaxed and "
+        "satisfied. The lighting is soft and warm, casting a gentle glow "
+        "across the room.",
+        keep_paragraphs=True)
+    check("无主语 is 句补 It", "It is one of satisfaction" in fixed, repr(fixed)[:200])
+    # 疑问句首字母大写，不能误补
+    q = rec.prepend_missing_subject("Is that a cat?")
+    check("疑问句不补 It", q == "Is that a cat?", repr(q))
+
     # 一致性锁定：recaption.py 的清洗链必须和 ComfyUI-caption-clean 的 process()
     # 逐字输出一致，防止将来两边漂移（这是第二份实现，只能靠测试钉住）。
     clean_nodes = os.path.join(

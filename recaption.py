@@ -345,6 +345,22 @@ def _is_fragment(s: str) -> bool:
     return not re.search(r"\b(?:is|are|was|were|has|have|lies|sits|stands|wears|holds)\b", low)
 
 
+def prepend_missing_subject(s: str) -> str:
+    """Fix a sentence that opens on a bare be-verb with no subject.
+
+    ToriiGate sometimes splits a sentence on the period and resumes the next one
+    without a subject ("...floor. is one of satisfaction..."). That "is" has real
+    content (the subject's state), so dropping it loses information; instead the
+    subject is implied from the previous sentence, so prepend "It".
+
+    Only lowercase "is/are/was/were" is treated — a capitalised "Is that a cat?"
+    is a question and must be left alone.
+    """
+    if re.match(r"^(is|are|was|were)\b", s):
+        return "It " + s[0].lower() + s[1:]
+    return s
+
+
 def trim_interpretation(text: str, keep_paragraphs: bool = False) -> str:
     """Drop evaluative/commentary sentences and near-duplicates, keep factual ones."""
     parts = [
@@ -357,7 +373,7 @@ def trim_interpretation(text: str, keep_paragraphs: bool = False) -> str:
         sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", block) if s.strip()]
         survivors: list[str] = []
         for sidx, s in enumerate(sentences):
-            s = scrub_phrases(s)
+            s = prepend_missing_subject(scrub_phrases(s))
             if not s:
                 continue
             if INTERPRETIVE.search(s):
