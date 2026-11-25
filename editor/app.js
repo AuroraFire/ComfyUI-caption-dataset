@@ -231,6 +231,11 @@ function snapshot() {
     // 段落空行会串到别的句子上（或整段少一个换行）。
     seps: state.seps.slice(),
     translations: state.translations.map((t) => (t ? { ...t } : null)),
+    // tag 模式也要一起快照：撤销「重新描述」时内容回到 tags 原文，
+    // 若视图还停在散文模式，整行 tags 会被挤成一句话，用户得手动切回。
+    // 普通编辑不动这两个值，快照它们是无害的（本就是那一时刻的值）。
+    tagMode: state.tagMode,
+    tagManual: state.tagManual,
   };
 }
 
@@ -261,6 +266,11 @@ function restoreSnapshot(snap) {
   state.seps = (snap.seps || []).slice();
   syncSeps();
   state.translations = snap.translations.map((t) => (t ? { ...t } : null));
+  // 老快照没有这两个字段（历史遗留的撤销栈在刷新后会丢，不会跨会话），
+  // 取不到就保持现状，别用 undefined 覆盖成 false。
+  if (typeof snap.tagMode === 'boolean') state.tagMode = snap.tagMode;
+  if (typeof snap.tagManual === 'boolean') state.tagManual = snap.tagManual;
+  syncTagModeButton();
   markDirty();
   renderEditor();
 }

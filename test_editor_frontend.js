@@ -141,6 +141,8 @@ const sandbox = {
   location: { search: '', pathname: '/', href: '/', reload() {} },
   history: { length: 1, back() {}, pushState() {} },
   navigator: { clipboard: { writeText: async () => {} }, userAgent: 'node' },
+  // refreshDot 用 CSS.escape 拼选择器（app.js:167）。浏览器原生提供，测试沙箱补个等价实现。
+  CSS: { escape: (s) => String(s) },
   fetch: async () => { throw new Error('测试期间不应发起请求'); },
   setTimeout: (fn) => { if (typeof fn === 'function') { /* 不执行，避免异步副作用 */ } return 0; },
   clearTimeout: () => {},
@@ -606,6 +608,28 @@ setImmediate(() => {
   check('空结果不改动句子', get('state.sentences.length') === 1
     && get('state.sentences[0]') === 'keep me',
     JSON.stringify(get('state.sentences')));
+
+  console.log('\n18.5 撤销重新描述恢复 tag 模式');
+  // 撤销「重新描述」要把内容退回 tags 原文、同时视图退回 tag 模式，
+  // 否则整行 tags 会被挤成一句话，用户还得手动切回。这是快照补 tagMode/tagManual 的目的。
+  // setState 只给第一个语句加 `state.` 前缀，所以必须逐条调用，不能写成多行。
+  setState(`tagMode = true`);
+  setState(`tagManual = true`);
+  setState(`sentences = ['dagasi, 2girls, pussy']`);
+  setState(`seps = ['']`);
+  setState(`translations = [null]`);
+  setState(`savedText = 'dagasi, 2girls, pussy'`);
+  setState(`currentStem = 't1'`);
+  setState(`root = 'R'`);
+  setState(`undoStack = []`);
+  setState(`redoStack = []`);
+  applyRecaptionResult('A goat woman stands.\n\nShe wears a cloak.', '重新描述（画风）');
+  check('重写后已退出 tag 模式', get('state.tagMode') === false && get('state.tagManual') === false);
+  get('undo')();
+  check('撤销后内容回到 tags 原文', get('state.sentences.length') === 1
+    && get('state.sentences[0]') === 'dagasi, 2girls, pussy',
+    JSON.stringify(get('state.sentences')));
+  check('撤销后恢复 tag 模式', get('state.tagMode') === true && get('state.tagManual') === true);
 
   console.log('\n' + '='.repeat(68));
   if (failures.length) {
