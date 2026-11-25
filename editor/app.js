@@ -3001,6 +3001,70 @@ async function save() {
 }
 
 /* ------------------------------------------------------------------ */
+/* 重新描述（Recaption）                                                */
+/*                                                                     */
+/* ToriiGate 按「人物/画风」把当前图重写成散文 caption。结果是**草稿**： */
+/* 只改内存里的句子数组，不写盘、不碰 .txt，用户润色后自己点保存。       */
+/* 拆句复用 core.js 的 splitSentencesClientWithSeps，不写第二份切句。    */
+/* ------------------------------------------------------------------ */
+
+// 重写模式：'character' = 只描述特征不点名物种；'style' = 必须点名物种/生物类型
+let recaptionMode = 'style';
+
+function setRecaptionMode(mode) {
+  recaptionMode = mode;
+  const ch = document.getElementById('btnRecaptionCharacter');
+  const st = document.getElementById('btnRecaptionStyle');
+  if (ch) ch.classList.toggle('active', mode === 'character');
+  if (st) st.classList.toggle('active', mode === 'style');
+}
+
+/**
+ * 把重新描述返回的散文回填成未保存草稿。
+ *
+ * 生成的文本只写进 state，DOM 由 renderEditor 用 textContent 渲染，
+ * 这里不直接碰任何元素的 innerHTML —— 模型输出是不可信数据（AGENTS.md §3.2）。
+ * 重写成功强制退出 tag 模式：散文不是 tags，留在 tag 模式会被 splitTags 切碎。
+ */
+function applyRecaptionResult(text, label) {
+  const text_ = (text || '').trim();
+  if (!text_) { toast('重新描述返回了空文本', 'warning'); return; }
+  const { sentences, seps } = splitSentencesClientWithSeps(text_);
+  if (!sentences.length) { toast('重新描述结果无法切句', 'warning'); return; }
+  pushHistory(label);
+  state.sentences = sentences;
+  state.seps = seps;
+  syncSeps();                       // 确保分隔符与句子等长
+  state.translations = sentences.map(() => null);   // 新英文没有缓存译文
+  state.tagMode = false;            // 散文不是 tags，强制退出 tag 模式
+  state.tagManual = false;          // 结果已是散文，之后恢复自动识别
+  syncTagModeButton();
+  markDirty();
+  renderEditor();
+}
+
+/** 调后端 /recaption，成功回填草稿，失败 toast，最后恢复按钮。 */
+async function recaptionCurrent() {
+  if (!state.currentStem) { toast('先选一个文件', 'warning'); return; }
+  const btn = document.getElementById('btnRecaption');
+  const origText = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '重新描述中…'; }
+  const label = `重新描述（${recaptionMode === 'character' ? '人物' : '画风'}）`;
+  try {
+    const data = await api('/recaption', {
+      method: 'POST',
+      body: JSON.stringify({ root: state.root, stem: state.currentStem, mode: recaptionMode }),
+    });
+    applyRecaptionResult(data.text, label);
+    toast('已生成散文草稿，润色后保存', 'success');
+  } catch (e) {
+    toast(`重新描述失败：${e.message}`, 'danger');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = origText; }
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* 打开资源管理器                                                       */
 /* ------------------------------------------------------------------ */
 
@@ -3415,6 +3479,11 @@ function bindEvents() {
 
   document.getElementById('btnSave').onclick = save;
   document.getElementById('btnTranslate').onclick = () => translate();
+
+  // 重新描述：人物 / 画风切换 + 触发重写
+  document.getElementById('btnRecaptionCharacter').onclick = () => setRecaptionMode('character');
+  document.getElementById('btnRecaptionStyle').onclick = () => setRecaptionMode('style');
+  document.getElementById('btnRecaption').onclick = recaptionCurrent;
 
   // 文件列表：搜索（正文 + 编号，服务端查）与视图切换
   const search = document.getElementById('fileSearch');

@@ -102,6 +102,8 @@ const documentStub = {
   body: makeEl('body'),
   createElement: makeEl,
   createTextNode: (t) => ({ _text: String(t) }),
+  // 重新描述回填走 renderEditor → buildPair → buildWordSpans，需要一个 fragment 桩
+  createDocumentFragment: () => makeEl('#fragment'),
   getElementById(id) {
     if (!elementsById.has(id)) {
       const el = makeEl('div');
@@ -580,6 +582,30 @@ setImmediate(() => {
   check('尾部标点不算区别', isSameAsSource('dagasi.', 'dagasi') === true);
   check('真译文不算相同', isSameAsSource('橙色毛皮', 'orange fur') === false);
   check('空译文不算相同', isSameAsSource('', 'dagasi') === false);
+
+  console.log('\n18. 重新描述回填 applyRecaptionResult');
+  // 散文结果要拆句、seps 等长、强制退出 tag 模式（散文不是 tags，留在 tag 模式会被 splitTags 切碎）。
+  // setState 会把入参保真拼在 `state.` 之后，所以这里不写 state. 前缀。
+  setState(`tagMode = true; tagManual = true;
+    sentences = ['dagasi, 2girls, pussy']; seps = [''];
+    translations = [null]; savedText = 'dagasi, 2girls, pussy';
+    currentStem = 't1'; root = 'R';`);
+  const applyRecaptionResult = get('applyRecaptionResult');
+  applyRecaptionResult('A goat woman stands.\n\nShe wears a cloak.', '重新描述（画风）');
+  check('回填后拆成两句', get('state.sentences.length') === 2, String(get('state.sentences.length')));
+  check('退出 tag 模式', get('state.tagMode') === false && get('state.tagManual') === false);
+  check('seps 与句子等长', get('state.seps.length') === 2);
+  check('新英文没有缓存译文', get('state.translations.length') === 2
+    && get('state.translations[0]') === null && get('state.translations[1]') === null);
+  check('空行分隔符保留在句间', get('state.seps[0]') === '\n\n', JSON.stringify(get('state.seps')));
+  check('已标记未保存（草稿）', get('state.dirty') === true);
+
+  // 空文本不得覆盖现有内容
+  setState(`sentences = ['keep me'];`);
+  applyRecaptionResult('   ', '重新描述（画风）');
+  check('空结果不改动句子', get('state.sentences.length') === 1
+    && get('state.sentences[0]') === 'keep me',
+    JSON.stringify(get('state.sentences')));
 
   console.log('\n' + '='.repeat(68));
   if (failures.length) {
