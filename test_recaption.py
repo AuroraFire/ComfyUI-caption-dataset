@@ -1,0 +1,122 @@
+"""Verify recaption.py's pure helpers without loading llama_cpp or torch.
+
+    .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_recaption.py
+"""
+
+import importlib.util
+import io
+import os
+import shutil
+import sys
+import tempfile
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+failures = []
+
+
+def check(name, cond, detail=""):
+    if cond:
+        print(f"  ok   {name}")
+    else:
+        print(f"  FAIL {name}  {detail}")
+        failures.append(name)
+
+
+spec = importlib.util.spec_from_file_location("recaption_under_test",
+                                             os.path.join(HERE, "recaption.py"))
+rec = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rec)
+
+from PIL import Image
+
+tmp = tempfile.mkdtemp(prefix="cd_recaption_")
+
+try:
+    print("1. 提示词")
+    check("MODE_PROMPTS 恰好两个键",
+          set(rec.MODE_PROMPTS.keys()) == {"character", "style"},
+          str(list(rec.MODE_PROMPTS.keys())))
+    check("character 非空", bool(rec.MODE_PROMPTS.get("character")))
+    check("style 非空", bool(rec.MODE_PROMPTS.get("style")))
+
+    check("画风版要求点名物种",
+          "name the species" in rec.STYLE_PROMPT.lower())
+    check("人物版不要求点名物种",
+          "name the species" not in rec.CHARACTER_PROMPT.lower())
+    check("人物版禁止点名",
+          "never name" in rec.CHARACTER_PROMPT.lower())
+
+    check("SYSTEM_PROMPT 精确匹配",
+          rec.SYSTEM_PROMPT == ("You are image captioning expert. "
+                                "Describe user's picture according to requested "
+                                "format and instructions."),
+          repr(rec.SYSTEM_PROMPT))
+
+    print("\n2. build_messages 结构")
+    png = os.path.join(tmp, "tiny.png")
+    Image.new("RGB", (8, 8), "red").save(png)
+    msg = rec.build_messages(rec.MODE_PROMPTS["style"], png)
+    check("返回是列表且首条是 system",
+          isinstance(msg, list) and len(msg) >= 2 and msg[0].get("role") == "system",
+          str(msg[0] if msg else None))
+    check("system 内容精确", msg[0]["content"] == rec.SYSTEM_PROMPT)
+    check("末条是 user", msg[-1].get("role") == "user")
+    content = msg[-1].get("content")
+    check("user content 是列表", isinstance(content, list), type(content).__name__)
+    check("含 text 块", any(i.get("type") == "text" for i in content))
+    img_parts = [i for i in content if i.get("type") == "image_url"]
+    check("含 image_url 块", bool(img_parts))
+    url = img_parts[0].get("image_url", {}).get("url", "") if img_parts else ""
+    check("image_url 是 JPEG data URL", url.startswith("data:image/jpeg;base64,"),
+          url[:40])
+
+    print("\n3. load_and_resize")
+    big = os.path.join(tmp, "big.png")
+    Image.new("RGB", (2000, 1000), "red").save(big)
+    jpeg = rec.load_and_resize(big, 1536)
+    check("产出 JPEG 头", jpeg[:3] == b"\xff\xd8\xff", repr(jpeg[:8]))
+    with Image.open(io.BytesIO(jpeg)) as im:
+        check("长边压到 1536", max(im.size) == 1536, str(im.size))
+
+    small = os.path.join(tmp, "small.png")
+    Image.new("RGB", (100, 50), "blue").save(small)
+    jpeg2 = rec.load_and_resize(small, 1536)
+    with Image.open(io.BytesIO(jpeg2)) as im:
+        check("小图保持不变", im.size == (100, 50), str(im.size))
+
+    print("\n4. run_recaption dry_run")
+    out = os.path.join(tmp, "out.txt")
+    rec.run_recaption(small, "style", out, dry_run=True)
+    check("dry_run 写出文件", os.path.isfile(out), out)
+    text = open(out, encoding="utf-8").read()
+    check("dry_run 内容非空", bool(text.strip()), repr(text))
+
+    # env 短路：dry_run 参数为 False，但 RECAPTION_DRY_RUN=1 也要走短路
+    out2 = os.path.join(tmp, "out2.txt")
+    os.environ["RECAPTION_DRY_RUN"] = "1"
+    try:
+        rec.run_recaption(small, "character", out2, dry_run=False)
+    finally:
+        del os.environ["RECAPTION_DRY_RUN"]
+    check("env 短路也写出",
+          os.path.isfile(out2) and bool(open(out2, encoding="utf-8").read().strip()),
+          out2)
+
+    print("\n5. 非法模式")
+    try:
+        rec.run_recaption(small, "bogus", os.path.join(tmp, "never.txt"),
+                          dry_run=True)
+        check("非法模式抛 ValueError", False, "没有抛异常")
+    except ValueError as e:
+        check("非法模式抛 ValueError", True, str(e))
+
+finally:
+    shutil.rmtree(tmp, ignore_errors=True)
+
+print("\n" + "=" * 68)
+if failures:
+    print(f"失败 {len(failures)} 项: {', '.join(failures)}")
+    sys.exit(1)
+print("全部通过")
