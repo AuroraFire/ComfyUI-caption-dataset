@@ -62,6 +62,324 @@ MODE_PROMPTS = {
 DRY_RUN_TEXT = "A goat woman stands in a stone corridor.\n\nShe wears a dark cloak."
 
 
+# --------------------------------------------------------------------------- #
+# Caption cleaning chain — ported verbatim from ComfyUI-caption-clean/nodes.py #
+#                                                                             #
+# ToriiGate opens captions with "The image features ...", closes with "the    #
+# overall atmosphere is ...", and abandons the naming ban under pressure, so  #
+# prompt wording alone does NOT remove it. The workflow's real enforcement is #
+# this post-processing chain (推理 → CaptionClean → 保存). recaption.py runs  #
+# standalone under `python -I`, so it cannot import the sibling package; the  #
+# chain is copied here and locked by a consistency test in test_recaption.py. #
+# --------------------------------------------------------------------------- #
+
+THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)
+ARTIFACTS = re.compile(
+    r"<\|im_(?:start|end)\|>|<\|endoftext\|>|<\|vision_(?:start|end)\|>|"
+    r"<\|image_pad\|>|<\|video_pad\|>|</?think>|<\|(?:start|end)oftext\|>",
+    re.I,
+)
+MARKDOWN_LEAD = re.compile(r"^\s{0,3}(?:#{1,6}\s*|[-*+]\s+|\d+\.\s+)", re.M)
+
+# Species / franchise names that must not appear: LoRA would bind them to the trigger.
+LEAK_REWRITES = {
+    "lucario": "a bipedal canine figure with blue and black fur, a cream muzzle and chest spike",
+    "pokemon": "a stylized creature",
+    "pokémon": "a stylized creature",
+    "pikachu": "a small round yellow creature",
+    "eevee": "a small brown quadruped",
+    "zoroark": "a bipedal canine figure with dark fur",
+    "gardevoir": "a slender white-and-green humanoid figure",
+    "cat girl": "a feline-eared figure",
+    "cow girl": "a figure with bovine ears and horns",
+    "fox girl": "a fox-eared figure",
+    "dog girl": "a dog-eared figure",
+    "wolf girl": "a wolf-eared figure",
+    "rabbit girl": "a long-eared figure",
+    "kemono": "an animal-featured figure",
+    "furry character": "an animal-featured figure",
+    "anthropomorphic character": "an animal-featured figure",
+}
+
+# Fur colours, used to detect a replacement contradicting the model's own observation.
+COLOR_WORD = (
+    r"blue|black|white|red|orange|yellow|green|purple|pink|brown|grey|gray|"
+    r"cream|golden|gold|silver|tan|auburn|pale|dark|light"
+)
+FUR_PHRASE = re.compile(
+    rf"\b((?:{COLOR_WORD})(?:\s+(?:and|,)\s+(?:{COLOR_WORD}))*)\s+fur\b", re.I
+)
+
+
+def _color_set(phrase: str) -> frozenset:
+    return frozenset(m.group(0).lower() for m in re.finditer(COLOR_WORD, phrase, re.I))
+
+
+# Sentences that evaluate rather than describe. LoRA learns these as content, so drop them.
+INTERPRETIVE = re.compile(
+    r"\b(?:atmosphere|mood|ambience|feeling|emotion|tension|narrative|story|"
+    r"elegance|elegant|beauty|beautiful|stunning|vibrant|serene|"
+    r"invites?|inviting|suggests?|suggesting|conveys?|conveying|evokes?|evoking|"
+    r"adds?|adding|provides?|providing|creates?|creating|gives?|giving|"
+    r"contributes?|contributing|enhances?|enhancing|emphasi[sz]es?|emphasi[sz]ing|"
+    r"draws the eye|focal point|visual interest|"
+    r"sense of|touch of|pop of|feel|"
+    r"viewer|artwork|composition|rendering|aesthetic|style|stylized|"
+    r"masterpiece|high quality|highly detailed|intricate detail|"
+    r"distress|discomfort|pain|pleasure|arousal|enjoyment|"
+    r"playful|smug|seductive|provocative|alluring|mischievous|cheerful|suggestive|"
+    r"expression (?:is|of) one of|indicating|implying|as if|"
+    r"post-coital|explicit nature|the (?:image|scene) is|the overall|focusing on|"
+    r"highly explicit|graphic sexual scene|sexual scene|drawing all focus)\b",
+    re.I,
+)
+
+# Participial tails that editorialise: ", casting a warm glow on the scene".
+PARTICIPIAL_TAIL = re.compile(
+    r",\s*(?:casting|creating|drawing|adding|giving|suggesting|conveying|evoking|"
+    r"providing|contributing|enhancing|emphasi[sz]ing|focusing on|highlighting|"
+    r"underscoring|emphasizing)[^.!?]*",
+    re.I,
+)
+
+# Interpretive prepositional phrases that can be excised without losing the sentence.
+PHRASE_NOISE = re.compile(
+    r"\s*\b(?:in|with)\s+an?\s+(?:highly\s+)?(?:explicit|sexual|erotic|provocative|"
+    r"suggestive|post-coital|sensual|intimate)\s+"
+    r"(?:pose|manner|way|scene|context|setting|state|posture)\b",
+    re.I,
+)
+
+# Framing phrases that carry no visual information; LoRA gains nothing from them.
+FRAMING = re.compile(
+    r"^(?:The (?:image|picture|photo|photograph|artwork|illustration|scene)\s+"
+    r"(?:features|depicts|shows|displays|presents|captures|portrays)\s+)",
+    re.I,
+)
+
+# Scene-level openers: "An explicit sexual scene between two characters." says nothing
+# the subject list does not, so keep only the subject list.
+SCENE_OPENER = re.compile(
+    r"^(?:an?\s+)?(?:highly\s+|extremely\s+|very\s+)*(?:explicit\s+|graphic\s+|erotic\s+)*"
+    r"sexual\s+scene\s+between\s+([^.;]+[.;]?)",
+    re.I,
+)
+SCENE_OPENER_BARE = re.compile(
+    r"^(?:an?\s+)?(?:highly\s+|extremely\s+|very\s+)*(?:explicit\s+|graphic\s+|erotic\s+)*"
+    r"sexual\s+scene[.;]?\s*",
+    re.I,
+)
+
+# "Her pose is suggestive" -- the pose of an explicit image is sexual, so say that instead
+# of the coyness. "Her expression is playful, with her tongue sticking out" -- keep the
+# physical fact, drop the mood label.
+POSE_PREDICATE = re.compile(
+    r"\b(Her|His|Its|Their)\s+pose\s+is\s+"
+    r"(?:suggestive|seductive|inviting|provocative|erotic|sensual|alluring|coquettish)\b",
+    re.I,
+)
+EXPRESSION_TONGUE = re.compile(
+    r"\b(Her|His|Its|Their)\s+(?:expression|face)\s+(?:is|looks|seems|appears)\s+"
+    r"[^,;.]+?,\s*with\s+\1\s+tongue\s+sticking\s+out(?:\s+slightly)?",
+    re.I,
+)
+
+
+def rewrite_subjective_predicates(text: str) -> str:
+    """Swap mood labels for the factual statement they were stands-in for."""
+    text = POSE_PREDICATE.sub(r"\1 pose is sexual", text)
+    text = EXPRESSION_TONGUE.sub(lambda m: f"{m.group(1)} tongue sticks out", text)
+    return text
+
+
+def clean_caption(raw: str, keep_paragraphs: bool = False) -> str:
+    """Strip reasoning blocks, chat artifacts, headings.
+
+    Collapses to one line by default (the LoRA .txt convention). With `keep_paragraphs`
+    the blank-line grouping survives as "\\n\\n", which is what prose captions read as
+    in the dataset viewer.
+    """
+    text = THINK_BLOCK.sub(" ", raw)
+    text = ARTIFACTS.sub(" ", text)
+    text = re.sub(r"^\s*<think>.*", " ", text, flags=re.S | re.I)
+    text = MARKDOWN_LEAD.sub(" ", text)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    if keep_paragraphs:
+        paragraphs = [re.sub(r"\s*\n\s*", " ", p).strip() for p in re.split(r"\n\s*\n", text)]
+        text = "\n\n".join(p for p in paragraphs if p)
+    else:
+        text = re.sub(r"\n{2,}", " ", text)
+        text = re.sub(r"\s*\n\s*", " ", text)
+    return text.strip()
+
+
+def rewrite_leaks(text: str) -> str:
+    """Replace stubborn species/franchise names with appearance descriptions."""
+    text = re.sub(
+        r"\s*\b(?:from|of)\s+the\s+(?:pok[eé]mon|nintendo|game freak)\b"
+        r"(?:\s+(?:franchise|series|universe|games?))?",
+        "",
+        text,
+        flags=re.I,
+    )
+
+    pattern = re.compile(
+        r"\b(?:the\s+)?("
+        + "|".join(re.escape(n) for n in sorted(LEAK_REWRITES, key=len, reverse=True))
+        + r")(?:\s+(?:franchise|series|character|game))?(?:[- ]style)?\b",
+        re.I,
+    )
+
+    def _sub(m: re.Match) -> str:
+        replacement = LEAK_REWRITES[m.group(1).lower()]
+        own = FUR_PHRASE.search(replacement)
+        if own:
+            start = text.rfind(".", 0, m.start())
+            start = 0 if start == -1 else start + 1
+            end = text.find(".", m.end())
+            end = len(text) if end == -1 else end
+            stated = [_color_set(x.group(1)) for x in FUR_PHRASE.finditer(text[start:end])]
+            if any(s != _color_set(own.group(1)) for s in stated):
+                replacement = re.sub(
+                    rf"{re.escape(own.group(1))}\s+fur,?\s*", "", replacement, flags=re.I
+                )
+                replacement = re.sub(r"\s+with\s*$", "", replacement.strip())
+                replacement = re.sub(r"\s{2,}", " ", replacement).strip(" ,")
+        return replacement
+
+    text = pattern.sub(_sub, text)
+    text = re.sub(r"\b(a|an|the)\s+(a|an)\s+", r"\1 ", text, flags=re.I)
+    text = re.sub(r"\bfrom the a\b", "with a", text, flags=re.I)
+    text = re.sub(r"\s*,\s*,", ", ", text)
+    text = re.sub(r"\s{2,}", " ", text)
+    if text and text[0].islower():
+        text = text[0].upper() + text[1:]
+    return text.strip()
+
+
+def _repair_broken_clause(s: str) -> str:
+    """Patch the grammar gaps that excising an interpretive word leaves behind."""
+    s = re.sub(r"\b(?:intense|great|sheer|obvious|visible)\s+or\s+", "", s, flags=re.I)
+    s = re.sub(
+        r",\s*(?:or\s+)?(?:ecstasy|pleasure|bliss|arousal|satisfaction|enjoyment)\b"
+        r"(?=\s*[.!?]|\s*$)",
+        "",
+        s,
+        flags=re.I,
+    )
+    s = re.sub(r"\bof\s+(?:and|or)\s+", "of ", s, flags=re.I)
+    s = re.sub(
+        r",?\s*\b(?:recent|signs? of|evidence of)\s+(?:ejaculation|intercourse|activity)"
+        r"[^.!?]*",
+        "",
+        s,
+        flags=re.I,
+    )
+    s = re.sub(r"\s{2,}", " ", s)
+    s = re.sub(r"\s+([.,;])", r"\1", s)
+    s = re.sub(r",\s*,", ",", s)
+    return s.strip(" ,;")
+
+
+def scrub_phrases(text: str) -> str:
+    """Remove editorialising clauses at phrase level, so the sentence survives."""
+    out = PARTICIPIAL_TAIL.sub("", text)
+    out = PHRASE_NOISE.sub("", out)
+    out = re.sub(r",\s+revealing\b", ", showing", out, flags=re.I)
+    out = re.sub(r"\s{2,}", " ", out)
+    out = re.sub(r"\s+([.,;])", r"\1", out)
+    return out.strip()
+
+
+def _norm_sentence(s: str) -> str:
+    s = re.sub(r"[^a-z0-9 ]+", " ", s.lower())
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _is_duplicate(a: str, b: str, threshold: float = 0.7) -> bool:
+    wa, wb = set(_norm_sentence(a).split()), set(_norm_sentence(b).split())
+    if not wa or not wb:
+        return False
+    return len(wa & wb) / len(wa | wb) >= threshold
+
+
+def _is_fragment(s: str) -> bool:
+    """True when a sentence no longer has a plausible subject after surgery."""
+    low = s.lower()
+    if re.match(r"^(?:a|an|the)?\s*(?:and|or|but|with|of|between|from|in|on)\b", low):
+        return True
+    return not re.search(r"\b(?:is|are|was|were|has|have|lies|sits|stands|wears|holds)\b", low)
+
+
+def trim_interpretation(text: str, keep_paragraphs: bool = False) -> str:
+    """Drop evaluative/commentary sentences and near-duplicates, keep factual ones."""
+    parts = [
+        s.strip()
+        for s in re.split(r"\n\s*\n" if keep_paragraphs else r"(?<=[.!?])\s+", text)
+        if s.strip()
+    ]
+    kept: list[str] = []
+    for idx, block in enumerate(parts):
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", block) if s.strip()]
+        survivors: list[str] = []
+        for sidx, s in enumerate(sentences):
+            s = scrub_phrases(s)
+            if not s:
+                continue
+            if INTERPRETIVE.search(s):
+                salvaged = scrub_phrases(INTERPRETIVE.sub("", s)).strip(" ,;")
+                salvaged = _repair_broken_clause(salvaged)
+                is_subject_line = idx == 0 and sidx == 0 and not kept and not survivors
+                if len(salvaged.split()) >= 6 and not _is_fragment(salvaged):
+                    survivors.append(salvaged)
+                elif is_subject_line:
+                    survivors.append(s)
+                continue
+            if any(_is_duplicate(s, k) for k in kept):
+                continue
+            survivors.append(s)
+        if survivors:
+            kept.append(" ".join(survivors))
+    joiner = "\n\n" if keep_paragraphs else " "
+    out = joiner.join(kept).strip()
+    return out if len(out.split()) >= 25 else text
+
+
+def strip_framing(text: str) -> str:
+    """Rewrite the opening so it starts on the subject, not 'The image features ...'."""
+    out = FRAMING.sub("", text.strip())
+    m = SCENE_OPENER.match(out)
+    if m:
+        out = f"{m.group(1).strip()} {out[m.end():].strip()}".strip()
+    else:
+        m = SCENE_OPENER_BARE.match(out)
+        if m and len(out[m.end():].strip()) >= 40:
+            out = out[m.end():]
+    if out and out[0].islower():
+        out = out[0].upper() + out[1:]
+    return out
+
+
+def _warn_conflicts(text: str) -> None:
+    """Log sentences that name two different fur colours -- one of them is wrong."""
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
+        sets = {_color_set(x.group(1)) for x in FUR_PHRASE.finditer(sentence)}
+        if len(sets) > 1:
+            print(f"[caption-clean] possible colour conflict: {sentence[:140]}")
+
+
+def process(raw: str, keep_paragraphs: bool = False) -> str:
+    """Full cleaning chain, in the order that keeps a leaked name from costing a sentence."""
+    caption = rewrite_subjective_predicates(raw)
+    caption = rewrite_leaks(caption)
+    caption = strip_framing(caption)
+    caption = trim_interpretation(caption, keep_paragraphs)
+    _warn_conflicts(caption)
+    caption = clean_caption(caption, keep_paragraphs)
+    return caption
+
+
 def build_messages(prompt: str, image_path: str) -> list:
     """Build a llama-cpp chat message list: system + one multimodal user message."""
     b64 = base64.b64encode(load_and_resize(image_path)).decode("ascii")
@@ -152,6 +470,11 @@ def run_recaption(image_path: str, mode: str, out_path: str, dry_run: bool = Fal
         text = text[2:]
     text = text.strip()
     text = re.sub(r"<think>.*?(?:</think>|$)", "", text, flags=re.DOTALL).strip()
+
+    # 跑和工作流里 CaptionClean 一样的清洗链，把 "The image features..." 开头、
+    # 命名泄漏、评价句这些提示词管不住的东西后处理掉。keep_paragraphs=True 保留
+    # 段落空行，符合编辑器散文审阅的多段呈现（工作流是单行落盘，这里不同）。
+    text = process(text, keep_paragraphs=True)
 
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(text)

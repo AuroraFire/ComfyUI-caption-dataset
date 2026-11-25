@@ -112,6 +112,42 @@ try:
     except ValueError as e:
         check("非法模式抛 ValueError", True, str(e))
 
+    print("\n6. 清洗链（与 ComfyUI-caption-clean 对齐）")
+    # 提示词管不住模型：ToriiGate 会以 "The image features..." 开头、命名泄漏、
+    # 塞评价句。清洗链 process() 就是 workflow 里 CaptionClean 的那半部分。
+    framing = rec.process("The image features a cat girl standing in a field. "
+                          "The overall atmosphere is serene and beautiful.",
+                          keep_paragraphs=True)
+    check("掐掉 The image features 开头",
+          not framing.lstrip().lower().startswith("the image"), repr(framing)[:120])
+    check("命名泄漏被改写（cat girl）", "cat girl" not in framing.lower(), repr(framing)[:120])
+
+    leak = rec.process("Lucario from the Pokemon franchise stands in a room.",
+                       keep_paragraphs=True)
+    check("Lucario 被改写为外观描述", "lucario" not in leak.lower(), repr(leak)[:120])
+
+    # 一致性锁定：recaption.py 的清洗链必须和 ComfyUI-caption-clean 的 process()
+    # 逐字输出一致，防止将来两边漂移（这是第二份实现，只能靠测试钉住）。
+    clean_nodes = os.path.join(
+        os.path.dirname(HERE), "ComfyUI-caption-clean", "nodes.py")
+    if os.path.isfile(clean_nodes):
+        spec2 = importlib.util.spec_from_file_location("caption_clean_under_test",
+                                                       clean_nodes)
+        cc = importlib.util.module_from_spec(spec2)
+        spec2.loader.exec_module(cc)
+        samples = [
+            "The image features a lucario with blue fur.",
+            "A cat girl sits in a room. The overall atmosphere is cozy and inviting.",
+            "Her pose is suggestive, with her tongue sticking out.",
+        ]
+        for i, s in enumerate(samples):
+            got = rec.process(s, keep_paragraphs=False)
+            want = cc.process(s, keep_paragraphs=False)
+            check(f"清洗链一致 #{i}", got == want,
+                  f"\n  recaption: {got!r}\n  caption-clean: {want!r}")
+    else:
+        print("  跳过一致性对比（找不到 ComfyUI-caption-clean）")
+
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
