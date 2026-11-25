@@ -120,6 +120,10 @@
                所以点收藏词是复制英文（见 app.js 的 openFavoritesModal）。 -->
           <button class="btn btn-sm btn-outline-secondary" id="btnFavorites"
                   title="查看和管理收藏的英文词/短语">单词收藏夹</button>
+          <!-- 整段自由编辑：整个文件变成一个大文本框，随便改，应用后自动重新切句。
+               对应 app.js 的 toggleRawMode / renderRawMode。 -->
+          <button class="btn btn-sm btn-outline-secondary" id="btnRaw"
+                  title="整段自由编辑（改完自动重新切句）">整段编辑</button>
           <button class="btn btn-sm btn-outline-primary" id="btnTranslate">翻译本图</button>
           <button class="btn btn-sm btn-outline-secondary" id="btnRetranslate" title="忽略缓存重新翻译">重翻</button>
           <!-- 当前文件内查找替换（Ctrl+H）。只改当前文件，不跨文件。 -->

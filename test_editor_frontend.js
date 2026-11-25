@@ -693,6 +693,47 @@ setImmediate(() => {
   check('撤销回替换前', get('state.sentences[0]') === 'long hair grows',
     JSON.stringify(get('state.sentences')));
 
+  console.log('\n20. 整段自由编辑 toggleRawMode');
+  // toggleRawMode 进/退整段模式；进入时若已有中文要 confirm（测试桩 confirm 返回 true）
+  setState(`sentences = ['One sentence.', 'Two sentence.']`);
+  setState(`seps = [' ', '']`);
+  setState(`translations = [null, null]`);
+  setState(`rawMode = false`);
+  setState(`tagMode = true`);
+  setState(`tagManual = true`);
+  get('toggleRawMode')();
+  check('进入整段模式', get('state.rawMode') === true);
+  check('进整段时退出 tag 模式', get('state.tagMode') === false);
+  // 再点一次 = 退出，且不应用任何改动
+  get('toggleRawMode')();
+  check('再点退出整段模式', get('state.rawMode') === false);
+  check('退出不应用：句子仍是 2 句', get('state.sentences.length') === 2);
+
+  // 应用并重新切句：直接模拟应用逻辑，验证切句 + 中文清空 + 压栈
+  setState(`sentences = ['Old one.', 'Old two.']`);
+  setState(`seps = [' ', '']`);
+  setState(`translations = [{text: '旧一'}, {text: '旧二'}]`);
+  setState(`undoStack = []`);
+  setState(`redoStack = []`);
+  setState(`rawMode = true`);
+  vm.runInContext(`
+    // 与应用按钮等价：整段文本 → 重新切句
+    pushHistory('整段重写并重新切句');
+    const cut = splitSentencesClientWithSeps('New alpha. New beta. New gamma.');
+    state.sentences = cut.sentences;
+    state.seps = cut.seps;
+    state.translations = new Array(state.sentences.length).fill(null);
+    state.rawMode = false;
+    markDirty();
+    renderEditor();
+  `, sandbox);
+  check('应用后重新切成 3 句', get('state.sentences.length') === 3,
+    String(get('state.sentences.length')));
+  check('应用后退出整段模式', get('state.rawMode') === false);
+  check('应用后中文全部清空', get('state.translations').every((t) => t === null));
+  check('应用后已标未保存', get('state.dirty') === true);
+  check('应用可撤销', get('state.undoStack.length') === 1);
+
   console.log('\n' + '='.repeat(68));
   if (failures.length) {
     console.log(`失败 ${failures.length} 项: ${failures.join(', ')}`);

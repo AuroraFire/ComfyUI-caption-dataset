@@ -916,6 +916,7 @@ async function selectFile(stem) {
   highlightCurrentFile();
   state.dirty = false;
   state.rawMode = false;
+  syncRawModeButton();
   // 清掉上一份的比对基准：加载失败时不能拿旧文件的内容去比
   state.savedText = '';
   // 撤销栈属于当前文件，换文件必须清空，否则会把上一份的内容撤到这一份上
@@ -1384,6 +1385,9 @@ function toggleTagMode() {
     toast('先选一个文件', 'warning');
     return;
   }
+  // 和整段编辑互斥：进 tag 模式就退出整段模式
+  state.rawMode = false;
+  syncRawModeButton();
   state.tagMode = !state.tagMode;
   state.tagManual = true;
   syncTagModeButton();
@@ -2847,8 +2851,48 @@ document.addEventListener('click', (ev) => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 原文模式                                                            */
+/* 原文模式（整段自由编辑）                                             */
+/*                                                                     */
+/* 把整个文件渲染成一个大文本框，随便改（改标点、加删句子、重排）。     */
+/* 点「应用并重新切句」时才写回 state：重新切句 → 句子数可能变 → 中文   */
+/* 全部作废（新切出来的句子对不上旧的）。所以这是「粗改」的入口，      */
+/* 精确改单个词/中文仍回逐句视图。                                      */
 /* ------------------------------------------------------------------ */
+
+/** 工具栏「整段编辑」：进出整段模式。 */
+function toggleRawMode() {
+  if (!state.sentences.length) {
+    toast('先选一个文件', 'warning');
+    return;
+  }
+  if (!state.rawMode) {
+    // 进入前若有中文，提醒改完应用会清掉（用户点「应用」才真的清，这里只是预警）
+    const hasZh = state.translations.some((t) => t && t.text);
+    if (hasZh && !confirm('整段改完点「应用」会重新切句，所有中文译文需要重翻。继续？')) {
+      return;
+    }
+    // 和 tag 模式互斥：进整段编辑就退出 tag 模式
+    state.tagMode = false;
+    syncTagModeButton();
+    state.rawMode = true;
+  } else {
+    // 退出不应用 = 放弃改动，回到逐句视图（state 没被改过，安全）
+    state.rawMode = false;
+  }
+  syncRawModeButton();
+  renderEditor();
+}
+
+function syncRawModeButton() {
+  const btn = document.getElementById('btnRaw');
+  if (!btn) return;
+  btn.classList.toggle('active', !!state.rawMode);
+  btn.setAttribute('aria-pressed', state.rawMode ? 'true' : 'false');
+  btn.textContent = state.rawMode ? '退出整段' : '整段编辑';
+  btn.title = state.rawMode
+    ? '放弃整段改动，回到逐句视图'
+    : '整段自由编辑（改完自动重新切句）';
+}
 
 function renderRawMode(pane) {
   const ta = document.createElement('textarea');
@@ -2872,6 +2916,7 @@ function renderRawMode(pane) {
     state.seps = cut.seps;
     state.translations = new Array(state.sentences.length).fill(null);
     state.rawMode = false;
+    syncRawModeButton();
     markDirty();
     renderEditor();
   };
@@ -3893,6 +3938,8 @@ function bindEvents() {
 
   // Tag 审阅模式
   document.getElementById('btnTagMode').onclick = toggleTagMode;
+  // 整段自由编辑
+  document.getElementById('btnRaw').onclick = toggleRawMode;
   document.getElementById('btnTagGloss').onclick = () => {
     state.tagGlossTranslate = !state.tagGlossTranslate;
     syncTagModeButton();
