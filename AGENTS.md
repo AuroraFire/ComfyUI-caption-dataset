@@ -29,10 +29,10 @@ ComfyUI 自定义节点包，两件事：
 | `difftext.py` | 225 | 行级 + 词级 diff | 中：只此一份实现 |
 | `tagdict.py` | 182 | Danbooru 词库 | 低 |
 | `favorites.py` | 219 | 跨数据集收藏夹存取（含中文释义） | 低：文本快照，不碰数据集路径 |
-| `editor/core.js` | 299 | **纯逻辑**：切句/拼接、tag 切分、词区间、替换、路径压缩、收藏键 | 低：无 DOM、不读 state |
-| `editor/app.js` | 3829 | 编辑器全部前端逻辑 | 高 |
-| `editor/style.css` | 1521 | 样式 | 中：见 §6 的按钮尺寸陷阱 |
-| `editor/index.html` | 455 | 编辑器结构 | 中：id 被 app.js 大量引用 |
+| `editor/core.js` | 360 | **纯逻辑**：切句/拼接、tag 切分、词区间、替换、查找匹配、路径压缩、收藏键 | 低：无 DOM、不读 state |
+| `editor/app.js` | 4077 | 编辑器全部前端逻辑 | 高 |
+| `editor/style.css` | 1551 | 样式 | 中：见 §6 的按钮尺寸陷阱 |
+| `editor/index.html` | 498 | 编辑器结构 | 中：id 被 app.js 大量引用 |
 | `editor/manage.js` | 483 | 译文管理页 | 低 |
 | `js/caption_editor_hotkey.js` | — | 画布扩展，**只做导航** | 低 |
 
@@ -397,6 +397,8 @@ curl -s http://127.0.0.1:8188/caption-editor/api/tags/info
 ## 9. 已知未做的事
 
 - **跨文件批量翻译**：`translate()` 只作用于当前文件。60 张要逐张点。
+  同理**查找替换也只做当前文件**，跨文件批量替换（写 N 个 `.txt`、.bak 每文件只留首次、
+  历史上限 50 条，误换难整体回退）暂不做。
   共享缓存会让重复句子不重复计费，但 UI 上没有批量入口。
 - **「只看待标注」筛选**：灯能看出状态，但没有一键过滤。
 - **`.bak` 会在数据集目录里堆积**：目前只有单个还原，没有「清理全部」。

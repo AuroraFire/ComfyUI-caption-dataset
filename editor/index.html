@@ -122,6 +122,9 @@
                   title="查看和管理收藏的英文词/短语">单词收藏夹</button>
           <button class="btn btn-sm btn-outline-primary" id="btnTranslate">翻译本图</button>
           <button class="btn btn-sm btn-outline-secondary" id="btnRetranslate" title="忽略缓存重新翻译">重翻</button>
+          <!-- 当前文件内查找替换（Ctrl+H）。只改当前文件，不跨文件。 -->
+          <button class="btn btn-sm btn-outline-secondary" id="btnFind"
+                  title="在当前文件内查找替换（Ctrl+H）">查找替换</button>
           <!-- 重新描述：ToriiGate 按「人物/画风」把当前图重写成散文草稿。
                结果是草稿（只改内存不写盘），人物=禁止点名物种只描述特征，
                画风=必须点名物种/生物类型。 -->
@@ -256,6 +259,46 @@
 </div>
 
 <!-- 替换弹窗（替代 window.prompt —— Electron 不支持原生 prompt） -->
+<!-- 当前文件内查找替换 -->
+<div class="modal fade" id="findModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header py-2">
+        <h6 class="modal-title">查找替换（当前文件）</h6>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div class="mb-2">
+          <label class="form-label small text-muted mb-1">查找</label>
+          <input type="text" class="form-control form-control-sm" id="findInput"
+                 placeholder="要查找的文字" autocomplete="off">
+        </div>
+        <div class="mb-2">
+          <label class="form-label small text-muted mb-1">替换为</label>
+          <input type="text" class="form-control form-control-sm" id="replaceAllInput"
+                 placeholder="留空 = 删除匹配到的文字" autocomplete="off">
+        </div>
+        <div class="d-flex align-items-center gap-2 mb-2">
+          <div class="form-check form-check-inline m-0">
+            <input class="form-check-input" type="checkbox" id="findCaseSensitive">
+            <label class="form-check-label small" for="findCaseSensitive">区分大小写</label>
+          </div>
+          <span class="small text-muted ms-auto" id="findCount">0 处</span>
+        </div>
+        <!-- 全部替换前的预览：列出前几处，确认后才改 -->
+        <div class="find-preview" id="findPreview" hidden></div>
+      </div>
+      <div class="modal-footer py-1">
+        <span class="small text-muted me-auto" id="findState"></span>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="btnFindPrev">上一处</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="btnFindNext">下一处</button>
+        <button type="button" class="btn btn-sm btn-outline-primary" id="btnReplaceOne">替换</button>
+        <button type="button" class="btn btn-sm btn-warning" id="btnReplaceAll">全部替换</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="modal fade" id="replaceModal" tabindex="-1">
   <div class="modal-dialog modal-dialog-centered">
     <div class="modal-content">

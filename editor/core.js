@@ -128,6 +128,67 @@ function replaceAtRange(original, start, end, replacement) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 当前文件内查找替换                                                  */
+/*                                                                     */
+/* 只作用于当前文件（跨句），不改数据层：返回「哪句的哪个区间命中」，   */
+/* app.js 拿到后统一走 pushHistory + 原地改 state.sentences。          */
+/* 用**子串**匹配而不是词首匹配：用户明确输入一段要替换的文字时，      */
+/* 连 "hair" 里的一部分都想换，按词首反而换不到。                      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 在句子数组里找所有命中。q 为空返回空数组。
+ *
+ * 返回 [{ index, start, end, text }]，按句子顺序、句内从左到右。
+ * 每个命中独立成条（不合并重叠），因为替换时逐条替换最简单可靠。
+ */
+function findMatches(sentences, q, caseSensitive = false) {
+  const query = String(q || '');
+  if (!query) return [];
+  const hay = caseSensitive ? null : query.toLowerCase();
+  const out = [];
+  (sentences || []).forEach((sentence, index) => {
+    const text = String(sentence || '');
+    const hayText = caseSensitive ? text : text.toLowerCase();
+    const needle = caseSensitive ? query : hay;
+    let from = 0;
+    while (from <= hayText.length - needle.length) {
+      const at = hayText.indexOf(needle, from);
+      if (at < 0) break;
+      out.push({ index, start: at, end: at + needle.length,
+                 text: text.slice(at, at + needle.length) });
+      from = at + needle.length;   // 不重叠，避免 "aa" 在 "aaa" 里算出两个叠在一起的
+    }
+  });
+  return out;
+}
+
+/**
+ * 按命中列表替换。matches 必须来自 findMatches（顺序无关，这里按句内从右到左替换，
+ * 避免前面的替换把后面的 offset 挤偏）。
+ *
+ * 返回新的句子数组；没命中的句子原样保留。
+ */
+function replaceAllMatches(sentences, matches, replacement) {
+  const next = (sentences || []).map((s) => String(s || ''));
+  const byIndex = new Map();
+  for (const m of matches || []) {
+    if (!byIndex.has(m.index)) byIndex.set(m.index, []);
+    byIndex.get(m.index).push(m);
+  }
+  for (const [index, list] of byIndex) {
+    // 从右往左替换，leftmost 的 offset 不受影响
+    list.sort((a, b) => b.start - a.start);
+    let text = next[index];
+    for (const m of list) {
+      text = text.slice(0, m.start) + String(replacement ?? '') + text.slice(m.end);
+    }
+    next[index] = text;
+  }
+  return next;
+}
+
+/* ------------------------------------------------------------------ */
 /* Tag 堆砌（Danbooru 风格）                                           */
 /*                                                                     */
 /* dagasi 那类数据集是 "dagasi, 2girls, pussy, ..." 一整行逗号分隔的 tag，  */

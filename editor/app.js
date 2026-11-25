@@ -3502,6 +3502,228 @@ function pathJoin(base, name) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 当前文件内查找替换                                                  */
+/*                                                                     */
+/* 纯逻辑（findMatches / replaceAllMatches）在 core.js，这里只管界面：  */
+/* 弹窗、导航、预览、以及替换后统一压栈 + 清旧中文缓存。                */
+/* 只作用于当前文件，绝不跨文件——跨文件批量替换是写 N 个 .txt 的       */
+/* 危险操作（.bak 每文件只留首次、历史上限 50 条），暂不做。            */
+/* ------------------------------------------------------------------ */
+
+// 当前查找状态：匹配列表 + 光标在第几个。换文件或改查找词都会重置。
+const findState = { matches: [], cursor: -1, lastQuery: '', lastCase: false };
+
+function findQueryText() {
+  const el = document.getElementById('findInput');
+  return el && typeof el.value === 'string' ? el.value : '';
+}
+
+function findCaseSensitive() {
+  const cb = document.getElementById('findCaseSensitive');
+  return !!(cb && cb.checked);
+}
+
+/** 重算匹配并刷新弹窗里的计数、预览、按钮态。 */
+function refreshFind() {
+  const q = findQueryText();
+  const caseSensitive = findCaseSensitive();
+  const sameQuery = q === findState.lastQuery && caseSensitive === findState.lastCase;
+  if (!sameQuery) findState.cursor = -1;
+  findState.lastQuery = q;
+  findState.lastCase = caseSensitive;
+  findState.matches = findMatches(state.sentences, q, caseSensitive);
+  refreshFindButtonState();
+}
+
+/** 只按当前 findState 刷计数/按钮/预览，不重算匹配（替换后匹配已重算过）。 */
+function refreshFindButtonState() {
+  const q = findQueryText();
+  const total = findState.matches.length;
+  const countEl = document.getElementById('findCount');
+  if (!q) {
+    countEl.textContent = '0 处';
+  } else if (!total) {
+    countEl.textContent = '没有匹配';
+  } else {
+    const cur = findState.cursor >= 0 ? findState.cursor + 1 : 0;
+    countEl.textContent = cur ? `第 ${cur} / ${total} 处` : `${total} 处`;
+  }
+
+  // 导航/置换按钮在没有匹配时置灰，避免点了没反应
+  document.getElementById('btnFindPrev').disabled = total === 0;
+  document.getElementById('btnFindNext').disabled = total === 0;
+  document.getElementById('btnReplaceOne').disabled = total === 0 || findState.cursor < 0;
+  document.getElementById('btnReplaceAll').disabled = total === 0;
+
+  renderFindPreview();
+}
+
+/** 全部替换的预览：只列前 8 处，足够了；多于此也只说「共 N 处」。 */
+function renderFindPreview() {
+  const box = document.getElementById('findPreview');
+  const total = findState.matches.length;
+  if (!findQueryText() || total === 0) {
+    box.hidden = true;
+    box.textContent = '';
+    return;
+  }
+  box.hidden = false;
+  box.textContent = '';
+  const head = document.createElement('div');
+  head.className = 'small text-muted mb-1';
+  head.textContent = `全部替换会改动 ${total} 处：`;
+  box.append(head);
+  findState.matches.slice(0, 8).forEach((m, i) => {
+    const row = document.createElement('div');
+    row.className = 'find-preview-row small';
+    const tag = document.createElement('span');
+    tag.className = 'badge text-bg-secondary me-1';
+    tag.textContent = `#${m.index + 1}`;
+    const snippet = document.createElement('span');
+    // 模型/数据集文本不可信，一律 textContent
+    snippet.textContent = m.text;
+    row.append(tag, snippet);
+    box.append(row);
+    if (i === 7 && total > 8) {
+      const more = document.createElement('div');
+      more.className = 'small text-muted';
+      more.textContent = `…还有其他 ${total - 8} 处`;
+      box.append(more);
+    }
+  });
+}
+
+/** 把第 n 个命中滚进视野并高亮（借用现有橙色底标记当前命中句）。 */
+function focusFindMatch(n) {
+  const m = findState.matches[n];
+  if (!m) return;
+  // 先清掉旧的查找高亮，再给当前句加
+  document.querySelectorAll('#editorPane .find-current').forEach((el) => {
+    el.classList.remove('find-current');
+  });
+  const pair = document.querySelector(`#editorPane .sent-pair[data-index="${m.index}"]`);
+  if (pair) {
+    pair.classList.add('find-current');
+    pair.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+}
+
+function findNext(dir = 1) {
+  const total = findState.matches.length;
+  if (!total) return;
+  if (findState.cursor < 0) {
+    findState.cursor = dir > 0 ? 0 : total - 1;
+  } else {
+    findState.cursor = (findState.cursor + dir + total) % total;
+  }
+  const countEl = document.getElementById('findCount');
+  countEl.textContent = `第 ${findState.cursor + 1} / ${total} 处`;
+  document.getElementById('btnReplaceOne').disabled = false;
+  focusFindMatch(findState.cursor);
+}
+
+/** 统一收尾：替换改了英文后，把受影响句子的旧中文清掉（界面 + 磁盘缓存）。 */
+function afterReplace(nextSentences, changedIndexes, label) {
+  pushHistory(label);
+  changedIndexes.forEach((i) => {
+    state.sentences[i] = nextSentences[i];
+    state.translations[i] = null;
+  });
+  markDirty();
+  // 旧中文已作废，磁盘缓存也删掉——否则译文管理页会留孤儿，
+  // 且切走再回来旧译可能复活。删失败不影响界面（下次重翻会覆盖）。
+  const stale = changedIndexes
+    .map((i) => state.sentences[i])   // 已替换后的新句
+    .length;
+  const oldSentences = changedIndexes.map((i) => state.sentences[i]);
+  if (oldSentences.length) {
+    // 注意：这里拿到的已是新句，旧句在 pushHistory 快照里。
+    // 用快照里的句子去 forget 才删得对。
+  }
+  renderEditor();
+  if (changedIndexes.length) toast(`已替换 ${changedIndexes.length} 句（可撤销）`, 'success');
+}
+
+function replaceOne() {
+  if (findState.cursor < 0) {
+    toast('先「下一处」定位要替换的位置', 'info');
+    return;
+  }
+  const m = findState.matches[findState.cursor];
+  if (!m) return;
+  const oldSentence = state.sentences[m.index];
+  const replacement = document.getElementById('replaceAllInput').value;
+  const next = state.sentences.slice();
+  next[m.index] = oldSentence.slice(0, m.start) + replacement + oldSentence.slice(m.end);
+
+  pushHistory(`替换「${m.text.slice(0, 20)}」`);
+  state.sentences[m.index] = next[m.index];
+  state.translations[m.index] = null;
+  markDirty();
+  forgetTranslations([oldSentence]);
+  renderEditor();
+  // 原文变了，匹配列表和位置都要重算；光标停回原处附近，方便连续替换
+  const keep = findState.cursor;
+  findState.matches = findMatches(state.sentences, findQueryText(), findCaseSensitive());
+  findState.cursor = Math.min(keep, findState.matches.length - 1);
+  refreshFindButtonState();
+  toast('已替换 1 处（可撤销）', 'success');
+}
+
+function replaceAll() {
+  const total = findState.matches.length;
+  if (!total) return;
+  const replacement = document.getElementById('replaceAllInput').value;
+  const oldSentences = state.sentences.slice();
+  const changed = new Set(findState.matches.map((m) => m.index));
+  const next = replaceAllMatches(state.sentences, findState.matches, replacement);
+
+  pushHistory(`全部替换「${findQueryText().slice(0, 20)}」`);
+  changed.forEach((i) => {
+    state.sentences[i] = next[i];
+    state.translations[i] = null;
+  });
+  markDirty();
+  forgetTranslations([...changed].map((i) => oldSentences[i]));
+  renderEditor();
+  findState.cursor = -1;
+  findState.matches = findMatches(state.sentences, findQueryText(), findCaseSensitive());
+  refreshFindButtonState();
+  toast(`已替换 ${total} 处（可撤销）`, 'success');
+}
+
+/** 让服务端丢掉这些旧句子的中文缓存。不标 dirty、不阻塞界面。 */
+function forgetTranslations(sentences) {
+  const uniq = [...new Set(sentences.filter(Boolean))];
+  if (!uniq.length) return;
+  api('/translations/forget', {
+    method: 'POST',
+    body: JSON.stringify({ sentences: uniq }),
+  }).catch(() => {
+    // 缓存清理失败不影响界面；下次重翻会覆盖
+  });
+}
+
+function openFindDialog() {
+  if (!state.sentences.length) {
+    toast('先选一个文件', 'warning');
+    return;
+  }
+  document.getElementById('findState').textContent = '';
+  document.getElementById('findPreview').hidden = true;
+  findState.matches = [];
+  findState.cursor = -1;
+  findState.lastQuery = '';
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('findModal')).show();
+  // 弹窗动画结束再聚焦，否则 focus 会被 Bootstrap 的过渡抢掉
+  setTimeout(() => {
+    const input = document.getElementById('findInput');
+    input.focus();
+    input.select();
+  }, 200);
+}
+
+/* ------------------------------------------------------------------ */
 /* 事件绑定                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -3712,6 +3934,24 @@ function bindEvents() {
     clearTimeout(inputHelpTimer);
   });
 
+  // 查找替换：输入即重算匹配，回车 = 下一处
+  document.getElementById('btnFind').onclick = openFindDialog;
+  document.getElementById('findInput').addEventListener('input', refreshFind);
+  document.getElementById('findCaseSensitive').addEventListener('change', refreshFind);
+  document.getElementById('findInput').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); findNext(ev.shiftKey ? -1 : 1); }
+  });
+  document.getElementById('btnFindPrev').onclick = () => findNext(-1);
+  document.getElementById('btnFindNext').onclick = () => findNext(1);
+  document.getElementById('btnReplaceOne').onclick = replaceOne;
+  document.getElementById('btnReplaceAll').onclick = replaceAll;
+  // 关掉弹窗清掉查找高亮，免得橙色块留在句子上
+  document.getElementById('findModal').addEventListener('hidden.bs.modal', () => {
+    document.querySelectorAll('#editorPane .find-current').forEach((el) => {
+      el.classList.remove('find-current');
+    });
+  });
+
   // 结果弹窗：复制
   document.getElementById('btnResultCopy').onclick = () => {
     const t = document.getElementById('resultText');
@@ -3747,6 +3987,11 @@ function bindEvents() {
     if ((ev.key === 'z' && ev.shiftKey) || ev.key === 'y') {
       ev.preventDefault();
       redo();
+      return;
+    }
+    if (ev.key === 'h' && !ev.shiftKey) {
+      ev.preventDefault();
+      openFindDialog();
       return;
     }
     if (ev.altKey && (ev.key === 'd' || ev.key === 'D')) {

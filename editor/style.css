@@ -1519,3 +1519,33 @@ textarea.zh-hit {
     display: none;
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* 当前文件内查找替换                                                  */
+/*                                                                     */
+/* 当前命中句整句描橙边 + 浅底：中文在 textarea 里没法只给几个字上色，  */
+/* 所以整句标记。不要用 .word.hit——那是搜索命中用的，语义不同。         */
+/* ------------------------------------------------------------------ */
+
+.sent-pair.find-current {
+  outline: 2px solid #fd7e14;
+  outline-offset: 2px;
+  border-radius: 4px;
+  background: rgba(253, 126, 20, 0.08);
+}
+
+/* 预览列表：只列前几处命中，密集排布，别撑高弹窗 */
+.find-preview {
+  max-height: 180px;
+  overflow-y: auto;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 4px;
+  padding: 6px 8px;
+}
+
+.find-preview-row {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.7;
+}

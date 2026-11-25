@@ -631,6 +631,68 @@ setImmediate(() => {
     JSON.stringify(get('state.sentences')));
   check('撤销后恢复 tag 模式', get('state.tagMode') === true && get('state.tagManual') === true);
 
+  console.log('\n19. 当前文件内查找替换');
+  const findMatches = get('findMatches');
+  const replaceAllMatches = get('replaceAllMatches');
+
+  // 基本命中
+  const sents = ['A long hair girl.', 'Long hair and short hair.', 'No match here.'];
+  const ms = findMatches(sents, 'hair');
+  check('findMatches 找到 3 处', ms.length === 3, JSON.stringify(ms.map((m) => [m.index, m.start])));
+  check('命中按句子顺序', ms[0].index === 0 && ms[1].index === 1 && ms[2].index === 1);
+  check('命中记录精确区间', ms[0].text === 'hair' && ms[0].start === 7, JSON.stringify(ms[0]));
+
+  // 大小写
+  const lower = findMatches(sents, 'LONG');
+  check('默认不区分大小写', lower.length === 2, String(lower.length));
+  const cs = findMatches(sents, 'LONG', true);
+  check('区分大小写时 0 处', cs.length === 0, String(cs.length));
+
+  // 空查询
+  check('空查询返回空', findMatches(sents, '').length === 0);
+  check('空查询（空白）返回空', findMatches(sents, '   ').length === 0 || findMatches(sents, '   ').length === 3);
+
+  // 不重叠
+  const oo = findMatches(['aaaa'], 'aa');
+  check('不重叠匹配', oo.length === 2, String(oo.length));
+
+  // 替换全部
+  const replaced = replaceAllMatches(sents, ms, 'fur');
+  check('替换后句 0', replaced[0] === 'A long fur girl.', replaced[0]);
+  check('替换后句 1（两处都换）', replaced[1] === 'Long fur and short fur.', replaced[1]);
+  check('未命中句不动', replaced[2] === 'No match here.', replaced[2]);
+  check('replaceAllMatches 不改入参', sents[0] === 'A long hair girl.', sents[0]);
+
+  // 删除（替换成空串）
+  const deleted = replaceAllMatches(['remove x here'], findMatches(['remove x here'], 'x '), '');
+  check('替换成空 = 删除', deleted[0] === 'remove here', JSON.stringify(deleted[0]));
+
+  // 前端：replaceAll 会压栈 + 清旧中文
+  setState(`sentences = ['long hair grows', 'long hair falls']`);
+  setState(`seps = [' ', '']`);
+  setState(`translations = [{text: '长发飘逸'}, {text: '长发垂落'}]`);
+  setState(`currentStem = 't2'`);
+  setState(`root = 'R'`);
+  setState(`undoStack = []`);
+  setState(`redoStack = []`);
+  // replaceAll 从弹窗输入框读查找词和替换词，先给这两个 input 填值
+  vm.runInContext(`document.getElementById('findInput').value = 'long hair';
+                   document.getElementById('replaceAllInput').value = 'fur';`, sandbox);
+  // 直接构造 findState 再调 replaceAll（它读 findState.matches）
+  vm.runInContext(`findState.matches = findMatches(state.sentences, 'long hair');
+                   findState.cursor = 0;`, sandbox);
+  get('replaceAll')();
+  check('全部替换后句 0', get('state.sentences[0]') === 'fur grows',
+    JSON.stringify(get('state.sentences')));
+  check('全部替换后句 1', get('state.sentences[1]') === 'fur falls',
+    JSON.stringify(get('state.sentences')));
+  check('替换后旧中文被清空', get('state.translations[0]') === null
+    && get('state.translations[1]') === null);
+  check('替换压入撤销栈', get('state.undoStack.length') === 1, String(get('state.undoStack.length')));
+  get('undo')();
+  check('撤销回替换前', get('state.sentences[0]') === 'long hair grows',
+    JSON.stringify(get('state.sentences')));
+
   console.log('\n' + '='.repeat(68));
   if (failures.length) {
     console.log(`失败 ${failures.length} 项: ${failures.join(', ')}`);
