@@ -37,6 +37,11 @@
       <button class="btn btn-sm btn-outline-light" id="btnTheme" title="切换深色/浅色（Ctrl+Alt+D）">🌙</button>
       <span class="badge text-bg-secondary" id="statBadge"
             title="百度翻译凭据状态">未加载</span>
+      <!-- 跨文件的改动总览：哪些文件改过、最近改的是哪个。
+           和编辑区页脚那个「版本历史」是两件事——那个是单文件的时间线 + 差异对比，
+           这个是跨文件的清单。文案上要能分辨，别让用户以为点了同一个东西。 -->
+      <button class="btn btn-sm btn-outline-light" id="btnHistoryOverview"
+              title="查看整个数据集里改过哪些文件（只读）">改动记录</button>
       <a class="btn btn-sm btn-outline-light" id="btnManage" href="/caption-editor/manage"
          title="查看、搜索、编辑所有译文">译文管理</a>
       <button class="btn btn-sm btn-outline-light" id="btnSettings" data-bs-toggle="modal" data-bs-target="#settingsModal">设置</button>
@@ -427,6 +432,29 @@
       <div class="modal-footer py-1">
         <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">取消</button>
         <button type="button" class="btn btn-sm btn-primary" id="btnReplaceApply">替换</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 跨文件改动总览（只读）：回答「我改了哪些、最近改的是哪个」。
+     不回滚、不预览差异——那些在单文件的「版本历史」里做，这个界面只负责导航。 -->
+<div class="modal fade" id="historyOverviewModal" tabindex="-1">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header py-2">
+        <h6 class="modal-title">改动记录</h6>
+        <small class="text-muted ms-2" id="historyOverviewStats"></small>
+        <button type="button" class="btn-close ms-auto" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body py-2">
+        <div class="form-text mb-2">
+          只列出有保存记录的图。点一条跳到那张图继续编辑；
+          想对比某一版的具体差异，用编辑区页脚的「版本历史」。
+        </div>
+        <div class="list-group list-group-flush" id="historyOverviewList">
+          <div class="p-3 text-muted small">加载中…</div>
+        </div>
       </div>
     </div>
   </div>

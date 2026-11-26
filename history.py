@@ -203,3 +203,67 @@ def bak_version(root: str, stem: str) -> dict | None:
         "text": text,
         "kind": "bak",
     }
+
+
+def scan_overview(root: str) -> list[dict]:
+    """Per-file change summary across a dataset, newest first.
+
+    Deliberately NOT a reuse of `load()`: that returns every record's full `text` plus a
+    computed `uid`. An overview only needs "when was this file last touched and how many
+    times" — reading 500 files × 50 full captions to answer that is pure waste, and the
+    dataset that motivates this feature is exactly the one big enough to notice.
+
+    Each row is {"stem", "last_t", "count"}. Memory is O(1) per file: records are parsed
+    one line at a time and only two scalars are kept.
+
+    Never creates the history directory. A read-only query must not leave a
+    `.caption_history/` behind in a dataset the user merely opened.
+    """
+    base = os.path.join(os.path.abspath(root), HISTORY_DIRNAME)
+    if not os.path.isdir(base):
+        return []
+
+    out: list[dict] = []
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return []
+
+    for name in names:
+        if not name.endswith(".jsonl"):
+            continue
+        full = os.path.join(base, name)
+        if not os.path.isfile(full):
+            continue
+
+        stem = name[: -len(".jsonl")]
+        last_t = 0
+        count = 0
+        try:
+            with open(full, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except json.JSONDecodeError:
+                        # 一行坏掉不代表整个文件坏掉，也不能拖累其他文件
+                        continue
+                    if not isinstance(row, dict):
+                        continue
+                    # 只需要时间和条数；正文留在磁盘上，谁要看谁再按 stem 去 load()
+                    t = row.get("t")
+                    if isinstance(t, (int, float)) and t > last_t:
+                        last_t = int(t)
+                    count += 1
+        except OSError:
+            continue
+
+        if count == 0:
+            continue
+        out.append({"stem": stem, "last_t": last_t, "count": count})
+
+    # 时间倒序；同一秒内的按 stem 升序，保证重复请求结果一致
+    out.sort(key=lambda r: (-r["last_t"], r["stem"]))
+    return out

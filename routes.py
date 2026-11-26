@@ -892,6 +892,56 @@ async def api_history(request):
     })
 
 
+async def api_history_overview(request):
+    """跨文件的改动总览：哪些文件改过、最近改的是哪个。
+
+    只读。不回滚、不预览、不改任何东西——单文件回滚仍在 /api/history 那套里做。
+    正文留在磁盘上不读：总览只要时间戳和条数（见 history.scan_overview）。
+
+    `backed_up` 复用 _pair()（它已经 stat 过 .bak），`unsaved` 由前端传：
+    「有 .bak」和「本次会话未保存」是两件不同的事，磁盘上看不出后者。
+    """
+    root = _dataset_root(request)
+    rows = hist.scan_overview(root)
+
+    # 前端把 state.unsaved 带上来（纯内存状态，后端无从推断）。
+    # 不信任其内容，只当成集合用。
+    body = {}
+    if request.can_read_body:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 - GET 带不带 body 都该能用
+            body = {}
+    unsaved_raw = body.get("unsaved") if isinstance(body, dict) else None
+    unsaved = {str(s) for s in unsaved_raw} if isinstance(unsaved_raw, list) else set()
+
+    # 文件是否还在数据集里 + 有没有 .bak
+    present = {it["stem"]: it for it in _pair(root)}
+
+    items = []
+    for r in rows:
+        stem = r["stem"]
+        meta = present.get(stem)
+        items.append({
+            "stem": stem,
+            "last_t": r["last_t"],
+            "count": r["count"],
+            "backed_up": bool(meta and meta.get("backed_up")),
+            "unsaved": stem in unsaved,
+            # 文件被外部删掉了：能看见记录，但点不过去
+            "missing": meta is None,
+        })
+
+    return web.json_response({
+        "ok": True,
+        "root": root,
+        "items": items,
+        "files": len(items),
+        "total": sum(i["count"] for i in items),
+        "max": hist.MAX_ENTRIES,
+    })
+
+
 async def api_history_diff(request):
     """把某个历史版本和当前内容做行级对比。
 
@@ -1579,6 +1629,8 @@ ROUTES = [
     ("POST", "/caption-editor/api/restore", api_restore),
     # 版本历史：时间线 + 双栏 diff + 回滚
     ("GET", "/caption-editor/api/history", api_history),
+    # 跨文件改动总览（只读）：哪些文件改过、最近改的是哪个
+    ("GET", "/caption-editor/api/history/overview", api_history_overview),
     ("GET", "/caption-editor/api/history/diff", api_history_diff),
     ("POST", "/caption-editor/api/history/rollback", api_history_rollback),
     ("POST", "/caption-editor/api/translate", api_translate),

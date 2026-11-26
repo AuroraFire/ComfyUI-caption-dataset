@@ -242,6 +242,66 @@ try:
     check("clear 返回删除条数", n == 1, str(n))
     check("clear 后为空", hist.load(dataset, "bye") == [])
 
+    # ------------------------------------------------------------------ #
+    print("\n9. 跨文件改动总览 scan_overview")
+
+    ov = os.path.join(tmp, "overview")
+    os.makedirs(ov, exist_ok=True)
+
+    check("无历史目录返回空", hist.scan_overview(ov) == [])
+    hist_dir = os.path.join(ov, hist.HISTORY_DIRNAME)
+    check("查询不创建历史目录", not os.path.isdir(hist_dir))
+
+    os.makedirs(hist_dir, exist_ok=True)
+    check("空历史目录返回空", hist.scan_overview(ov) == [])
+
+    hist.append(ov, "a", "First A.", when=1000)
+    hist.append(ov, "a", "Second A.", when=3000)
+    hist.append(ov, "b", "Only B.", when=2000)
+    hist.append(ov, "c", "C1.", when=1500)
+    hist.append(ov, "c", "C2.", when=1600)
+    hist.append(ov, "c", "C3.", when=1700)
+
+    rows = hist.scan_overview(ov)
+    by = {r["stem"]: r for r in rows}
+    check("扫出 3 个文件", len(rows) == 3, str([r["stem"] for r in rows]))
+    check("a 有 2 条", by["a"]["count"] == 2, str(by.get("a")))
+    check("a 最近时间是 3000", by["a"]["last_t"] == 3000, str(by.get("a")))
+    check("c 有 3 条", by["c"]["count"] == 3, str(by.get("c")))
+    check("按最近时间倒序", [r["stem"] for r in rows] == ["a", "b", "c"],
+          str([(r["stem"], r["last_t"]) for r in rows]))
+    check("每条只有 stem/last_t/count",
+          all(set(r) == {"stem", "last_t", "count"} for r in rows), str(rows[0]))
+    check("不返回正文", all("text" not in r for r in rows))
+
+    # 整个文件坏掉：跳过，不拖累其他文件
+    with open(os.path.join(hist_dir, "broken.jsonl"), "w", encoding="utf-8") as f:
+        f.write("{not json}\n")
+    check("坏文件被跳过", len(hist.scan_overview(ov)) == 3,
+          str([r["stem"] for r in hist.scan_overview(ov)]))
+
+    # 部分行坏掉：该文件仍以好行参与
+    with open(os.path.join(hist_dir, "partial.jsonl"), "w", encoding="utf-8") as f:
+        f.write(json.dumps({"t": 5000, "text": "ok"}) + "\n")
+        f.write("garbage line\n")
+        f.write(json.dumps({"t": 6000, "text": "ok2"}) + "\n")
+    rows3 = hist.scan_overview(ov)
+    p = next((r for r in rows3 if r["stem"] == "partial"), None)
+    check("部分坏行仍计入", p is not None and p["count"] == 2, str(p))
+    check("部分坏行取较新时间", p is not None and p["last_t"] == 6000, str(p))
+    check("坏行文件排到最前", rows3[0]["stem"] == "partial", str(rows3[0]))
+
+    # 只认 .jsonl，同目录其他文件不当历史
+    with open(os.path.join(hist_dir, "notes.txt"), "w", encoding="utf-8") as f:
+        f.write("ignore me")
+    check("非 jsonl 被忽略", len(hist.scan_overview(ov)) == 4,
+          str([r["stem"] for r in hist.scan_overview(ov)]))
+
+    # 数据集根目录的字幕不该被读（总览只扫历史目录）
+    with open(os.path.join(ov, "a.txt"), "w", encoding="utf-8") as f:
+        f.write("A caption")
+    check("根目录字幕不影响总览", len(hist.scan_overview(ov)) == 4)
+
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

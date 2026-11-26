@@ -358,3 +358,31 @@ function favoriteLooksEnglish(text) {
   const s = String(text || '').trim();
   return !!favoriteKey(s) && /[A-Za-z0-9]/.test(s) && !/[\u4e00-\u9fff]/.test(s);
 }
+
+/**
+ * 时间戳 → 「刚刚 / 5 分钟前 / 3 小时前 / 2 天前 / 具体日期」。
+ *
+ * 改动总览要回答的是「最近改的是哪个」，相对时间比 "2026-11-26 17:27" 更快读懂。
+ *
+ * 单位约定（别混）：`ts` 是**秒**（历史记录里的 `t` 就是 Unix 秒），
+ * `now` 是**毫秒**（直接传 Date.now()）。两个单位不同是有意的——前者跟数据格式走，
+ * 后者跟浏览器 API 走——但正因为不同，函数里必须只有一处换算。
+ *
+ * `now` 显式传入是为了让它是纯函数，测试可以固定时间而不随真实时钟漂移。
+ */
+function shortAgo(ts, now) {
+  const t = Number(ts) || 0;
+  if (!t) return '未知时间';
+  const nowMs = Number.isFinite(Number(now)) && Number(now) > 0
+    ? Number(now)
+    : Date.now();
+  const diff = Math.floor(nowMs / 1000) - t;   // 唯一的秒/毫秒换算点
+  if (diff < 0) return '刚刚';           // 时钟偏差，不当成未来时间吓人
+  if (diff < 60) return '刚刚';
+  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+  if (diff < 86400 * 30) return `${Math.floor(diff / 86400)} 天前`;
+  const d = new Date(t * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}

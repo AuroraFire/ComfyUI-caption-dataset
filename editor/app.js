@@ -3406,6 +3406,132 @@ function syncHistoryButton(hasHistory) {
   btn.hidden = !hasHistory;
 }
 
+/* ------------------------------------------------------------------ */
+/* 跨文件改动总览（只读）                                              */
+/* ------------------------------------------------------------------ */
+//
+// 和上面那个单文件「版本历史」分工明确：
+//   版本历史 = 一个文件的时间线 + 差异对比 + 回滚
+//   改动记录 = 跨文件的清单，只回答「哪些文件改过、最近改的是哪个」
+// 这里刻意不提供任何修改能力：回滚只有一处实现，多一处就多一处要维护的分叉。
+
+/** 打开总览：拉后端清单，渲染，显示弹窗。 */
+async function openHistoryOverview() {
+  if (!state.root) { toast('先选择数据集目录', 'warning'); return; }
+  const modal = bootstrap.Modal.getOrCreateInstance(
+    document.getElementById('historyOverviewModal'));
+  const listEl = document.getElementById('historyOverviewList');
+  const statsEl = document.getElementById('historyOverviewStats');
+  listEl.textContent = '';
+  const loading = document.createElement('div');
+  loading.className = 'p-3 text-muted small';
+  loading.textContent = '加载中…';
+  listEl.append(loading);
+  if (statsEl) statsEl.textContent = '';
+  modal.show();
+
+  let data;
+  try {
+    // unsaved 是纯内存状态，后端无从推断，必须由前端带上。
+    // root 走 query 与其它接口一致；unsaved 放 body（GET 带 body aiohttp 支持）。
+    data = await api('/history/overview?root=' + encodeURIComponent(state.root), {
+      method: 'GET',
+      body: JSON.stringify({ unsaved: [...state.unsaved] }),
+    });
+  } catch (e) {
+    listEl.textContent = '';
+    const err = document.createElement('div');
+    err.className = 'p-3 text-danger small';
+    err.textContent = `加载失败：${e.message}`;
+    listEl.append(err);
+    return;
+  }
+
+  renderHistoryOverview(data);
+}
+
+/** 渲染总览列表。磁盘内容（编号）一律 textContent。 */
+function renderHistoryOverview(data) {
+  const listEl = document.getElementById('historyOverviewList');
+  const statsEl = document.getElementById('historyOverviewStats');
+  const items = (data && data.items) || [];
+  const files = (data && data.files) || 0;
+  const total = (data && data.total) || 0;
+
+  if (statsEl) {
+    statsEl.textContent = files
+      ? `${files} 个文件改过 · 共 ${total} 条记录`
+      : '';
+  }
+
+  listEl.textContent = '';
+
+  if (!items.length) {
+    // 空态要说清楚「为什么空」，不然一片白看着像加载失败
+    const empty = document.createElement('div');
+    empty.className = 'p-3 text-muted small';
+    empty.textContent = '这个数据集还没有任何保存记录。改动会在你点「保存」后出现在这里。';
+    listEl.append(empty);
+    return;
+  }
+
+  const now = Date.now();
+  items.forEach((it) => {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'list-group-item list-group-item-action d-flex align-items-center gap-2 py-2';
+
+    const stem = document.createElement('span');
+    stem.className = 'fw-bold font-monospace';
+    stem.textContent = it.stem;           // 来自文件名，不可信 → textContent
+    row.append(stem);
+
+    // 「未保存」比「已备份」更需要眼睛：前者是现在还没落盘，丢了就没了
+    if (it.unsaved) {
+      const b = document.createElement('span');
+      b.className = 'badge text-bg-warning';
+      b.textContent = '未保存';
+      b.title = '本次会话改过但还没保存';
+      row.append(b);
+    } else if (it.backed_up) {
+      const b = document.createElement('span');
+      b.className = 'badge text-bg-secondary';
+      b.textContent = '已备份';
+      b.title = '磁盘上有 .bak；这只说明历史上保存过，不代表现在有没有改动';
+      row.append(b);
+    }
+
+    if (it.missing) {
+      const b = document.createElement('span');
+      b.className = 'badge text-bg-danger';
+      b.textContent = '文件已不存在';
+      row.append(b);
+    }
+
+    const meta = document.createElement('span');
+    meta.className = 'ms-auto small text-muted text-nowrap';
+    meta.textContent = `${shortAgo(it.last_t, now)} · ${it.count} 条`;
+    meta.title = formatWhen(it.last_t);
+    row.append(meta);
+
+    if (it.missing) {
+      row.disabled = true;
+      row.classList.add('disabled');
+      row.title = '这张图已经不在数据集目录里了，只能看到记录';
+    } else {
+      row.title = `跳到 ${it.stem}`;
+      row.onclick = () => {
+        const modalEl = document.getElementById('historyOverviewModal');
+        bootstrap.Modal.getInstance(modalEl)?.hide();
+        // 走现有的切文件逻辑，不另写加载路径
+        selectFile(it.stem);
+      };
+    }
+
+    listEl.append(row);
+  });
+}
+
 async function openHistory() {
   if (!state.currentStem) return;
   historyState.stem = state.currentStem;
@@ -4005,6 +4131,7 @@ function bindEvents() {
   };
 
   document.getElementById('btnHistory').onclick = openHistory;
+  document.getElementById('btnHistoryOverview').onclick = openHistoryOverview;
   document.getElementById('btnRollback').onclick = rollbackToSelected;
 
   document.getElementById('btnUp').onclick = () => {
