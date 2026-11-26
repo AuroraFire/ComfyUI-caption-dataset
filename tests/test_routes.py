@@ -17,8 +17,9 @@ import tempfile
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+HERE = os.path.dirname(os.path.abspath(__file__))       # tests/
+PKG = os.path.dirname(HERE)                              # 包根，源码所在
+sys.path.insert(0, PKG)
 
 failures = []
 
@@ -36,12 +37,12 @@ def check(name, cond, detail=""):
 import types
 
 pkg = types.ModuleType("cdpack")
-pkg.__path__ = [HERE]
+pkg.__path__ = [PKG]
 sys.modules["cdpack"] = pkg
 
 for name in ("nodes", "translate", "tagdict", "history", "difftext", "favorites", "routes"):
     spec = importlib.util.spec_from_file_location(f"cdpack.{name}",
-                                                 os.path.join(HERE, f"{name}.py"))
+                                                 os.path.join(PKG, f"{name}.py"))
     mod = importlib.util.module_from_spec(spec)
     sys.modules[f"cdpack.{name}"] = mod
     setattr(pkg, name, mod)
@@ -411,7 +412,7 @@ try:
 
     # 缩略图必须真的缩小并缓存在磁盘上，否则 60 张图会把原图（每张 1–2MB）全推给浏览器
     # 把缓存目录重定向到临时区，别污染真实插件目录
-    routes.PLUGIN_DIR = tmp
+    routes.RUNTIME_DIR = tmp
     status, body, err = call(routes.api_thumb,
                              FakeRequest({"root": dataset, "stem": "001", "w": "96"}))
     check("缩略图 200", status == 200, f"{status} {err}")
@@ -558,9 +559,9 @@ try:
     FAKE_ID = "12345678901234567"
     cred_dir = os.path.join(tmp, "credtest")
     os.makedirs(cred_dir, exist_ok=True)
-    plugin_backup = routes.PLUGIN_DIR
+    plugin_backup = routes.RUNTIME_DIR
     try:
-        routes.PLUGIN_DIR = cred_dir
+        routes.RUNTIME_DIR = cred_dir
         tr.save_credentials(cred_dir, FAKE_ID, "fake-secret-value")
 
         call(routes.api_save_config,
@@ -587,7 +588,7 @@ try:
               isinstance(body.get("config", {}).get("baidu_has_app_id"), bool),
               str(body.get("config")))
     finally:
-        routes.PLUGIN_DIR = plugin_backup
+        routes.RUNTIME_DIR = plugin_backup
 
     print("\n10. 以文搜图")
 
@@ -644,8 +645,8 @@ try:
               str(body.get("stems")))
 
         # 中文走缓存反查。没配凭据时不能 500，还要说清楚为什么覆盖不全。
-        plugin_backup = routes.PLUGIN_DIR
-        routes.PLUGIN_DIR = tmp   # tmp 下没有 baidu_config.json
+        plugin_backup = routes.RUNTIME_DIR
+        routes.RUNTIME_DIR = tmp   # tmp 下没有凭据文件
         try:
             status, body, err = call(routes.api_search,
                                      FakeRequest({"root": dataset, "q": "斑马"}))
@@ -658,7 +659,7 @@ try:
                   "zebra" in (body["items"][0].get("snippet") or ""),
                   str(body["items"][0].get("snippet")))
         finally:
-            routes.PLUGIN_DIR = plugin_backup
+            routes.RUNTIME_DIR = plugin_backup
 
         # 空查询直接回空表，不要扫描目录
         status, body, err = call(routes.api_search,

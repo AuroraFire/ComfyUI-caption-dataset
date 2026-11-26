@@ -1,0 +1,28 @@
+# ComfyUI-caption-dataset — 运行依赖
+#
+# 装这个包不需要 pip install 本文件里的任何东西：它跑在 ComfyUI 自己的 venv 里，
+# 下面这些 ComfyUI 已经装好了（torch 是 ComfyUI 的核心依赖）。
+#
+#   torch                nodes.py 读写图像张量
+#   Pillow               nodes.py / recaption.py 的图片处理
+#   numpy                nodes.py 的数组转换
+#   aiohttp              routes.py 的 HTTP 接口（ComfyUI 服务器自带）
+#
+# 所以这里只列出「ComfyUI 未必有、但某些功能才需要」的可选项，全部可缺省：
+# 缺了不会让节点包崩溃，只是对应功能报错/降级。
+
+# --- 可选：本地翻译引擎（Hy-MT3）需要，缺了只能用百度 ---
+# llama-cpp-python 需要和 ComfyUI 的 Python/构建工具匹配，请单独按官方说明安装：
+#     https://github.com/abetlen/llama-cpp-python
+# 本文件不钉版本，因为它和具体的 CUDA / wheel 源强相关。
+
+# --- 必需：百度翻译引擎 ---
+# translate.py 里是延迟导入（只在真正调百度时才 import），但一旦切到百度引擎
+# 就离不了它，没有 urllib 回退。ComfyUI 默认不装 httpx。
+httpx>=0.24
+
+# --- 可选：内存/显存读数 ---
+# psutil 读子进程 RSS；缺了 RSS 显示为 N/A，不影响翻译。
+# pynvml 读单进程显存；缺了界面改显示整机已用（Windows/WDDM 下通常也读不到）。
+psutil>=5.9
+nvidia-ml-py>=12.0    # 提供 pynvml 模块

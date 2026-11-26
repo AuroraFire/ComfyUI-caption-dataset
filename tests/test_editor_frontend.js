@@ -176,7 +176,7 @@ const SCRIPTS = [
 ];
 
 for (const { file, label } of SCRIPTS) {
-  const src = fs.readFileSync(path.join(__dirname, file), 'utf8');
+  const src = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
   try {
     vm.runInContext(src, sandbox, { filename: file });
   } catch (e) {

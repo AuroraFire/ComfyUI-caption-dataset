@@ -13,8 +13,9 @@ import os
 import sys
 import tempfile
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+HERE = os.path.dirname(os.path.abspath(__file__))       # tests/：临时文件写这里
+PKG = os.path.dirname(HERE)                              # 包根，源码所在
+sys.path.insert(0, PKG)
 
 FAILED = []
 

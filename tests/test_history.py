@@ -21,7 +21,8 @@ import tempfile
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.abspath(__file__))       # tests/
+PKG = os.path.dirname(HERE)                              # 包根
 sys.path.insert(0, HERE)
 
 failures = []
@@ -36,7 +37,7 @@ def check(name, cond, detail=""):
 
 
 def load(name):
-    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, f"{name}.py"))
+    spec = importlib.util.spec_from_file_location(name, os.path.join(PKG, f"{name}.py"))
     mod = importlib.util.module_from_spec(spec)
     sys.modules[name] = mod
     spec.loader.exec_module(mod)

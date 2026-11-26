@@ -1,0 +1,8 @@
+{
+  "_comment": "这是运行时配置的示例，不要直接改这个文件。真实配置在 runtime/editor_config.json，首次打开编辑器并保存设置时自动生成。各字段也可以留空/删掉，代码会回退到默认值。",
+  "root": "D:/datasets/my_lora",
+  "recent_roots": [],
+  "translate_engine": "baidu",
+  "localmt_model": "",
+  "localmt_idle_timeout": 120
+}

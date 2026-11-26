@@ -6,8 +6,9 @@
 import os
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+HERE = os.path.dirname(os.path.abspath(__file__))       # tests/
+PKG = os.path.dirname(HERE)                              # 包根，源码所在
+sys.path.insert(0, PKG)
 
 failures = []
 
@@ -24,7 +25,7 @@ def check(name, cond, detail=""):
 import importlib.util
 
 spec = importlib.util.spec_from_file_location("tagdict_standalone",
-                                              os.path.join(HERE, "tagdict.py"))
+                                              os.path.join(PKG, "tagdict.py"))
 tagdict = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tagdict)
 

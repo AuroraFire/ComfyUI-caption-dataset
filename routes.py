@@ -38,10 +38,51 @@ PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 # WEB_DIRECTORY as a canvas extension, so vendored Bootstrap would be injected into the
 # ComfyUI frontend and executed there. editor/ is served only by the routes below.
 EDITOR_DIR = os.path.join(PLUGIN_DIR, "editor")
-CONFIG_FILE = os.path.join(PLUGIN_DIR, "editor_config.json")
-CACHE_FILE = os.path.join(PLUGIN_DIR, "translation_cache.jsonl")
-FAVORITES_FILE = os.path.join(PLUGIN_DIR, "favorites.json")
-RECAPTION_PROMPTS_FILE = os.path.join(PLUGIN_DIR, "recaption_prompts.json")
+
+# 运行时状态（配置、凭据、翻译缓存、收藏、缩略图）全部收在 runtime/ 下，与源码分开，
+# 整个目录都在 .gitignore 里。凭据是明文，绝不能和源码混在同一层被误提交。
+RUNTIME_DIR = os.path.join(PLUGIN_DIR, "runtime")
+CONFIG_FILE = os.path.join(RUNTIME_DIR, "editor_config.json")
+CACHE_FILE = os.path.join(RUNTIME_DIR, "translation_cache.jsonl")
+FAVORITES_FILE = os.path.join(RUNTIME_DIR, "favorites.json")
+RECAPTION_PROMPTS_FILE = os.path.join(RUNTIME_DIR, "recaption_prompts.json")
+
+# 从包根迁到 runtime/ 的文件与目录名。老安装升级后第一次用到时自动搬过去，
+# 不改内容、不覆盖已存在的新文件。见 _migrate_runtime_files()。
+_LEGACY_STATE_FILES = (
+    "editor_config.json",
+    "translation_cache.jsonl",
+    "favorites.json",
+    "recaption_prompts.json",
+    "baidu_config.json",      # 凭据；由 translate.config_path 定位
+)
+_LEGACY_STATE_DIRS = ("thumb_cache",)
+
+
+def _migrate_runtime_files() -> None:
+    """把包根目录下的旧运行时状态搬到 runtime/。幂等，失败只记日志。
+
+    路径知识只在这里一处：别处再写 "editor_config.json" 这类裸文件名就会
+    在升级后指向错误的位置。用 shutil.move 而不是 copy，避免根目录留双份。
+    """
+    os.makedirs(RUNTIME_DIR, exist_ok=True)
+    for name in _LEGACY_STATE_FILES:
+        src = os.path.join(PLUGIN_DIR, name)
+        dst = os.path.join(RUNTIME_DIR, name)
+        if os.path.isfile(src) and not os.path.exists(dst):
+            try:
+                shutil.move(src, dst)
+            except OSError as e:  # noqa: BLE001
+                print(f"[caption-dataset] 迁移 {name} 到 runtime/ 失败: {e}", flush=True)
+    for name in _LEGACY_STATE_DIRS:
+        src = os.path.join(PLUGIN_DIR, name)
+        dst = os.path.join(RUNTIME_DIR, name)
+        if os.path.isdir(src) and not os.path.exists(dst):
+            try:
+                shutil.move(src, dst)
+            except OSError as e:  # noqa: BLE001
+                print(f"[caption-dataset] 迁移 {name}/ 到 runtime/ 失败: {e}", flush=True)
+
 
 ROUTE_PREFIX = "/caption-editor"
 
@@ -226,7 +267,7 @@ async def static(request):
 async def api_config(request):
     """Report configuration state without ever returning the secret key."""
     cfg = _load_config()
-    app_id, secret = tr.load_credentials(PLUGIN_DIR)
+    app_id, secret = tr.load_credentials(RUNTIME_DIR)
     configured = tr.credentials_look_valid(app_id, secret)
 
     # 历史里可能有已经被删除/移动的目录。点它只会得到 404「目录不存在」，
@@ -343,7 +384,7 @@ async def _favorite_zh(text: str, allow_translate: bool = True) -> str:
     if not allow_translate:
         return ""
 
-    app_id, secret = tr.load_credentials(PLUGIN_DIR)
+    app_id, secret = tr.load_credentials(RUNTIME_DIR)
     if not app_id or not secret:
         return ""
     try:
@@ -480,14 +521,14 @@ async def api_save_config(request):
     if "*" in secret:
         secret = ""
     if app_id or secret:
-        old_id, old_secret = tr.load_credentials(PLUGIN_DIR)
-        tr.save_credentials(PLUGIN_DIR,
+        old_id, old_secret = tr.load_credentials(RUNTIME_DIR)
+        tr.save_credentials(RUNTIME_DIR,
                             app_id or old_id,
                             secret or old_secret)
 
     # 保存后前端要用这些字段刷新 placeholder 和「位数不足」提示，
     # 所以和 GET /config 返回同一组凭据状态（仍然只给布尔和长度）。
-    app_id, secret = tr.load_credentials(PLUGIN_DIR)
+    app_id, secret = tr.load_credentials(RUNTIME_DIR)
     return web.json_response({"ok": True, "config": {
         "root": cfg.get("root", ""),
         "recent_roots": cfg.get("recent_roots", []),
@@ -597,7 +638,7 @@ async def api_search(request):
     # 并在响应里说清楚，免得让人以为「真的一张都没有」。
     en_query, en_source = "", None
     if has_cjk:
-        app_id, secret = tr.load_credentials(PLUGIN_DIR)
+        app_id, secret = tr.load_credentials(RUNTIME_DIR)
         if app_id and secret:
             try:
                 res = await tr.translate_sentences([q], app_id, secret, _get_cache(),
@@ -679,7 +720,7 @@ async def api_image(request):
 
 def _thumb_dir() -> str:
     """Where generated thumbnails live. Created on first use."""
-    d = os.path.join(PLUGIN_DIR, "thumb_cache")
+    d = os.path.join(RUNTIME_DIR, "thumb_cache")
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -1129,7 +1170,7 @@ async def api_translate(request):
             from_lang=from_lang, to_lang=to_lang, force=force,
         )
     else:
-        app_id, secret = tr.load_credentials(PLUGIN_DIR)
+        app_id, secret = tr.load_credentials(RUNTIME_DIR)
         results = await tr.translate_sentences(
             sentences, app_id, secret, _get_cache(),
             from_lang=from_lang, to_lang=to_lang, force=force,
@@ -1679,6 +1720,10 @@ def register():
     and `add_route` does not exist on RouteTableDef at all.
     """
     from server import PromptServer  # imported late so the module stays testable
+
+    # 老安装升级后把包根下的运行时状态搬进 runtime/。放在这里而不是模块导入时：
+    # register() 只在真正挂载路由时调一次，测试直接 import 不会动用户的真实文件。
+    _migrate_runtime_files()
 
     table = PromptServer.instance.routes
     for method, path, handler in ROUTES:

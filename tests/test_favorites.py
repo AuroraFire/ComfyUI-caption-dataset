@@ -12,7 +12,8 @@ import tempfile
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.abspath(__file__))       # tests/
+PKG = os.path.dirname(HERE)                              # 包根
 failures = []
 
 
@@ -25,7 +26,7 @@ def check(name, cond, detail=""):
 
 
 spec = importlib.util.spec_from_file_location("favorites_under_test",
-                                             os.path.join(HERE, "favorites.py"))
+                                             os.path.join(PKG, "favorites.py"))
 fav = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fav)
 

@@ -374,14 +374,14 @@ GET /caption-editor/api/history/overview?root=<dir>   body: {unsaved: ["001", ..
 
 ```bash
 # 用 ComfyUI 的 venv
-.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_editor.py
-.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_routes.py
-.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_tagdict.py
-.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_history.py
-.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_favorites.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_editor.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_routes.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_tagdict.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_history.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_favorites.py
 
 # 前端纯逻辑（node vm + DOM 打桩，不起 ComfyUI、不用真浏览器）
-node custom_nodes/ComfyUI-caption-dataset/test_editor_frontend.js
+node custom_nodes/ComfyUI-caption-dataset/tests/test_editor_frontend.js
 ```
 
 `test_editor.py` 覆盖切句、**分隔符保真**、缓存、百度签名、HTTP 错误路径、缓存管理；

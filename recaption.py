@@ -63,8 +63,9 @@ MODE_PROMPTS = {
 # 个性化提示词覆盖文件。默认值留在代码里（继续和 workflow 对齐、被测试锁定），
 # 这个 gitignored 文件只存「覆盖」：缺键回退默认、空串或删键 = 用默认、
 # 删文件 = 全部恢复默认。子进程每次点击都重新读它，所以改完无需重启。
+# 放在 runtime/ 下，和 routes.py 的 RECAPTION_PROMPTS_FILE 同一个位置。
 PROMPTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "recaption_prompts.json")
+                            "runtime", "recaption_prompts.json")
 
 
 def load_prompts() -> dict:

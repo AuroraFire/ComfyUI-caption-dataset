@@ -17,8 +17,9 @@ import tempfile
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-MODULE = os.path.join(HERE, "translate.py")
+HERE = os.path.dirname(os.path.abspath(__file__))       # tests/
+PKG = os.path.dirname(HERE)                              # 包根
+MODULE = os.path.join(PKG, "translate.py")
 
 spec = importlib.util.spec_from_file_location("cd_translate", MODULE)
 tr = importlib.util.module_from_spec(spec)

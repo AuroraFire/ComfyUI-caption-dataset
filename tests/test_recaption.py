@@ -13,7 +13,8 @@ import tempfile
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.abspath(__file__))       # tests/
+PKG = os.path.dirname(HERE)                              # 包根
 failures = []
 
 
@@ -26,7 +27,7 @@ def check(name, cond, detail=""):
 
 
 spec = importlib.util.spec_from_file_location("recaption_under_test",
-                                             os.path.join(HERE, "recaption.py"))
+                                             os.path.join(PKG, "recaption.py"))
 rec = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rec)
 
@@ -143,7 +144,7 @@ try:
     # 一致性锁定：recaption.py 的清洗链必须和 ComfyUI-caption-clean 的 process()
     # 逐字输出一致，防止将来两边漂移（这是第二份实现，只能靠测试钉住）。
     clean_nodes = os.path.join(
-        os.path.dirname(HERE), "ComfyUI-caption-clean", "nodes.py")
+        os.path.dirname(PKG), "ComfyUI-caption-clean", "nodes.py")
     if os.path.isfile(clean_nodes):
         spec2 = importlib.util.spec_from_file_location("caption_clean_under_test",
                                                        clean_nodes)

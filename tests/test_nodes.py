@@ -15,8 +15,9 @@ import tempfile
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-MODULE = os.path.join(HERE, "nodes.py")
+HERE = os.path.dirname(os.path.abspath(__file__))       # tests/
+PKG = os.path.dirname(HERE)                              # 包根
+MODULE = os.path.join(PKG, "nodes.py")
 
 spec = importlib.util.spec_from_file_location("cdn", MODULE)
 cdn = importlib.util.module_from_spec(spec)

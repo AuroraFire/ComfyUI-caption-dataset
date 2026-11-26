@@ -21,6 +21,30 @@ ComfyUI 自定义节点包，两件事：
 
 ## 2. 文件地图
 
+**目录分层**（源码 / 测试 / 运行时状态 / 文档分开，别再把任何一类混进别的层）：
+
+```
+ComfyUI-caption-dataset/
+├── __init__.py          # ComfyUI 入口：导出节点 + 挂路由。WEB_DIRECTORY 必须 "./js"
+├── nodes.py             # 三个节点（ComfyUI 只从包根加载它）
+├── routes.py  recaption.py  translate.py  localmt.py  localmt_worker.py
+├── history.py  difftext.py  tagdict.py  favorites.py    # 实现模块，都在包根
+├── editor/              # 编辑器网页（由 routes.py 静态提供，不进 WEB_DIRECTORY）
+├── js/                  # 画布扩展（WEB_DIRECTORY 指向这里）
+├── data/                # 只读词库 CSV
+├── tests/               # 全部测试；HERE=tests/，PKG=包根
+├── runtime/             # 运行时状态，整个目录 gitignore（只留 .gitkeep）
+├── docs/  openspec/     # 文档与规格
+├── AGENTS.md  README.md  LICENSE  requirements.txt  config.example.json
+```
+
+**为什么实现模块不塞进子包**：ComfyUI 只在启动时 import 包根的
+`__init__.py`，`WEB_DIRECTORY`、`routes.py` 的运行时状态、`recaption.py` /
+`localmt_worker.py` 的子进程路径全靠 `__file__` 推导。把它们搬进
+`caption_dataset/` 子包要同时改 20+ 处路径与全部测试的导入，收益只是好看，
+风险是弄坏用户已装好的凭据与缓存。分层用「tests / runtime / docs 三类分出去」
+已经足够，剩下的实现模块留在包根是有意的取舍。
+
 | 文件 | 行数 | 职责 | 改动风险 |
 |---|---|---|---|
 | `nodes.py` | 305 | 三个节点 | 低，但改了要跑 `test_nodes.py`（自己生成测试图，无外部依赖） |
@@ -76,8 +100,15 @@ comm -12 <(grep -o "^function [a-zA-Z_]*" editor/core.js | sed 's/function //' |
 
 - **`data/*.csv`**：140,782 行词库，CRLF。`.gitattributes` 里已设 `*.csv binary`，
   别改成文本模式——会把 3.9MB 的只读数据在每次 checkout 后显示为整体修改。
-- **`baidu_config.json` / `editor_config.json` / `translation_cache.jsonl`**：
-  运行时状态，已 gitignore。前者含**明文密钥**，绝不能提交。
+- **`runtime/` 整个目录**：配置、凭据、翻译缓存、收藏夹、缩略图全在里面，
+  整个目录 gitignore（只留 `.gitkeep`）。`baidu_config.json` 含**明文密钥**，
+  绝不能提交，也**不要**把文件挪回包根绕过 gitignore。
+  - 路径常量只在 `routes.py` 顶部一处（`RUNTIME_DIR` / `CONFIG_FILE` / ...），
+    **别处不要写 `"editor_config.json"` 这类裸文件名**——升级后会指向错误位置。
+  - `recaption.py` 是 `-I` 子进程，不能用 routes 的常量，它自己拼
+    `runtime/recaption_prompts.json`；两处必须指向同一文件。
+  - 老安装自动迁移：`routes._migrate_runtime_files()` 在 `register()` 里把包根
+    旧状态文件搬进 `runtime/`，幂等、不覆盖。幂等的关键是「目标不存在才搬」。
 - **用户数据集里的文件**：测试时不要留在真实数据集目录里。
   造了测试文件必须删干净（`.txt` / `.png` / `.txt.bak` / `.caption_history/`）。
 
@@ -99,12 +130,12 @@ comm -12 <(grep -o "^function [a-zA-Z_]*" editor/core.js | sed 's/function //' |
 
 ```bash
 # 在 ComfyUI 根目录（D:\Comfy-Desktop\ComfyUI-Installs\ComfyUI\ComfyUI）
-.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_editor.py
-.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_routes.py
-.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_tagdict.py
-.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_history.py
-.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_favorites.py
-node custom_nodes/ComfyUI-caption-dataset/test_editor_frontend.js
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_editor.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_routes.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_tagdict.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_history.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_favorites.py
+node custom_nodes/ComfyUI-caption-dataset/tests/test_editor_frontend.js
 ```
 
 - **`-I` 是必须的**：隔离模式，避免 `sys.path` 里混进别的东西。
@@ -547,9 +578,9 @@ git log --all --oneline -- baidu_config.json    # 空
 
 # ⑤ 六套测试全绿（在 dev 上跑）
 for t in test_editor test_routes test_tagdict test_history test_favorites; do
-  .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/$t.py | tail -1
+  .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/$t.py | tail -1
 done
-node custom_nodes/ComfyUI-caption-dataset/test_editor_frontend.js | tail -1
+node custom_nodes/ComfyUI-caption-dataset/tests/test_editor_frontend.js | tail -1
 ```
 
 全部通过后：
