@@ -25,3 +25,11 @@ Thumbs.db
 # 版本历史写在用户数据集里的 <dataset>/.caption_history/，不在本仓库内。
 # 那条规则留给用户自己按需加进数据集仓库的 .gitignore：
 #     .caption_history/
+
+# OpenSpec 生成的 agent skills —— 是产物，不是源文件。
+# `openspec update` 每次都会重写它们，提交进来只会让 git log 充满无意义的 diff。
+# 本仓库单机、无 remote，需要时跑一次 `openspec update` 即可重建。
+# openspec/specs 与 openspec/changes 是真源，必须入库。
+.agents/
+.zcode/skills/
+.openspec-target

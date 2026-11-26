@@ -15,6 +15,8 @@ ComfyUI 自定义节点包，两件事：
 **当前分支状态**：`dev` 比 `main` 领先 8 个提交，**没有配置 remote**（纯本地仓库）。
 提交前先确认在哪个分支：`git branch --show-current`。
 
+**规格驱动**：行为契约在 `openspec/specs/`，新功能走 `openspec/changes/`。见 §7.0。
+
 ---
 
 ## 2. 文件地图
@@ -51,6 +53,18 @@ comm -12 <(grep -o "^function [a-zA-Z_]*" editor/core.js | sed 's/function //' |
 ```
 
 `editor/vendor/` 是本地化的 Bootstrap，**不要**移到 `js/`（见 §6.1）。
+
+**文档树**（四份，各管一件事，别写串）：
+
+| 位置 | 是什么 | 什么时候改 |
+|---|---|---|
+| `openspec/specs/` | **行为契约**：系统对外承诺什么 | 行为变更时，通过归档 change 改 |
+| `openspec/changes/` | 进行中的改动计划 | 新功能开工时新建 |
+| `AGENTS.md`（本文件） | **改动者须知**：不变量、踩过的坑、文件地图 | 踩到新坑时补 |
+| `docs/superpowers/` | 历史设计文档，**已冻结** | 不再新增，只读 |
+
+`docs/superpowers/` 下的两份设计文档已迁进 `openspec/`（见归档记录），
+内容保留作为历史存档，但**新的设计写进 `openspec/changes/<id>/design.md`**。
 
 ---
 
@@ -290,20 +304,73 @@ ComfyUI 会把 `WEB_DIRECTORY` 下**每个 `*.js`** 注入前端执行。所以�
 
 ## 7. 改动流程
 
+### 7.0 先判断要不要开 change
+
+这个项目是**人提需求、AI 实现**。规格不是流程负担，而是让人能在写代码前审到方案。
+
+| 改动类型 | 怎么做 |
+|---|---|
+| 新行为、新接口、行为契约变更 | **开 change**：`/openspec-propose <名字>` |
+| 修 bug、改注释、调样式、测试补充 | **直接改**，不开 change |
+| 纯重构（外部行为不变） | 可开 change 并标 `skip_specs: true`，也可直接改 |
+
+判据是「**外部可观察行为变了吗**」。变了就要有规格，没变就别走流程。
+
+**change 的生命周期**：
+
+```bash
+openspec new change <kebab-case-名字>     # 或 /openspec-propose
+# 依次写 proposal.md → specs/<capability>/spec.md → design.md → tasks.md
+openspec validate <名字>                   # 必须通过
+# …实现，逐条勾 tasks.md…
+openspec archive <名字> -y                 # 归档，spec delta 合并进 openspec/specs/
+```
+
+四个文件各管什么：
+
+| 文件 | 内容 | 不写什么 |
+|---|---|---|
+| `proposal.md` | 为什么做、改什么、涉及哪些能力 | 实现细节 |
+| `specs/*/spec.md` | 可验证的行为契约（WHEN/THEN） | 函数名、库选择 |
+| `design.md` | 技术选型与取舍、备选方案为何被否决 | 重复 proposal 的动机 |
+| `tasks.md` | 可勾选的实施清单 | 大段说明 |
+
+**`design.md` 是可选的**：纯文档补录、纯配置调整这类没有技术决策的改动不用写。
+
+**capability 怎么命名**：按「一组相关的外部承诺」切，不按文件、不按提交历史。
+拿不准时先 `openspec list --specs` 看现有边界，`openspec show <id> --type spec`
+读全文，**复用已有路径而不是造近义名字**。
+
+**改完行为要顺手核对规格**：如果实现和 `openspec/specs/` 里的描述不一致，
+要么改实现，要么开一个 change 改规格——**不要让两者漂移**。
+
+### 7.0.1 OpenSpec 本体
+
+- 装机：`npm install -g @fission-ai/openspec@latest`（需 Node ≥ 22.20）
+- 本项目已 `openspec init --tools zcode,agents --scope project`
+- **`.agents/` 与 `.zcode/skills/` 是生成产物，已 gitignore**。丢了跑 `openspec update` 重建。
+  `openspec/specs/` 与 `openspec/changes/` 是真源，必须入库。
+- 界面语言在 `openspec/config.yaml` 的 `context` 里锁成 zh-CN；结构标题保留英文。
+- telemetry 已关（`openspec config set telemetry.enabled false`）
+
+### 7.1 通用步骤
+
 ```
 1. 读相关文件的现有注释 —— 大部分坑都写在注释里了，别再踩一次
-2. 改代码
-3. node --check editor/core.js editor/app.js   （改了前端时，两个都要）
-4. 跑六套测试
-5. 需要真机验证的，提醒用户重启 ComfyUI，然后自己用 curl / 浏览器验
-6. 清理测试产物（数据集里的临时 .txt/.png/.bak/.caption_history）
-7. git commit（中文 commit message，说明「为什么」而不只是「改了什么」）
+2. 读 openspec/specs/ 里对应能力的规格，确认你要改的行为是怎么被承诺的
+3. 改代码
+4. node --check editor/core.js editor/app.js   （改了前端时，两个都要）
+5. 跑六套测试
+6. 需要真机验证的，提醒用户重启 ComfyUI，然后自己用 curl / 浏览器验
+7. 清理测试产物（数据集里的临时 .txt/.png/.bak/.caption_history）
+8. 行为变了就改规格（见 §7.0），然后一起提交
+9. git commit（中文 commit message，说明「为什么」而不只是「改了什么」）
 ```
 
 **提交信息风格**：先一句结论，然后分段说明根因。踩过的坑要写进 commit body，
 因为 `git log` 是这个仓库的第二份文档。
 
-### 7.1 日常开发在 `dev`
+### 7.2 日常开发在 `dev`
 
 ```bash
 git branch --show-current    # 应该是 dev
@@ -313,7 +380,7 @@ git branch --show-current    # 应该是 dev
 包括中间的修 bug 提交——保留历史比 squash 更有用，`git log` 能看出
 某个坑是怎么被发现和修掉的。
 
-### 7.2 合并到 `main` 的检查清单
+### 7.3 合并到 `main` 的检查清单
 
 合并前**逐条**跑，不要只看「测试绿了」：
 
@@ -354,14 +421,14 @@ git checkout dev             # 切回 dev 继续开发
 
 打 tag 时注释要包含**已知未做的事**，否则过几个月看到 tag 会以为功能齐了。
 
-### 7.3 为什么用 `--ff-only`
+### 7.4 为什么用 `--ff-only`
 
 这个仓库**没有 remote**，合错了没有「从远端重拉」这条路。
 `--ff-only` 保证合并永远只是移动指针，不产生需要手工解的 merge commit。
 如果它报错，说明 `main` 上有 `dev` 没有的提交——先搞清楚那条提交是什么，
 不要用 `git merge`（非 ff）或 `reset` 硬压。
 
-### 7.4 tag 命名
+### 7.5 tag 命名
 
 | tag | 含义 |
 |---|---|
