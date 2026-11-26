@@ -3466,10 +3466,13 @@ function renderHistoryOverview(data) {
 
   if (!items.length) {
     // 空态要说清楚「为什么空」，不然一片白看着像加载失败
-    const empty = document.createElement('div');
-    empty.className = 'p-3 text-muted small';
-    empty.textContent = '这个数据集还没有任何保存记录。改动会在你点「保存」后出现在这里。';
-    listEl.append(empty);
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 5;
+    td.className = 'p-3 text-muted small';
+    td.textContent = '这个数据集还没有任何保存记录。改动会在你点「保存」后出现在这里。';
+    tr.append(td);
+    listEl.append(tr);
     return;
   }
 
@@ -3478,50 +3481,82 @@ function renderHistoryOverview(data) {
     // unsaved 是浏览器内存状态，后端不知道。在这里合并，
     // 而不是让前端把 state.unsaved 传给后端再传回来。
     const it = { ...it0, unsaved: state.unsaved.has(it0.stem) };
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'list-group-item list-group-item-action d-flex align-items-center gap-2 py-2';
+    const tr = document.createElement('tr');
+    tr.className = 'ov-row';
 
-    const stem = document.createElement('span');
-    stem.className = 'fw-bold font-monospace';
-    stem.textContent = it.stem;           // 来自文件名，不可信 → textContent
-    row.append(stem);
+    // -- 缩略图 --
+    const tdThumb = document.createElement('td');
+    tdThumb.className = 'ov-col-thumb';
+    if (it.missing) {
+      // 文件没了就没有缩略图可拉，占位保持行高一致
+      const ph = document.createElement('div');
+      ph.className = 'ov-thumb ov-thumb-missing';
+      ph.textContent = '–';
+      tdThumb.append(ph);
+    } else {
+      const img = document.createElement('img');
+      img.className = 'ov-thumb';
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.alt = it.stem;
+      img.src = `${API}/thumb?root=${encodeURIComponent(state.root)}`
+              + `&stem=${encodeURIComponent(it.stem)}&w=96`;
+      img.onerror = () => { img.style.visibility = 'hidden'; };
+      tdThumb.append(img);
+    }
+    tr.append(tdThumb);
 
+    // -- 编号 --
+    const tdStem = document.createElement('td');
+    const stemEl = document.createElement('span');
+    stemEl.className = 'fw-bold font-monospace';
+    stemEl.textContent = it.stem;        // 来自文件名，不可信 → textContent
+    tdStem.append(stemEl);
+    tr.append(tdStem);
+
+    // -- 状态徽章 --
     // 「未保存」比「已备份」更需要眼睛：前者是现在还没落盘，丢了就没了
+    const tdState = document.createElement('td');
+    tdState.className = 'ov-col-state';
     if (it.unsaved) {
       const b = document.createElement('span');
       b.className = 'badge text-bg-warning';
       b.textContent = '未保存';
       b.title = '本次会话改过但还没保存';
-      row.append(b);
+      tdState.append(b);
+    } else if (it.missing) {
+      const b = document.createElement('span');
+      b.className = 'badge text-bg-danger';
+      b.textContent = '文件已不存在';
+      tdState.append(b);
     } else if (it.backed_up) {
       const b = document.createElement('span');
       b.className = 'badge text-bg-secondary';
       b.textContent = '已备份';
-      b.title = '磁盘上有 .bak；这只说明历史上保存过，不代表现在有没有改动';
-      row.append(b);
+      b.title = '磁盘上有备份；这只说明历史上保存过，不代表现在有没有改动';
+      tdState.append(b);
     }
+    tr.append(tdState);
+
+    // -- 最近改动时间 --
+    const tdTime = document.createElement('td');
+    tdTime.className = 'text-end small text-nowrap';
+    tdTime.textContent = shortAgo(it.last_t, now);
+    tdTime.title = formatWhen(it.last_t);
+    tr.append(tdTime);
+
+    // -- 记录条数 --
+    const tdCount = document.createElement('td');
+    tdCount.className = 'text-end small text-muted text-nowrap';
+    tdCount.textContent = `${it.count} 条`;
+    tr.append(tdCount);
 
     if (it.missing) {
-      const b = document.createElement('span');
-      b.className = 'badge text-bg-danger';
-      b.textContent = '文件已不存在';
-      row.append(b);
-    }
-
-    const meta = document.createElement('span');
-    meta.className = 'ms-auto small text-muted text-nowrap';
-    meta.textContent = `${shortAgo(it.last_t, now)} · ${it.count} 条`;
-    meta.title = formatWhen(it.last_t);
-    row.append(meta);
-
-    if (it.missing) {
-      row.disabled = true;
-      row.classList.add('disabled');
-      row.title = '这张图已经不在数据集目录里了，只能看到记录';
+      tr.classList.add('ov-row-missing');
+      tr.title = '这张图已经不在数据集目录里了，只能看到记录';
     } else {
-      row.title = `跳到 ${it.stem}`;
-      row.onclick = () => {
+      tr.title = `跳到 ${it.stem}`;
+      tr.onclick = () => {
         const modalEl = document.getElementById('historyOverviewModal');
         bootstrap.Modal.getInstance(modalEl)?.hide();
         // 走现有的切文件逻辑，不另写加载路径
@@ -3529,7 +3564,7 @@ function renderHistoryOverview(data) {
       };
     }
 
-    listEl.append(row);
+    listEl.append(tr);
   });
 }
 

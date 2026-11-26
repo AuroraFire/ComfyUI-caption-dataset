@@ -817,6 +817,119 @@ setImmediate(() => {
   // 时钟偏差导致的「未来时间」不该显示成负值
   check('未来时间显示刚刚', ago(T + 100, NOW_MS) === '刚刚');
 
+  /* ------------------------------------------------------------------ */
+  console.log('\n24. 改动总览的表格渲染');
+  /* ------------------------------------------------------------------ */
+
+  // 总览是表格 + 缩略图。这一节的 DOM 断言用**沙箱里记录下来的元素树**，
+  // 而不是 querySelector：测试桩的 querySelector 恒返回 null（见 makeEl），
+  // 真查询能力只有真浏览器才有。
+  //
+  // 所以分工是：
+  //   · 这里测「渲染逻辑产生的结构和内容对不对」（可测）
+  //   · 表格的视觉/布局（列宽对齐、缩略图实际加载）靠真机浏览器验证
+  //     ——已实测：表头与行宽逐列一致、img naturalWidth > 0
+  const ovData = {
+    files: 3,
+    total: 5,
+    items: [
+      { stem: '0010', last_t: T - 120, count: 3, backed_up: true, missing: false },
+      { stem: '0011', last_t: T - 7200, count: 2, backed_up: false, missing: false },
+      { stem: '0012', last_t: T - 90000, count: 1, backed_up: true, missing: true },
+    ],
+  };
+
+  vm.runInContext(`state.root = 'D:\\\\ds'; state.unsaved = new Set(['0011']);`, sandbox);
+
+  // 记录 makeEl 造出来的节点，用它们断言结构。
+  // 包一层 createElement，把每次创建的元素都记到沙箱可读的数组里。
+  vm.runInContext(`
+    __made = [];
+    __origCreate = document.createElement.bind(document);
+    document.createElement = function(tag) {
+      const e = __origCreate(tag);
+      __made.push(e);
+      return e;
+    };
+    __tb = document.getElementById('historyOverviewList');
+    __tb.children = __tb.children || [];
+    renderHistoryOverview(${JSON.stringify(ovData)});
+  `, sandbox);
+
+  const ov = JSON.parse(vm.runInContext(`
+    JSON.stringify((() => {
+      const made = __made;
+      const trs = made.filter(e => e.tagName === 'TR');
+      const tds = made.filter(e => e.tagName === 'TD');
+      const imgs = made.filter(e => e.tagName === 'IMG');
+      const badges = made.filter(e => e.className && e.className.includes('badge'));
+      return {
+        trCount: trs.length,
+        tdCount: tds.length,
+        badgeTexts: badges.map(b => b.textContent),
+        badgeClasses: badges.map(b => b.className),
+        imgCount: imgs.length,
+        // 桩里 img.src = x 走 property 不落到 attributes，所以这里读 property；
+        // 真实浏览器两者等价，真机验证已确认图片实际加载成功。
+        imgSrcs: imgs.map(i => String(i.src || i.getAttribute('src') || '')),
+        imgAlts: imgs.map(i => i.alt || ''),
+        // classList 与 className 在桩里是两套存储：missing 标记走 classList.add，
+        // 所以要用 contains 检查，不能读 className。
+        missingRowMarked: trs.some(t => t.classList.contains('ov-row-missing')),
+        rowClassNames: trs.map(t => t.className),
+        stats: document.getElementById('historyOverviewStats').textContent,
+        hasMissingPlaceholder: made.some(
+          e => e.className === 'ov-thumb ov-thumb-missing'),
+        cellsOk: tds.length === 15,
+      };
+    })())
+  `, sandbox));
+
+  check('生成 3 个 <tr>', ov.trCount === 3, String(ov.trCount));
+  check('生成 15 个 <td>（3 行 × 5 列）', ov.cellsOk === true, String(ov.tdCount));
+  check('生成 2 张缩略图（缺失行没有）', ov.imgCount === 2, String(ov.imgCount));
+  check('缩略图指向 /thumb', ov.imgSrcs.every(s => s.includes('/thumb')),
+    ov.imgSrcs.join('|'));
+  check('缩略图带 stem 参数',
+    ov.imgSrcs.some(s => s.includes('stem=0010'))
+    && ov.imgSrcs.some(s => s.includes('stem=0011')), ov.imgSrcs.join('|'));
+  check('缩略图 alt 是编号',
+    ov.imgAlts.includes('0010') && ov.imgAlts.includes('0011'), ov.imgAlts.join('|'));
+  check('缺失行用占位符', ov.hasMissingPlaceholder === true);
+  check('缺失行标记 ov-row-missing', ov.missingRowMarked === true,
+    ov.rowClassNames.join('|'));
+  // 徽章：0010 已备份 / 0011 未保存（优先于已备份）/ 0012 文件已不存在
+  check('三个状态徽章齐全', ov.badgeTexts.length === 3, ov.badgeTexts.join('|'));
+  check('未保存用 warning 色',
+    ov.badgeClasses.some(c => c.includes('text-bg-warning')),
+    ov.badgeClasses.join('|'));
+  check('已备份用 secondary 色',
+    ov.badgeClasses.some(c => c.includes('text-bg-secondary')),
+    ov.badgeClasses.join('|'));
+  check('缺失用 danger 色',
+    ov.badgeClasses.some(c => c.includes('text-bg-danger')),
+    ov.badgeClasses.join('|'));
+  check('统计文本正确', ov.stats === '3 个文件改过 · 共 5 条记录', ov.stats);
+
+  // 空态
+  vm.runInContext(`
+    __made = [];
+    renderHistoryOverview({files:0,total:0,items:[]});
+    __emptyTr = __made.find(e => e.tagName === 'TR');
+    __emptyTd = __made.find(e => e.tagName === 'TD');
+  `, sandbox);
+  const emptyOv = JSON.parse(vm.runInContext(`
+    JSON.stringify({
+      hasRow: !!__emptyTr,
+      span: __emptyTd ? __emptyTd.colSpan : null,
+      text: __emptyTd ? __emptyTd.textContent : '',
+    })
+  `, sandbox));
+  check('空态渲染一行', emptyOv.hasRow === true);
+  check('空态跨 5 列', Number(emptyOv.span) === 5, String(emptyOv.span));
+  check('空态说明为何为空',
+    String(emptyOv.text).includes('还没有任何保存记录'), String(emptyOv.text));
+
   console.log('\n' + '='.repeat(68));
   if (failures.length) {
     console.log(`失败 ${failures.length} 项: ${failures.join(', ')}`);

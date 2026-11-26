@@ -438,9 +438,10 @@
 </div>
 
 <!-- 跨文件改动总览（只读）：回答「我改了哪些、最近改的是哪个」。
-     不回滚、不预览差异——那些在单文件的「版本历史」里做，这个界面只负责导航。 -->
+     不回滚、不预览差异——那些在单文件的「版本历史」里做，这个界面只负责导航。
+     用表格而不是列表：缩略图 + 编号 + 时间 + 条数四列对齐，扫起来比一行行文本快。 -->
 <div class="modal fade" id="historyOverviewModal" tabindex="-1">
-  <div class="modal-dialog modal-lg modal-dialog-scrollable">
+  <div class="modal-dialog modal-xl modal-dialog-scrollable">
     <div class="modal-content">
       <div class="modal-header py-2">
         <h6 class="modal-title">改动记录</h6>
@@ -449,11 +450,24 @@
       </div>
       <div class="modal-body py-2">
         <div class="form-text mb-2">
-          只列出有保存记录的图。点一条跳到那张图继续编辑；
+          只列出有保存记录的图。点一行跳到那张图继续编辑；
           想对比某一版的具体差异，用编辑区页脚的「版本历史」。
         </div>
-        <div class="list-group list-group-flush" id="historyOverviewList">
-          <div class="p-3 text-muted small">加载中…</div>
+        <div class="ov-table-wrap">
+          <table class="table table-sm table-hover align-middle ov-table mb-0">
+            <thead>
+              <tr>
+                <th scope="col" class="ov-col-thumb">图</th>
+                <th scope="col">编号</th>
+                <th scope="col" class="ov-col-state">状态</th>
+                <th scope="col" class="text-end ov-col-time">最近改动</th>
+                <th scope="col" class="text-end ov-col-count">记录</th>
+              </tr>
+            </thead>
+            <tbody id="historyOverviewList">
+              <tr><td colspan="5" class="text-muted small p-3">加载中…</td></tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </div>

@@ -1579,3 +1579,75 @@ textarea.zh-hit {
   border-color: var(--bs-warning);
   color: var(--bs-warning);
 }
+
+/* ------------------------------------------------------------------ */
+/* 跨文件改动总览：表格 + 缩略图                                        */
+/* ------------------------------------------------------------------ */
+/* 用 <table> 而不是 CSS grid：缩略图的尺寸决定了行高，grid-auto-rows: auto
+   在这种「内容高度由图片决定」的场合算不对（§6.5 那个坑），而表格天然按行对齐。 */
+.ov-table-wrap {
+  border: 1px solid var(--bs-border-color);
+  border-radius: 6px;
+  overflow: hidden;                 /* 让圆角裁到表格边缘 */
+}
+
+.ov-table thead th {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: none;
+  color: var(--bs-secondary-color);
+  background: var(--bs-tertiary-bg);
+  border-bottom: 1px solid var(--bs-border-color);
+  padding: 6px 10px;
+  position: sticky;                 /* 滚动时表头不跑，列含义一直可见 */
+  top: 0;
+  z-index: 1;
+}
+
+.ov-table tbody td {
+  padding: 6px 10px;
+  font-size: 13px;
+}
+
+/* 缩略图列：写死宽高，不让图片自身尺寸把列撑开 */
+.ov-col-thumb {
+  width: 60px;
+  padding-right: 0 !important;
+}
+
+.ov-thumb {
+  width: 48px;
+  height: 64px;                     /* 3:4，和数据集里常见的立绘比例接近 */
+  object-fit: cover;
+  border-radius: 4px;
+  background: var(--bs-tertiary-bg);
+  display: block;
+}
+
+.ov-thumb-missing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--bs-secondary-color);
+  font-size: 16px;
+}
+
+.ov-col-state { width: 92px; }
+.ov-col-time { width: 110px; }
+.ov-col-count { width: 68px; }
+
+/* 编号列不要吃掉剩余宽度：表格在模态框里很宽，让编号列自己收缩，
+   时间/条数靠右对齐，扫读时数字都落在右侧同一竖线上。 */
+.ov-table th:nth-child(2),
+.ov-table td:nth-child(2) { width: auto; white-space: nowrap; }
+
+/* 剩下的宽度留给编号列后面的空白，避免最后一列被拉散 */
+.ov-table { table-layout: auto; }
+
+.ov-row { cursor: pointer; }
+
+/* 文件已被外部删除：整行压暗，鼠标也不该给出「可点」的暗示 */
+.ov-row-missing {
+  cursor: default;
+  opacity: 0.55;
+}
