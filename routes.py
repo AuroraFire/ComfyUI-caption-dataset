@@ -1385,6 +1385,31 @@ RECAPTION_TIMEOUT = 300
 _recaption_lock = asyncio.Lock()
 
 
+async def _release_localmt_for_recaption() -> bool:
+    """Drop the local MT model so the recaption subprocess gets the VRAM.
+
+    Returns True only when a model was actually loaded and got unloaded, so the caller
+    can tell the user why their translation engine went away.
+
+    A failure here must NOT block recaption: the cleanup is secondary to what the user
+    asked for, and the subprocess may still succeed via WDDM paging. Log and continue.
+    """
+    try:
+        lm = _get_localmt()
+        # 不调 status()：它会跑两次 nvidia-smi（实测每次约 50ms），
+        # 在这条要立刻开重写的路径上是白付的等待。只关心「有没有加载」。
+        if not lm.loaded:
+            return False
+        await asyncio.to_thread(lm.unload)
+        print("[caption-dataset] 重新描述前已卸载本地翻译模型（释放显存）",
+              file=sys.stderr)
+        return True
+    except Exception as e:  # noqa: BLE001 - 清理失败不该挡住重写
+        print(f"[caption-dataset] 卸载本地翻译模型失败（继续重写）: {e}",
+              file=sys.stderr)
+        return False
+
+
 def _run_recaption_subprocess(image_path, mode):
     """Run recaption.py as a one-shot child process, returning the prose it wrote.
 
@@ -1454,9 +1479,19 @@ async def api_recaption(request):
         return web.json_response({"ok": False, "error": "已有一次重新描述在运行，请稍候"},
                                  status=409)
     async with _recaption_lock:
+        # 两个模型在 8GB 卡上装不下（ToriiGate ~4.6GB + MT3 ~5.6GB > 7.96GB 上限）。
+        # 实测不卸载也不会崩——Windows WDDM 会把 MT3 的权重换页到系统内存，
+        # 重写照样成功、MT3 之后也能用。但那是环境行为，不是契约：
+        # 独占显存模式会直接 OOM，而 recaption.py 的 except 会把它吞成一句
+        # 看不出原因的 "recaption failed: ..."。所以主动腾地方。
+        #
+        # 卸载放在锁内：并发到达的第二个重写请求已被上面的 409 拦下，
+        # 这里不会出现两次卸载。
+        freed = await _release_localmt_for_recaption()
         text = await asyncio.to_thread(_run_recaption_subprocess, image_path, mode)
 
-    return web.json_response({"ok": True, "text": text})
+    return web.json_response({"ok": True, "text": text,
+                              "released_localmt": freed})
 
 
 # --------------------------------------------------------------------------- #

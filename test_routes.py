@@ -1053,6 +1053,80 @@ try:
         finally:
             routes._recaption_lock.release()
 
+        # -- 与本地翻译引擎的显存协调 ------------------------------------
+        # 两个模型在 8GB 卡上装不下，重写前要主动卸载 MT3 腾显存。
+        # 用假引擎替掉 _get_localmt，不碰真模型。
+        class _FakeLM:
+            def __init__(self, loaded, fail=False, on_unload=None):
+                self._loaded = loaded
+                self._fail = fail
+                self._on_unload = on_unload
+                self.unload_calls = 0
+
+            @property
+            def loaded(self):
+                return self._loaded
+
+            def unload(self):
+                self.unload_calls += 1
+                if self._on_unload:
+                    self._on_unload()
+                if self._fail:
+                    raise RuntimeError("卸载炸了")
+                self._loaded = False
+
+        orig_get_localmt = routes._get_localmt
+        routes._run_recaption_subprocess = fake_ok
+        try:
+            # ① 已加载 → 重写前被卸载，响应标记为真
+            fake_lm = _FakeLM(loaded=True)
+            routes._get_localmt = lambda: fake_lm
+            st, body, err = call(routes.api_recaption,
+                                 FakeRequest(body={"root": dataset, "stem": "001",
+                                                   "mode": "style"}))
+            check("已加载时重写仍成功", st == 200 and body.get("ok") is True, f"{st} {err}")
+            check("已加载时调用了卸载", fake_lm.unload_calls == 1, str(fake_lm.unload_calls))
+            check("响应标记 released_localmt", body.get("released_localmt") is True, str(body))
+            check("重写本身仍有正文", (body.get("text") or "").startswith("A goat woman"))
+
+            # ② 未加载 → 不调用卸载，标记为假
+            fake_lm2 = _FakeLM(loaded=False)
+            routes._get_localmt = lambda: fake_lm2
+            st, body, err = call(routes.api_recaption,
+                                 FakeRequest(body={"root": dataset, "stem": "001",
+                                                   "mode": "style"}))
+            check("未加载时重写成功", st == 200, f"{st} {err}")
+            check("未加载时不调卸载", fake_lm2.unload_calls == 0, str(fake_lm2.unload_calls))
+            check("未加载时标记为假", body.get("released_localmt") is False, str(body))
+
+            # ③ 卸载抛异常 → 重写照常执行（清理失败不该挡住主流程）
+            order = []
+            fake_lm3 = _FakeLM(loaded=True, fail=True,
+                               on_unload=lambda: order.append("unload"))
+
+            def fake_ok_tracked(image_path, mode):
+                order.append("recaption")
+                return "Rest after failure."
+
+            routes._run_recaption_subprocess = fake_ok_tracked
+            routes._get_localmt = lambda: fake_lm3
+            st, body, err = call(routes.api_recaption,
+                                 FakeRequest(body={"root": dataset, "stem": "001",
+                                                   "mode": "style"}))
+            check("卸载失败不阻断重写", st == 200 and body.get("ok") is True, f"{st} {err}")
+            check("卸载失败仍执行了重写", "recaption" in order, str(order))
+            check("卸载失败标记为假", body.get("released_localmt") is False, str(body))
+            check("卸载发生在重写之前", order == ["unload", "recaption"], str(order))
+
+            routes._run_recaption_subprocess = fake_ok
+            fake_lm4 = _FakeLM(loaded=True)
+            routes._get_localmt = lambda: fake_lm4
+            call(routes.api_recaption,
+                 FakeRequest(body={"root": dataset, "stem": "001", "mode": "style"}))
+            check("卸载先于子进程启动", fake_lm4.unload_calls == 1)
+        finally:
+            routes._get_localmt = orig_get_localmt
+
         # 真实传输契约：走真子进程（RECAPTION_DRY_RUN 不加载模型、不打印横幅），
         # 验证 routes.py 的 argv（--image/--mode/--out）与 recaption.py 对齐，
         # 且结果确实从 --out 临时文件读回。这条是防两个文件悄悄改参数就断开的钉子。

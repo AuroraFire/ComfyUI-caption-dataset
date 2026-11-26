@@ -427,6 +427,16 @@ class LocalMT:
         with self._lock:
             self._kill()
 
+    @property
+    def loaded(self) -> bool:
+        """Whether a model is resident right now. Cheap — no subprocess, no stats.
+
+        `status()` would also answer this, but it shells out to nvidia-smi twice
+        (~100 ms total). Callers that only need the boolean use this instead.
+        """
+        with self._lock:
+            return self._alive()
+
     def ensure_loaded(self) -> None:
         """Warm the model up now instead of waiting for the first translate()."""
         with self._lock:

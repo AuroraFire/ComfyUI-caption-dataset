@@ -3343,6 +3343,13 @@ async function recaptionCurrent() {
     });
     applyRecaptionResult(data.text, label);
     toast('已生成散文草稿，润色后保存', 'success');
+    // 后端为了腾显存可能卸掉了本地翻译模型。必须告诉用户：
+    // 否则他接着去翻译会突然多等 7-10 秒加载，看起来像模型自己挂了。
+    if (data.released_localmt) {
+      toast('本地翻译模型已卸载（重新描述需要显存），下次翻译会自动重新加载', 'info');
+      // 一级工具栏的状态要立刻跟上，不等下一次轮询
+      refreshLocalmtStatus();
+    }
   } catch (e) {
     toast(`重新描述失败：${e.message}`, 'danger');
   } finally {
