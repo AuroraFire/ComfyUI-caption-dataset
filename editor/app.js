@@ -440,6 +440,8 @@ async function loadConfig() {
   state.config = cfg;
   document.getElementById('rootInput').value = cfg.root || '';
   applyCredentialFields(cfg);
+  applyEngineFields(cfg);
+  refreshLocalmtStatus();
 
   const recentBox = document.getElementById('recentRoots');
   recentBox.textContent = '';
@@ -631,6 +633,7 @@ async function saveSettings() {
     root: document.getElementById('rootInput').value.trim(),
     app_id: document.getElementById('appIdInput').value.trim(),
     secret_key: document.getElementById('secretInput').value.trim(),
+    translate_engine: document.getElementById('engineSelect').value,
   };
   const stateEl = document.getElementById('settingsState');
 
@@ -654,6 +657,7 @@ async function saveSettings() {
     // 保存后凭据长度可能变了，placeholder 和「位数不足」提示都要跟着刷新，
     // 否则刚补全的凭据还挂着上一轮的警告。
     if (out.config) applyCredentialFields(out.config);
+    if (out.config) applyEngineFields(out.config);
     toast('设置已保存', 'success');
     if (out.config && out.config.root) {
       await applyRoot(out.config.root);
@@ -662,6 +666,132 @@ async function saveSettings() {
   } catch (e) {
     stateEl.textContent = '';
     toast('保存失败：' + e.message, 'danger');
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 翻译引擎                                                            */
+/* ------------------------------------------------------------------ */
+
+/** 把配置里的引擎选择反映到设置弹窗。 */
+function applyEngineFields(cfg) {
+  const sel = document.getElementById('engineSelect');
+  const panel = document.getElementById('localmtPanel');
+  const eng = cfg && cfg.translate_engine === 'local' ? 'local' : 'baidu';
+  if (sel) sel.value = eng;
+  // 只有选本地时才显示模型面板——选百度时它只是噪声
+  if (panel) panel.hidden = eng !== 'local';
+  const modelEl = document.getElementById('localmtModel');
+  if (modelEl && cfg && cfg.localmt_model) {
+    modelEl.textContent = cfg.localmt_model;
+    modelEl.title = cfg.localmt_model;
+  }
+}
+
+/** 本地模型状态 -> 一行可读文本。单进程显存读不到时用整机已用兜底。 */
+function localmtUsageText(st) {
+  if (!st || !st.loaded) return '未加载';
+  const parts = [];
+  if (typeof st.vram_mb === 'number') {
+    parts.push(`显存 ${(st.vram_mb / 1024).toFixed(2)} GB`);
+  } else if (typeof st.vram_used_gb === 'number') {
+    // 这台机器读不到单进程显存（Windows/WDDM 下 nvidia-smi 是 N/A），
+    // 改报整机已用。不写 0 —— 那会看起来像「模型不占显存」。
+    parts.push(`整机显存已用 ${st.vram_used_gb.toFixed(2)} GB`);
+  }
+  if (typeof st.ram_mb === 'number') {
+    parts.push(`内存 ${(st.ram_mb / 1024).toFixed(2)} GB`);
+  }
+  if (typeof st.unload_in_seconds === 'number') {
+    parts.push(`${Math.max(0, Math.round(st.unload_in_seconds))}s 后自动卸载`);
+  }
+  return parts.join(' · ');
+}
+
+function renderLocalmtStatus(st) {
+  const badge = document.getElementById('localmtBadge');
+  const usage = document.getElementById('localmtUsage');
+  const stateEl = document.getElementById('localmtState');
+  const loaded = !!(st && st.loaded);
+  if (badge) {
+    badge.textContent = loaded ? '已加载' : '未加载';
+    badge.className = loaded ? 'badge text-bg-success' : 'badge text-bg-secondary';
+  }
+  if (usage) usage.textContent = localmtUsageText(st);
+  if (stateEl) {
+    if (loaded) {
+      stateEl.textContent = '本地模型已加载，翻译走离线推理。';
+    } else if (st && st.model_exists === false) {
+      stateEl.textContent = '模型文件不存在，无法使用本地引擎。';
+      stateEl.className = 'small text-danger';
+      return;
+    } else {
+      stateEl.textContent = '本地模型未加载（首次翻译时自动加载）。';
+    }
+    stateEl.className = 'small text-muted';
+  }
+}
+
+/** 拉一次状态。绝不触发加载 —— 加载只发生在翻译或显式点「加载」时。 */
+async function refreshLocalmtStatus() {
+  try {
+    const st = await api('/localmt/status');
+    state.localmt = st;
+    renderLocalmtStatus(st);
+  } catch (e) {
+    // 状态查不到不该打断编辑（例如后端还没重启、路由未注册）
+    state.localmt = null;
+  }
+}
+
+let localmtTimer = null;
+
+/** 只在设置弹窗打开且选本地时轮询，关掉就停，避免空转。 */
+function startLocalmtPolling() {
+  stopLocalmtPolling();
+  localmtTimer = setInterval(() => {
+    const modal = document.getElementById('settingsModal');
+    const sel = document.getElementById('engineSelect');
+    const open = modal && modal.classList.contains('show');
+    if (!open || !sel || sel.value !== 'local') return;
+    if (document.hidden) return;
+    refreshLocalmtStatus();
+  }, 2000);
+}
+
+function stopLocalmtPolling() {
+  if (localmtTimer) {
+    clearInterval(localmtTimer);
+    localmtTimer = null;
+  }
+}
+
+async function loadLocalmt() {
+  const btn = document.getElementById('btnLocalmtLoad');
+  if (btn) { btn.disabled = true; btn.textContent = '加载中…'; }
+  try {
+    const st = await api('/localmt/load', { method: 'POST' });
+    renderLocalmtStatus(st);
+    toast('本地模型已加载', 'success');
+  } catch (e) {
+    toast('加载失败：' + e.message, 'danger');
+    refreshLocalmtStatus();
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '加载'; }
+  }
+}
+
+async function unloadLocalmt() {
+  const btn = document.getElementById('btnLocalmtUnload');
+  if (btn) btn.disabled = true;
+  try {
+    const st = await api('/localmt/unload', { method: 'POST' });
+    renderLocalmtStatus(st);
+    toast('本地模型已卸载，显存已归还', 'success');
+  } catch (e) {
+    toast('卸载失败：' + e.message, 'danger');
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -3782,6 +3912,24 @@ function bindEvents() {
     await saveRecaptionPrompts();
   };
   document.getElementById('btnRecaptionPromptsReset').onclick = resetRecaptionPrompts;
+
+  document.getElementById('btnLocalmtLoad').onclick = loadLocalmt;
+  document.getElementById('btnLocalmtUnload').onclick = unloadLocalmt;
+  // 切到本地时才显示模型面板；切回百度就藏起来，避免看不懂的面板一直在那
+  document.getElementById('engineSelect').onchange = (ev) => {
+    const panel = document.getElementById('localmtPanel');
+    if (panel) panel.hidden = ev.target.value !== 'local';
+    if (ev.target.value === 'local') refreshLocalmtStatus();
+  };
+  // 弹窗开着且选本地时轮询占用；关掉就停
+  const settingsModalEl = document.getElementById('settingsModal');
+  if (settingsModalEl) {
+    settingsModalEl.addEventListener('shown.bs.modal', () => {
+      refreshLocalmtStatus();
+      startLocalmtPolling();
+    });
+    settingsModalEl.addEventListener('hidden.bs.modal', stopLocalmtPolling);
+  }
 
   document.getElementById('btnBrowse').onclick = () => {
     const start = document.getElementById('rootInput').value.trim();

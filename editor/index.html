@@ -206,6 +206,43 @@
         <hr>
 
         <div class="mb-2">
+          <label class="form-label small fw-bold">翻译引擎</label>
+          <div class="row g-2 align-items-center">
+            <div class="col-md-5">
+              <select class="form-select form-select-sm" id="engineSelect">
+                <option value="baidu">百度翻译（在线，按字数计费）</option>
+                <option value="local">本地模型（离线，占显存）</option>
+              </select>
+            </div>
+            <div class="col-md-7">
+              <div class="small text-muted" id="localmtState">本地模型未加载</div>
+            </div>
+          </div>
+          <!-- 两个引擎共用同一份句级缓存：切过去已翻过的句子不会重翻，
+               也不会重复计费。 -->
+          <div class="form-text">两个引擎共用译文缓存，切换后已译过的句子直接复用。</div>
+
+          <div id="localmtPanel" class="mt-2 p-2 rounded border" hidden>
+            <div class="d-flex align-items-center gap-2 mb-1">
+              <span class="small fw-bold">本地模型</span>
+              <span class="badge text-bg-secondary" id="localmtBadge">未加载</span>
+              <div class="ms-auto d-flex gap-1">
+                <button type="button" class="btn btn-sm btn-outline-secondary"
+                        id="btnLocalmtLoad">加载</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary"
+                        id="btnLocalmtUnload">卸载</button>
+              </div>
+            </div>
+            <!-- 占用数字每秒刷新。单进程显存读不到时显示整机已用，不编造 0。 -->
+            <div class="small text-muted" id="localmtUsage"></div>
+            <div class="small text-muted mono text-truncate" id="localmtModel"
+                 title=""></div>
+          </div>
+        </div>
+
+        <hr>
+
+        <div class="mb-2">
           <div class="d-flex align-items-center mb-1">
             <label class="form-label small fw-bold mb-0">重新描述提示词（个性化）</label>
             <button type="button" class="btn btn-sm btn-outline-secondary ms-auto"

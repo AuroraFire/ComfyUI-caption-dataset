@@ -26,7 +26,9 @@ ComfyUI 自定义节点包，两件事：
 | `nodes.py` | 305 | 三个节点 | 低，但改了要跑 `test_nodes.py`（需 `kambo_test` 目录） |
 | `routes.py` | 1437 | 全部 HTTP 接口 | **高**：所有路径安全都在这里 |
 | `recaption.py` | 534 | 子进程：ToriiGate 重新描述单张图 + CaptionClean 清洗链 + 提示词覆盖 | 中：唯一新推理代码，改提示词/清洗要同步测试 |
-| `translate.py` | 425 | 百度翻译 + 切句 + 磁盘缓存 | 中：切句影响保存 |
+| `translate.py` | 425 | 百度翻译 + 切句 + 磁盘缓存 + 本地引擎批处理入口 | 中：切句影响保存 |
+| `localmt.py` | 330 | 本地翻译引擎生命周期：惰性启动、空闲卸载、显存测量 | 中：子进程管理 + Windows PDH |
+| `localmt_worker.py` | 250 | 子进程：llama.cpp 加载 GGUF，stdin/stdout 行协议 | 中：**协议通道隔离见 §5.10** |
 | `history.py` | 205 | 版本历史存取 | 中：uid 语义见 §5 |
 | `difftext.py` | 225 | 行级 + 词级 diff | 中：只此一份实现 |
 | `tagdict.py` | 182 | Danbooru 词库 | 低 |
@@ -253,6 +255,53 @@ tag 实例，只查原文命中 0%，试 `tagLookupKeys()` 给的几种写法才
 
 **机翻结果等于原文时不算译文**（`dagasi → dagasi`）。专有名词机翻会原样返回，
 当成中文显示比留空更让人困惑。见 `isSameAsSource()`。
+
+### 5.10 本地引擎：stdout 必须先隔离才能当协议通道
+
+`localmt_worker.py` 用 stdin/stdout 的行 JSON 与父进程通信。但
+**`import llama_cpp` 会把加载横幅打到 stdout**，`verbose=False` 管不住——那是
+C 扩展在导入期直接写 fd 1。实测第一行 `readline()` 拿到的就是
+`[llama-cpp-python] loaded bundled OpenMP runtime: ...`。
+
+所以子进程启动时立刻做三件事（顺序不能换）：
+
+```python
+_PROTO_RAW = os.fdopen(os.dup(1), "wb", buffering=0)  # 1. 复制出私有协议通道
+os.dup2(2, 1)                                          # 2. fd 1 改指 stderr
+sys.stdout = sys.stderr                                # 3. print 也走 stderr
+sys.stdin.reconfigure(encoding="utf-8", errors="replace")   # 4. Windows 默认 GBK
+```
+
+**为什么不是「父进程跳过非 JSON 行」**：那是被动兜底，日志里一旦出现半行 JSON
+就会和真结果错配。主动隔离后 stdout 上只可能有协议行。父进程仍然按 `id` 校验
+结果归属（`_read_line` 里比对 req_id），两道保险。
+
+**Windows 编码**：父进程 `Popen(..., text=True)` 默认用 locale 编码（GBK）解码，
+中文译文会抛 `UnicodeDecodeError`。父子两端都必须显式 `encoding="utf-8"`。
+
+### 5.11 空闲卸载必须由子进程自己计时
+
+`for line in sys.stdin` 在空闲时**永久阻塞**，循环体不执行，写在循环里的超时
+判断永远不会触发。所以看门狗是独立 daemon 线程（`start_idle_watchdog`）。
+
+线程里必须用 `os._exit(0)` 而不是 `sys.exit()`：后者只终止当前线程，主线程
+仍阻塞在 stdin，模型继续占着 5.6 GB 显存。
+
+**为什么不由父进程计时**：ComfyUI 重启会丢掉父进程里的定时器，而子进程作为
+独立进程还活着 → 变成永久占显存的孤儿。让子进程自己死，最坏只多活一个空闲周期。
+
+### 5.12 显存读数宁可报 N/A，不要报 0
+
+Windows/WDDM 下 `nvidia-smi --query-compute-apps` 的 per-process 是 `[N/A]`，
+`pynvml` 本机也没装。`localmt._proc_memory_mb` 的 `vram_mb` 读不到时返回
+`None`，前端改显示整机已用（`vram_used_gb`）。
+
+**不要为了「好看」把 None 变成 0.0**：那看起来像「模型不占显存」，比说不知道
+更误导。实测数据（8 GB 卡）：加载前整机已用 1.74 GB → 加载后 7.33 GB →
+卸载后 1.68 GB，差值 5.59 GB 才是模型的真实占用。
+
+**PDH 的状态码是无符号 32 位**：`wintypes.LONG` 是有符号的，`PDH_MORE_DATA`
+(0x800007D2) 会返回负数，和正数常量比较永远 False。判据必须 `& 0xFFFFFFFF`。
 
 ---
 

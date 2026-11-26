@@ -734,6 +734,38 @@ setImmediate(() => {
   check('应用后已标未保存', get('state.dirty') === true);
   check('应用可撤销', get('state.undoStack.length') === 1);
 
+  /* ------------------------------------------------------------------ */
+  console.log('\n14. 本地翻译引擎：占用文本');
+  /* ------------------------------------------------------------------ */
+
+  // localmtUsageText 把后端状态转成一行给人看的文本。
+  // 关键点：读不到单进程显存时用整机已用兜底，绝不显示 0 ——
+  // 那会看起来像「模型不占显存」，比说不知道更误导。
+  const usageOf = (st) =>
+    vm.runInContext(`localmtUsageText(${JSON.stringify(st)})`, sandbox);
+
+  check('未加载时显示未加载', usageOf({ loaded: false }) === '未加载');
+
+  const withVram = usageOf({
+    loaded: true, vram_mb: 5734.4, ram_mb: 8192, unload_in_seconds: 95,
+  });
+  check('有单进程显存时换算成 GB', withVram.includes('显存 5.60 GB'), withVram);
+  check('带内存', withVram.includes('内存 8.00 GB'), withVram);
+  check('带自动卸载倒计时', withVram.includes('95s 后自动卸载'), withVram);
+
+  const fallback = usageOf({
+    loaded: true, vram_mb: null, vram_used_gb: 7.33, ram_mb: 8.3,
+    unload_in_seconds: 18,
+  });
+  check('读不到单进程显存时用整机已用', fallback.includes('整机显存已用 7.33 GB'), fallback);
+  check('兜底时不出现「显存 0」', !fallback.includes('显存 0.00'), fallback);
+
+  check('全部可选字段缺失也不报错', typeof usageOf({ loaded: true }) === 'string');
+
+  // 倒计时可能因浮点变负，显示上应夹到 0
+  const overdue = usageOf({ loaded: true, unload_in_seconds: -3 });
+  check('负倒计时显示为 0s', overdue.includes('0s 后自动卸载'), overdue);
+
   console.log('\n' + '='.repeat(68));
   if (failures.length) {
     console.log(`失败 ${failures.length} 项: ${failures.join(', ')}`);

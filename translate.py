@@ -301,18 +301,20 @@ def split_for_api(text: str, limit: int = MAX_Q_LEN) -> list[str]:
 async def translate_sentences(sentences: list[str], app_id: str, secret_key: str,
                               cache: TranslationCache, from_lang: str = "en",
                               to_lang: str = "zh", force: bool = False) -> list[dict]:
-    """Translate a batch of sentences, reusing the cache.
+    """Translate a batch of sentences via Baidu, reusing the cache.
 
     Returns one record per input sentence: {"text", "translated", "cached", "error"}.
     A failure on one sentence does not abort the batch — the editor shows it inline.
 
     force=True skips the cache lookup ("重翻"): the old entry is not trusted, and a
     successful call overwrites it so the corrected text sticks next time.
+
+    Cache lookup happens here rather than in the caller so both engines share it: the
+    key is (from, to, text) with no engine in it, which is what makes switching engines
+    reuse already-paid-for translations instead of redoing them.
     """
     if not sentences:
         return []
-
-    import httpx
 
     out: list[dict] = [None] * len(sentences)  # type: ignore[list-item]
     pending: list[int] = []
@@ -333,6 +335,8 @@ async def translate_sentences(sentences: list[str], app_id: str, secret_key: str
                       "cached": False,
                       "error": "未配置百度翻译 app_id / secret_key"}
         return out
+
+    import httpx
 
     # Baidu's domestic API is faster without the system proxy; trust_env=False mirrors
     # what the Prompt-Assistant implementation does, but keeps certificate verification on.
@@ -423,3 +427,51 @@ def split_sentences(text: str) -> list[str]:
     are dropped, and the two pieces are re-joined.
     """
     return [s for s, _ in split_sentences_with_seps(text)]
+
+
+# --------------------------------------------------------------------------- #
+# 本地引擎
+#
+# 与百度共用同一份 TranslationCache、同一个结果结构、同一条「单句失败不中断整批」
+# 约定——上层路由不需要知道当前用的是哪个引擎。差异只在「怎么拿到译文」，
+# 以及本地引擎有一份进程生命周期（见 localmt.py）。
+# --------------------------------------------------------------------------- #
+
+async def translate_sentences_local(sentences: list[str], engine,
+                                    cache: TranslationCache, from_lang: str = "en",
+                                    to_lang: str = "zh", force: bool = False) -> list[dict]:
+    """Translate a batch with the local model, reusing the same cache as Baidu.
+
+    `engine` is a localmt.LocalMT (or any object with .translate(text, to_lang)).
+    The blocking model call runs in a thread so aiohttp keeps serving other requests.
+    """
+    if not sentences:
+        return []
+
+    out: list[dict] = [None] * len(sentences)  # type: ignore[list-item]
+    pending: list[int] = []
+
+    for i, s in enumerate(sentences):
+        hit = None if force else cache.get(s, from_lang, to_lang)
+        if hit is not None:
+            out[i] = {"text": s, "translated": hit, "cached": True, "error": None}
+        else:
+            pending.append(i)
+
+    if not pending:
+        return out
+
+    for i in pending:
+        sentence = sentences[i]
+        try:
+            translated = await asyncio.to_thread(engine.translate, sentence, to_lang)
+        except Exception as e:  # noqa: BLE001 - 单句失败不中断整批
+            out[i] = {"text": sentence, "translated": "", "cached": False,
+                      "error": str(e) or type(e).__name__}
+        else:
+            if translated:
+                cache.put_source(sentence, from_lang, to_lang, translated)
+            out[i] = {"text": sentence, "translated": translated,
+                      "cached": False, "error": None}
+
+    return out

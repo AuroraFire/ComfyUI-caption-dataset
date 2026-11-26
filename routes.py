@@ -55,6 +55,59 @@ def _get_cache() -> tr.TranslationCache:
     return _cache
 
 
+# --------------------------------------------------------------------------- #
+# 翻译引擎选择
+#
+# 两个引擎共用 TranslationCache（键是 (from, to, text)，不含引擎），所以切引擎时
+# 已经译过的句子不会重做。选择存在 editor_config.json 里，每次请求现读 ——
+# 改完不需要重启 ComfyUI，和 recaption 提示词覆盖同一套思路。
+# --------------------------------------------------------------------------- #
+
+DEFAULT_LOCALMT_MODEL = r"D:\llama\Models\HyMT3\Hy-MT3-7B-Q4_K_M.gguf"
+VALID_ENGINES = ("baidu", "local")
+
+_localmt: object | None = None
+
+
+def _translate_engine(cfg: dict) -> str:
+    """当前引擎。非法或缺省值一律回退 baidu。"""
+    eng = str(cfg.get("translate_engine") or "").strip().lower()
+    return eng if eng in VALID_ENGINES else "baidu"
+
+
+def _localmt_model(cfg: dict) -> str:
+    return str(cfg.get("localmt_model") or "").strip() or DEFAULT_LOCALMT_MODEL
+
+
+def _get_localmt():
+    """The engine singleton, configured from the current config file.
+
+    Rebuilt when the model path or idle timeout changed, so edits take effect without
+    a restart — the worker is torn down and the next request spawns a fresh one.
+    """
+    global _localmt
+    from . import localmt as lm
+
+    cfg = _load_config()
+    model = _localmt_model(cfg)
+    timeout = cfg.get("localmt_idle_timeout") or lm.DEFAULT_IDLE_TIMEOUT
+    try:
+        timeout = float(timeout)
+    except (TypeError, ValueError):
+        timeout = lm.DEFAULT_IDLE_TIMEOUT
+
+    cur = _localmt
+    if (cur is None or getattr(cur, "model_path", None) != model
+            or getattr(cur, "idle_timeout", None) != timeout):
+        if cur is not None:
+            try:
+                cur.unload()
+            except Exception:  # noqa: BLE001
+                pass
+        _localmt = lm.LocalMT(model, idle_timeout=timeout)
+    return _localmt
+
+
 def _load_config() -> dict:
     if not os.path.isfile(CONFIG_FILE):
         return {}
@@ -190,6 +243,10 @@ async def api_config(request):
         "baidu_app_id_len": len(app_id),
         "has_secret": bool(secret),
         "cache_entries": len(_get_cache()._data),
+        # 翻译引擎：baidu | local。缺省 baidu —— 它是既有路径，
+        # 不会因为模型文件丢了就完全没有中文可看。
+        "translate_engine": _translate_engine(cfg),
+        "localmt_enabled": bool(_localmt_model(cfg)),
     })
 
 
@@ -384,6 +441,30 @@ async def api_save_config(request):
         cfg["recent_roots"] = ([root] + recent)[:8]
         _save_config(cfg)
 
+    # 翻译引擎选择。非法值不落盘（沿用原值），并回报实际生效的值。
+    # 单独判断"字段是否出现"而不是"值是否非空"：切回 baidu 时必须能保存，
+    # 若按非空判断就永远切不回去。
+    if "translate_engine" in body:
+        want = str(body.get("translate_engine") or "").strip().lower()
+        if want in VALID_ENGINES:
+            cfg["translate_engine"] = want
+            _save_config(cfg)
+    if "localmt_model" in body:
+        want = str(body.get("localmt_model") or "").strip()
+        if want:
+            cfg["localmt_model"] = want
+        else:
+            cfg.pop("localmt_model", None)
+        _save_config(cfg)
+    if "localmt_idle_timeout" in body:
+        try:
+            timeout = float(body.get("localmt_idle_timeout"))
+        except (TypeError, ValueError):
+            timeout = 0
+        if timeout >= 10:
+            cfg["localmt_idle_timeout"] = timeout
+            _save_config(cfg)
+
     app_id = str(body.get("app_id") or "").strip()
     secret = str(body.get("secret_key") or "").strip()
     # 遮罩值绝不能落盘。前端曾经把 "2026***" 填进输入框并回传，真实凭据被
@@ -410,6 +491,8 @@ async def api_save_config(request):
         "baidu_has_app_id": bool(app_id),
         "baidu_app_id_len": len(app_id),
         "has_secret": bool(secret),
+        "translate_engine": _translate_engine(cfg),
+        "localmt_model": _localmt_model(cfg),
     }})
 
 
@@ -967,21 +1050,82 @@ async def api_translate(request):
         return web.json_response({"ok": False, "error": "没有待翻译的句子"}, status=400)
 
     sentences = [str(s) for s in sentences]
-    app_id, secret = tr.load_credentials(PLUGIN_DIR)
-    results = await tr.translate_sentences(
-        sentences, app_id, secret, _get_cache(),
-        from_lang=str(body.get("from") or "en"),
-        to_lang=str(body.get("to") or "zh"),
-        # 「重翻」按钮传 force=true：跳过缓存，并把新结果写回去
-        force=bool(body.get("force")),
-    )
+    cfg = _load_config()
+    engine = _translate_engine(cfg)
+    from_lang = str(body.get("from") or "en")
+    to_lang = str(body.get("to") or "zh")
+    # 「重翻」按钮传 force=true：跳过缓存，并把新结果写回去
+    force = bool(body.get("force"))
+
+    if engine == "local":
+        # 不静默回落百度：两个引擎输出风格不同，隐式切换会让人分不清译文来自哪里。
+        # 本地不可用时给出可读错误 + 切换指引，由用户决定。
+        lm = _get_localmt()
+        results = await tr.translate_sentences_local(
+            sentences, lm, _get_cache(),
+            from_lang=from_lang, to_lang=to_lang, force=force,
+        )
+    else:
+        app_id, secret = tr.load_credentials(PLUGIN_DIR)
+        results = await tr.translate_sentences(
+            sentences, app_id, secret, _get_cache(),
+            from_lang=from_lang, to_lang=to_lang, force=force,
+        )
+        # 凭据缺失时把提示指向「可改用其他引擎」，而不是断言翻译不可用
+        if not app_id or not secret:
+            for r in results:
+                if r and r.get("error"):
+                    r["error"] = ("百度引擎未配置凭据；可在设置里改用本地模型引擎，"
+                                  "或填入 app_id / secret_key")
+
     errors = [r for r in results if r and r.get("error")]
     return web.json_response({
         "ok": not errors,
+        "engine": engine,
         "results": results,
         "errors": len(errors),
         "cached": sum(1 for r in results if r and r.get("cached")),
     })
+
+
+# --------------------------------------------------------------------------- #
+# 本地翻译引擎：状态 / 加载 / 卸载
+#
+# 模型子进程常驻并带有空闲自退（默认 120s），所以「加载」其实是惰性的：
+# 第一次翻译就触发。这里的 /load 是给「我想提前预热」用的显式入口。
+# 状态查询绝不触发加载 —— 界面每秒轮询它，不能因此把 4.5GB 模型拉起来。
+# --------------------------------------------------------------------------- #
+
+async def api_localmt_status(request):
+    from . import localmt as lm_mod
+
+    cfg = _load_config()
+    lm = _get_localmt()
+    data = lm.status()
+    data["engine"] = _translate_engine(cfg)
+    data["model_default"] = DEFAULT_LOCALMT_MODEL
+    data["min_free_vram_gb"] = lm_mod.MIN_FREE_VRAM_GB
+    return web.json_response({"ok": True, **data})
+
+
+async def api_localmt_load(request):
+    """Warm the model up now. Runs off the event loop; errors come back as readable text."""
+    lm = _get_localmt()
+    try:
+        await asyncio.to_thread(lm.ensure_loaded)
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(e) or type(e).__name__},
+                                 status=500)
+    return web.json_response({"ok": True, **lm.status()})
+
+
+async def api_localmt_unload(request):
+    lm = _get_localmt()
+    try:
+        await asyncio.to_thread(lm.unload)
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(e)}, status=500)
+    return web.json_response({"ok": True, **lm.status()})
 
 
 async def api_translate_clear(request):
@@ -1404,6 +1548,10 @@ ROUTES = [
     ("POST", "/caption-editor/api/history/rollback", api_history_rollback),
     ("POST", "/caption-editor/api/translate", api_translate),
     ("POST", "/caption-editor/api/translate/clear", api_translate_clear),
+    # 本地翻译引擎：状态查询不触发加载，加载/卸载是显式动作
+    ("GET", "/caption-editor/api/localmt/status", api_localmt_status),
+    ("POST", "/caption-editor/api/localmt/load", api_localmt_load),
+    ("POST", "/caption-editor/api/localmt/unload", api_localmt_unload),
     # 译文管理页
     ("GET", "/caption-editor/api/translations", api_translations),
     ("POST", "/caption-editor/api/translations/update", api_translation_update),
