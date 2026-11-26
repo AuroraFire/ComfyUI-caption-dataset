@@ -321,6 +321,21 @@ ComfyUI 会把 `WEB_DIRECTORY` 下**每个 `*.js`** 注入前端执行。所以�
 而同排 📂 是 36.6×30.3，高矮差近一倍。**不要覆盖 `--bs-btn-*` 变量**，
 尺寸交给 `.btn-sm` 统一管。
 
+### 6.2.1 Bootstrap 的 `display` 会盖掉 `[hidden]`
+
+`.btn-group { display: inline-flex }` 的优先级高于 `[hidden]` 的 UA 样式，
+所以 `el.hidden = true` 对这些元素**不起作用**——实测 `bar.hidden` 读出来是
+`false`（属性设上了），但 `getComputedStyle().display` 仍是 `flex`，元素照常可见。
+
+凡是给 `.btn-group` / `.d-flex` / `.row` 这类自带 `display` 的容器做显隐，
+必须补一条自己的规则：
+
+```css
+.localmt-bar[hidden] { display: none !important; }
+```
+
+排查时别只看 `hidden` 属性，要同时看 `getComputedStyle().display` 和 `offsetWidth`。
+
 ### 6.3 `animation-fill-mode: forwards` 优先级高于主题覆盖
 
 深色主题下想改命中高亮的 `background`，只写普通声明会被动画终态帧盖回去

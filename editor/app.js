@@ -29,6 +29,10 @@ const state = {
   // （dagasi）这类词翻出来没有意义。词库覆盖 84%，剩下的多是这类。
   tagGlossTranslate: false,
   config: {},
+  // 当前翻译引擎（'baidu' | 'local'）。只是为了决定要不要轮询本地模型状态，
+  // 真正的权威在后端配置里；这里过期最多导致少轮询一次。
+  engine: 'baidu',
+  localmt: null,
   undoStack: [],
   redoStack: [],
   // 本次会话里改过但还没保存的编号。
@@ -673,19 +677,24 @@ async function saveSettings() {
 /* 翻译引擎                                                            */
 /* ------------------------------------------------------------------ */
 
-/** 把配置里的引擎选择反映到设置弹窗。 */
+/** 把配置里的引擎选择反映到设置弹窗与一级工具栏。 */
 function applyEngineFields(cfg) {
   const sel = document.getElementById('engineSelect');
   const panel = document.getElementById('localmtPanel');
+  const bar = document.getElementById('localmtBar');
   const eng = cfg && cfg.translate_engine === 'local' ? 'local' : 'baidu';
   if (sel) sel.value = eng;
-  // 只有选本地时才显示模型面板——选百度时它只是噪声
+  // 只有选本地时才显示模型面板与一级工具栏开关——选百度时它们只是噪声
   if (panel) panel.hidden = eng !== 'local';
+  if (bar) bar.hidden = eng !== 'local';
   const modelEl = document.getElementById('localmtModel');
   if (modelEl && cfg && cfg.localmt_model) {
     modelEl.textContent = cfg.localmt_model;
     modelEl.title = cfg.localmt_model;
   }
+  state.engine = eng;
+  // 切到本地时立刻取一次状态，否则一级栏会一直空着等到下一次轮询
+  if (eng === 'local') refreshLocalmtStatus();
 }
 
 /** 本地模型状态 -> 一行可读文本。单进程显存读不到时用整机已用兜底。 */
@@ -708,6 +717,17 @@ function localmtUsageText(st) {
   return parts.join(' · ');
 }
 
+/** 一级工具栏那格的状态短语。空间只有十几字符，所以只给最关键的信息。 */
+function localmtBarText(st) {
+  if (!st) return '状态未知';
+  if (st.model_exists === false) return '模型文件缺失';
+  if (!st.loaded) return '本地模型未加载';
+  if (typeof st.unload_in_seconds === 'number') {
+    return `已加载 ${Math.max(0, Math.round(st.unload_in_seconds))}s 后卸载`;
+  }
+  return '已加载';
+}
+
 function renderLocalmtStatus(st) {
   const badge = document.getElementById('localmtBadge');
   const usage = document.getElementById('localmtUsage');
@@ -718,6 +738,20 @@ function renderLocalmtStatus(st) {
     badge.className = loaded ? 'badge text-bg-success' : 'badge text-bg-secondary';
   }
   if (usage) usage.textContent = localmtUsageText(st);
+
+  // 一级工具栏：同一份状态，短文本 + 绿/黄边提示
+  const bar = document.getElementById('localmtBar');
+  const barState = document.getElementById('localmtBarState');
+  if (barState) {
+    barState.textContent = localmtBarText(st);
+    // 整条提示放 title，含占用明细——鼠标停一下能看到完整数字
+    barState.title = loaded ? localmtUsageText(st) : '点右侧「加载」预热模型';
+  }
+  if (bar) {
+    bar.classList.toggle('loaded', loaded);
+    bar.classList.toggle('warn', !!st && st.model_exists === false);
+  }
+
   if (stateEl) {
     if (loaded) {
       stateEl.textContent = '本地模型已加载，翻译走离线推理。';
@@ -746,14 +780,20 @@ async function refreshLocalmtStatus() {
 
 let localmtTimer = null;
 
-/** 只在设置弹窗打开且选本地时轮询，关掉就停，避免空转。 */
+/**
+ * 轮询本地模型状态。
+ *
+ * 一级工具栏的开关常驻可见，所以轮询不能只在设置弹窗打开时才跑——
+ * 否则用户在主界面看不到倒计时，也不知道模型什么时候自动卸载了。
+ * 判据是「选了本地引擎」而不是「弹窗开着」。
+ *
+ * 页面隐藏时暂停：后台标签页每秒打一次接口没有意义，还会让
+ * 空闲卸载的倒计时读数看起来在跳。
+ */
 function startLocalmtPolling() {
   stopLocalmtPolling();
   localmtTimer = setInterval(() => {
-    const modal = document.getElementById('settingsModal');
-    const sel = document.getElementById('engineSelect');
-    const open = modal && modal.classList.contains('show');
-    if (!open || !sel || sel.value !== 'local') return;
+    if (state.engine !== 'local') return;
     if (document.hidden) return;
     refreshLocalmtStatus();
   }, 2000);
@@ -768,7 +808,10 @@ function stopLocalmtPolling() {
 
 async function loadLocalmt() {
   const btn = document.getElementById('btnLocalmtLoad');
-  if (btn) { btn.disabled = true; btn.textContent = '加载中…'; }
+  const barBtn = document.getElementById('btnBarLocalmtLoad');
+  for (const b of [btn, barBtn]) {
+    if (b) { b.disabled = true; b.textContent = '加载中…'; }
+  }
   try {
     const st = await api('/localmt/load', { method: 'POST' });
     renderLocalmtStatus(st);
@@ -777,13 +820,16 @@ async function loadLocalmt() {
     toast('加载失败：' + e.message, 'danger');
     refreshLocalmtStatus();
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '加载'; }
+    for (const b of [btn, barBtn]) {
+      if (b) { b.disabled = false; b.textContent = '加载'; }
+    }
   }
 }
 
 async function unloadLocalmt() {
   const btn = document.getElementById('btnLocalmtUnload');
-  if (btn) btn.disabled = true;
+  const barBtn = document.getElementById('btnBarLocalmtUnload');
+  for (const b of [btn, barBtn]) if (b) b.disabled = true;
   try {
     const st = await api('/localmt/unload', { method: 'POST' });
     renderLocalmtStatus(st);
@@ -791,7 +837,7 @@ async function unloadLocalmt() {
   } catch (e) {
     toast('卸载失败：' + e.message, 'danger');
   } finally {
-    if (btn) btn.disabled = false;
+    for (const b of [btn, barBtn]) if (b) b.disabled = false;
   }
 }
 
@@ -3915,20 +3961,25 @@ function bindEvents() {
 
   document.getElementById('btnLocalmtLoad').onclick = loadLocalmt;
   document.getElementById('btnLocalmtUnload').onclick = unloadLocalmt;
+  // 一级工具栏的同一对开关（只在选本地时可见）
+  document.getElementById('btnBarLocalmtLoad').onclick = loadLocalmt;
+  document.getElementById('btnBarLocalmtUnload').onclick = unloadLocalmt;
   // 切到本地时才显示模型面板；切回百度就藏起来，避免看不懂的面板一直在那
   document.getElementById('engineSelect').onchange = (ev) => {
     const panel = document.getElementById('localmtPanel');
-    if (panel) panel.hidden = ev.target.value !== 'local';
-    if (ev.target.value === 'local') refreshLocalmtStatus();
+    const bar = document.getElementById('localmtBar');
+    const isLocal = ev.target.value === 'local';
+    if (panel) panel.hidden = !isLocal;
+    if (bar) bar.hidden = !isLocal;
+    // 立刻反映到 state.engine，轮询靠它判断要不要跑（保存前就先生效，
+    // 否则选完本地要等到点保存才停止空转/开始刷新）
+    state.engine = isLocal ? 'local' : 'baidu';
+    if (isLocal) refreshLocalmtStatus();
   };
-  // 弹窗开着且选本地时轮询占用；关掉就停
+  // 弹窗打开时也刷新一次，保证两处显示同步
   const settingsModalEl = document.getElementById('settingsModal');
   if (settingsModalEl) {
-    settingsModalEl.addEventListener('shown.bs.modal', () => {
-      refreshLocalmtStatus();
-      startLocalmtPolling();
-    });
-    settingsModalEl.addEventListener('hidden.bs.modal', stopLocalmtPolling);
+    settingsModalEl.addEventListener('shown.bs.modal', refreshLocalmtStatus);
   }
 
   document.getElementById('btnBrowse').onclick = () => {
@@ -4238,6 +4289,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   } catch (e) {
     toast('初始化失败：' + e.message, 'danger');
   }
+  // 一级工具栏的本地引擎开关要显示实时倒计时，所以轮询常驻启动
+  // （内部会判断：没选本地、或页面隐藏时什么都不做）
+  startLocalmtPolling();
   ensureFavorites().catch((e) => {
     toast('收藏夹加载失败：' + e.message, 'warning');
   });

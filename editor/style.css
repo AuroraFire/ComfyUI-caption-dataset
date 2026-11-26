@@ -367,8 +367,7 @@ body {
 }
 
 /* 头部固定表头里的倍率组：3× 这类标签当纯展示用 */
-.mag-zoom-group .mag-zoom-label {
-  /* 必须用 flex 居中，不能靠 line-height：
+.mag-zoom-group .mag-zoom-label {  /* 必须用 flex 居中，不能靠 line-height：
      .btn 是 inline-block，line-height 压到 1.1 后文字会贴着盒子上沿，
      看起来就是「2× 没对齐」。flex 两端都居中，和两侧 −/+ 的按钮一致。 */
   display: flex;
@@ -1548,4 +1547,35 @@ textarea.zh-hit {
   overflow: hidden;
   text-overflow: ellipsis;
   line-height: 1.7;
+}
+
+/* ------------------------------------------------------------------ */
+/* 一级工具栏的本地引擎开关                                            */
+/* ------------------------------------------------------------------ */
+/* 只在选了本地引擎时显示（由 applyEngineFields 控制 hidden）。
+   注意：Bootstrap 的 .btn-group { display: inline-flex } 优先级高于 [hidden]
+   的 UA 样式——实测 bar.hidden 已是 false 但 display 仍是 flex，栏照样显示。
+   所以隐藏规则必须自己用 !important 提上来。 */
+.localmt-bar[hidden] {
+  display: none !important;
+}
+
+/* 状态文字当成纯展示：用 .btn.disabled 而不是 <span>，这样它和两侧
+   按钮同高、边框样式一致，不会像塞了个裸文本进去。 */
+.localmt-bar .localmt-bar-state {
+  min-width: 10.5em;          /* 固定宽度，避免「已加载 95s 后卸载」把按钮挤动 */
+  justify-content: center;
+  font-variant-numeric: tabular-nums;   /* 倒计时数字不跳字宽 */
+}
+
+/* 已加载时用绿边提示，一眼能看出显存正被占着 */
+.localmt-bar.loaded .localmt-bar-state {
+  border-color: var(--bs-success);
+  color: var(--bs-success);
+}
+
+/* 显存读不到 / 模型文件缺失这类需要留意的状态 */
+.localmt-bar.warn .localmt-bar-state {
+  border-color: var(--bs-warning);
+  color: var(--bs-warning);
 }

@@ -126,6 +126,18 @@
                   title="整段自由编辑（改完自动重新切句）">整段编辑</button>
           <button class="btn btn-sm btn-outline-primary" id="btnTranslate">翻译本图</button>
           <button class="btn btn-sm btn-outline-secondary" id="btnRetranslate" title="忽略缓存重新翻译">重翻</button>
+          <!-- 本地引擎的显存开关，放在一级工具栏而不是只藏在设置里：
+               重新描述和翻译都要吃显存，两个模型来回切很频繁，
+               每次都要开设置弹窗太远。只在选了本地引擎时显示。
+               数字由 refreshLocalmtStatus 轮询更新，倒计时到 0 会自动卸载。 -->
+          <div class="btn-group btn-group-sm localmt-bar" id="localmtBar" hidden>
+            <span class="btn btn-outline-secondary disabled localmt-bar-state"
+                  id="localmtBarState" title="本地翻译模型状态">本地模型未加载</span>
+            <button class="btn btn-outline-secondary" id="btnBarLocalmtLoad"
+                    title="加载本地翻译模型（约 7-10 秒）">加载</button>
+            <button class="btn btn-outline-secondary" id="btnBarLocalmtUnload"
+                    title="卸载本地翻译模型，归还显存">卸载</button>
+          </div>
           <!-- 当前文件内查找替换（Ctrl+H）。只改当前文件，不跨文件。 -->
           <button class="btn btn-sm btn-outline-secondary" id="btnFind"
                   title="在当前文件内查找替换（Ctrl+H）">查找替换</button>

@@ -766,6 +766,28 @@ setImmediate(() => {
   const overdue = usageOf({ loaded: true, unload_in_seconds: -3 });
   check('负倒计时显示为 0s', overdue.includes('0s 后自动卸载'), overdue);
 
+  /* ------------------------------------------------------------------ */
+  console.log('\n16. 一级工具栏的本地引擎状态短语');
+  /* ------------------------------------------------------------------ */
+
+  // 那格只有十几字符宽，所以只给最关键的一条信息。
+  const barText = (st) =>
+    vm.runInContext(`localmtBarText(${JSON.stringify(st)})`, sandbox);
+
+  check('无状态时给未知', barText(null) === '状态未知');
+  check('未加载', barText({ loaded: false }) === '本地模型未加载');
+  check('模型文件缺失优先提示',
+    barText({ loaded: false, model_exists: false }) === '模型文件缺失',
+    barText({ loaded: false, model_exists: false }));
+  check('已加载带倒计时',
+    barText({ loaded: true, unload_in_seconds: 88 }) === '已加载 88s 后卸载',
+    barText({ loaded: true, unload_in_seconds: 88 }));
+  check('缺倒计时时只说已加载',
+    barText({ loaded: true }) === '已加载', barText({ loaded: true }));
+  check('负倒计时夹到 0',
+    barText({ loaded: true, unload_in_seconds: -5 }) === '已加载 0s 后卸载',
+    barText({ loaded: true, unload_in_seconds: -5 }));
+
   console.log('\n' + '='.repeat(68));
   if (failures.length) {
     console.log(`失败 ${failures.length} 项: ${failures.join(', ')}`);
