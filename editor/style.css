@@ -1581,73 +1581,124 @@ textarea.zh-hit {
 }
 
 /* ------------------------------------------------------------------ */
-/* 跨文件改动总览：表格 + 缩略图                                        */
+/* 跨文件改动总览：缩略图卡片矩阵                                       */
 /* ------------------------------------------------------------------ */
-/* 用 <table> 而不是 CSS grid：缩略图的尺寸决定了行高，grid-auto-rows: auto
-   在这种「内容高度由图片决定」的场合算不对（§6.5 那个坑），而表格天然按行对齐。 */
-.ov-table-wrap {
+/* 为什么不是表格：审数据集时是「按图认图」，图片本身信息量最大。做成一行一条的
+   表格时，编号列会吃掉所有剩余宽度（实测 760px），中间大片空白，密度极低。
+   卡片流让一行同时铺 6 张图，扫一眼能定位。 */
+.ov-grid {
+  display: grid;
+  /* auto-fill + 固定列宽：宽屏铺满一行更多张，窄屏自动减少，不需要 JS 算列数。
+     用 minmax 而不是 1fr，避免卡片被拉宽变形（缩略图有固定长宽比）。 */
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 10px;
+  padding: 2px;
+}
+
+.ov-card {
+  /* 必须是块级按钮：<button> 默认 inline-block，在 grid 里会被内容宽度撑开 */
+  display: flex;
+  flex-direction: column;
+  padding: 0;
   border: 1px solid var(--bs-border-color);
-  border-radius: 6px;
-  overflow: hidden;                 /* 让圆角裁到表格边缘 */
+  border-radius: 8px;
+  background: var(--bs-body-bg);
+  overflow: hidden;              /* 让圆角裁到缩略图边缘 */
+  cursor: pointer;
+  text-align: left;
+  transition: border-color .12s, transform .12s;
 }
 
-.ov-table thead th {
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: none;
-  color: var(--bs-secondary-color);
+.ov-card:hover {
+  border-color: var(--bs-primary);
+  transform: translateY(-1px);
+}
+
+/* 缩略图区：固定长宽比，图片 cover 填充。
+   写死 aspect-ratio 而不是让图片决定高度——那样每行高度会随图片尺寸参差，
+   网格就乱了（§6.5 是同一类坑）。 */
+.ov-card-media {
+  position: relative;
+  aspect-ratio: 3 / 4;
   background: var(--bs-tertiary-bg);
-  border-bottom: 1px solid var(--bs-border-color);
-  padding: 6px 10px;
-  position: sticky;                 /* 滚动时表头不跑，列含义一直可见 */
-  top: 0;
-  z-index: 1;
+  overflow: hidden;
 }
 
-.ov-table tbody td {
-  padding: 6px 10px;
-  font-size: 13px;
-}
-
-/* 缩略图列：写死宽高，不让图片自身尺寸把列撑开 */
-.ov-col-thumb {
-  width: 60px;
-  padding-right: 0 !important;
-}
-
-.ov-thumb {
-  width: 48px;
-  height: 64px;                     /* 3:4，和数据集里常见的立绘比例接近 */
+.ov-card-img {
+  width: 100%;
+  height: 100%;
   object-fit: cover;
-  border-radius: 4px;
-  background: var(--bs-tertiary-bg);
   display: block;
 }
 
-.ov-thumb-missing {
+/* 图拉不到时不留破图：直接显示底色 */
+.ov-img-broken { visibility: hidden; }
+
+.ov-card-missing {
+  width: 100%;
+  height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
+  font-size: 11px;
   color: var(--bs-secondary-color);
-  font-size: 16px;
 }
 
-.ov-col-state { width: 92px; }
-.ov-col-time { width: 110px; }
-.ov-col-count { width: 68px; }
+/* 编号叠在图上左下角：省掉一整行的垂直空间，同时保证认得出来是哪张 */
+.ov-card-stem {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  padding: 1px 5px;
+  font-family: var(--bs-font-monospace);
+  font-size: 11px;
+  font-weight: 600;
+  color: #fff;
+  background: rgba(0, 0, 0, .62);
+  border-top-right-radius: 5px;
+  letter-spacing: .02em;
+}
 
-/* 编号列不要吃掉剩余宽度：表格在模态框里很宽，让编号列自己收缩，
-   时间/条数靠右对齐，扫读时数字都落在右侧同一竖线上。 */
-.ov-table th:nth-child(2),
-.ov-table td:nth-child(2) { width: auto; white-space: nowrap; }
+/* 状态徽章叠右上角。未保存最要紧（还没落盘），所以配色最响。 */
+.ov-badge {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 16px;
+  font-weight: 600;
+  color: #fff;
+}
 
-/* 剩下的宽度留给编号列后面的空白，避免最后一列被拉散 */
-.ov-table { table-layout: auto; }
+.ov-badge-warn { background: var(--bs-warning); color: #000; }
+.ov-badge-danger { background: var(--bs-danger); }
+.ov-badge-muted { background: rgba(0, 0, 0, .55); }
 
-.ov-row { cursor: pointer; }
+/* 底部一行：时间在左、条数在右 */
+.ov-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 3px 6px 4px;
+  font-size: 11px;
+  color: var(--bs-secondary-color);
+  white-space: nowrap;
+}
 
-/* 文件已被外部删除：整行压暗，鼠标也不该给出「可点」的暗示 */
-.ov-row-missing {
+.ov-card-count {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 文件已被外部删除：压暗、不可点 */
+.ov-card-dead {
+  opacity: .5;
   cursor: default;
-  opacity: 0.55;
+}
+
+.ov-card-dead:hover {
+  border-color: var(--bs-border-color);
+  transform: none;
 }

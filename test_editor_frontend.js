@@ -821,14 +821,13 @@ setImmediate(() => {
   console.log('\n24. 改动总览的表格渲染');
   /* ------------------------------------------------------------------ */
 
-  // 总览是表格 + 缩略图。这一节的 DOM 断言用**沙箱里记录下来的元素树**，
-  // 而不是 querySelector：测试桩的 querySelector 恒返回 null（见 makeEl），
-  // 真查询能力只有真浏览器才有。
+  // 总览是缩略图卡片矩阵（不是表格、不是一行一条的列表——那两种信息密度都太低）。
+  // 这一节的 DOM 断言用**沙箱里记录下来的元素树**，而不是 querySelector：
+  // 测试桩的 querySelector 恒返回 null（见 makeEl），真查询能力只有真浏览器才有。
   //
   // 所以分工是：
   //   · 这里测「渲染逻辑产生的结构和内容对不对」（可测）
-  //   · 表格的视觉/布局（列宽对齐、缩略图实际加载）靠真机浏览器验证
-  //     ——已实测：表头与行宽逐列一致、img naturalWidth > 0
+  //   · 视觉布局（每行几张、缩略图实际加载、长宽比）靠真机浏览器验证
   const ovData = {
     files: 3,
     total: 5,
@@ -841,8 +840,7 @@ setImmediate(() => {
 
   vm.runInContext(`state.root = 'D:\\\\ds'; state.unsaved = new Set(['0011']);`, sandbox);
 
-  // 记录 makeEl 造出来的节点，用它们断言结构。
-  // 包一层 createElement，把每次创建的元素都记到沙箱可读的数组里。
+  // 包一层 createElement，把每次创建的元素都记下来，用来断言结构
   vm.runInContext(`
     __made = [];
     __origCreate = document.createElement.bind(document);
@@ -851,43 +849,41 @@ setImmediate(() => {
       __made.push(e);
       return e;
     };
-    __tb = document.getElementById('historyOverviewList');
-    __tb.children = __tb.children || [];
     renderHistoryOverview(${JSON.stringify(ovData)});
   `, sandbox);
 
   const ov = JSON.parse(vm.runInContext(`
     JSON.stringify((() => {
       const made = __made;
-      const trs = made.filter(e => e.tagName === 'TR');
-      const tds = made.filter(e => e.tagName === 'TD');
+      const cards = made.filter(e => e.className === 'ov-card');
       const imgs = made.filter(e => e.tagName === 'IMG');
-      const badges = made.filter(e => e.className && e.className.includes('badge'));
+      const badges = made.filter(e => e.className && e.className.startsWith('ov-badge'));
+      const stems = made.filter(e => e.className === 'ov-card-stem');
+      const metas = made.filter(e => e.className === 'ov-card-meta');
+      const counts = made.filter(e => e.className === 'ov-card-count');
       return {
-        trCount: trs.length,
-        tdCount: tds.length,
-        badgeTexts: badges.map(b => b.textContent),
-        badgeClasses: badges.map(b => b.className),
+        cardCount: cards.length,
         imgCount: imgs.length,
-        // 桩里 img.src = x 走 property 不落到 attributes，所以这里读 property；
+        // 桩里 img.src 走 property 不落 attributes，所以读 property；
         // 真实浏览器两者等价，真机验证已确认图片实际加载成功。
         imgSrcs: imgs.map(i => String(i.src || i.getAttribute('src') || '')),
         imgAlts: imgs.map(i => i.alt || ''),
-        // classList 与 className 在桩里是两套存储：missing 标记走 classList.add，
-        // 所以要用 contains 检查，不能读 className。
-        missingRowMarked: trs.some(t => t.classList.contains('ov-row-missing')),
-        rowClassNames: trs.map(t => t.className),
+        stemTexts: stems.map(s => s.textContent),
+        badgeTexts: badges.map(b => b.textContent),
+        badgeClasses: badges.map(b => b.className),
+        metaTexts: metas.map(m => m.textContent),
+        countTexts: counts.map(c => c.textContent),
+        hasMissingPlaceholder: made.some(e => e.className === 'ov-card-missing'),
+        deadCards: cards.filter(c => c.classList.contains('ov-card-dead')).length,
+        // 可点的卡片数 = 总卡片 - 已删除的
+        clickableCards: cards.filter(c => typeof c.onclick === 'function').length,
         stats: document.getElementById('historyOverviewStats').textContent,
-        hasMissingPlaceholder: made.some(
-          e => e.className === 'ov-thumb ov-thumb-missing'),
-        cellsOk: tds.length === 15,
       };
     })())
   `, sandbox));
 
-  check('生成 3 个 <tr>', ov.trCount === 3, String(ov.trCount));
-  check('生成 15 个 <td>（3 行 × 5 列）', ov.cellsOk === true, String(ov.tdCount));
-  check('生成 2 张缩略图（缺失行没有）', ov.imgCount === 2, String(ov.imgCount));
+  check('生成 3 张卡片', ov.cardCount === 3, String(ov.cardCount));
+  check('生成 2 张缩略图（已删除的无图）', ov.imgCount === 2, String(ov.imgCount));
   check('缩略图指向 /thumb', ov.imgSrcs.every(s => s.includes('/thumb')),
     ov.imgSrcs.join('|'));
   check('缩略图带 stem 参数',
@@ -895,40 +891,41 @@ setImmediate(() => {
     && ov.imgSrcs.some(s => s.includes('stem=0011')), ov.imgSrcs.join('|'));
   check('缩略图 alt 是编号',
     ov.imgAlts.includes('0010') && ov.imgAlts.includes('0011'), ov.imgAlts.join('|'));
-  check('缺失行用占位符', ov.hasMissingPlaceholder === true);
-  check('缺失行标记 ov-row-missing', ov.missingRowMarked === true,
-    ov.rowClassNames.join('|'));
-  // 徽章：0010 已备份 / 0011 未保存（优先于已备份）/ 0012 文件已不存在
+  check('编号叠在卡片上',
+    ov.stemTexts.join(',') === '0010,0011,0012', ov.stemTexts.join(','));
+  check('已删除卡片用占位', ov.hasMissingPlaceholder === true);
+  check('已删除卡片不可点', ov.deadCards === 1 && ov.clickableCards === 2,
+    `dead=${ov.deadCards} clickable=${ov.clickableCards}`);
+  // 徽章：0010 已备份 / 0011 未保存（优先于已备份）/ 0012 已删除
   check('三个状态徽章齐全', ov.badgeTexts.length === 3, ov.badgeTexts.join('|'));
-  check('未保存用 warning 色',
-    ov.badgeClasses.some(c => c.includes('text-bg-warning')),
-    ov.badgeClasses.join('|'));
-  check('已备份用 secondary 色',
-    ov.badgeClasses.some(c => c.includes('text-bg-secondary')),
-    ov.badgeClasses.join('|'));
-  check('缺失用 danger 色',
-    ov.badgeClasses.some(c => c.includes('text-bg-danger')),
-    ov.badgeClasses.join('|'));
+  check('未保存用 warn 样式',
+    ov.badgeClasses.some(c => c.includes('ov-badge-warn')), ov.badgeClasses.join('|'));
+  check('已备份用 muted 样式',
+    ov.badgeClasses.some(c => c.includes('ov-badge-muted')), ov.badgeClasses.join('|'));
+  check('已删除用 danger 样式',
+    ov.badgeClasses.some(c => c.includes('ov-badge-danger')), ov.badgeClasses.join('|'));
+  check('每张卡片都有底部信息行', ov.metaTexts.length === 3, String(ov.metaTexts.length));
+  check('条数格式带「条」',
+    ov.countTexts.every(c => /^\d+ 条$/.test(c)), ov.countTexts.join('|'));
   check('统计文本正确', ov.stats === '3 个文件改过 · 共 5 条记录', ov.stats);
 
   // 空态
   vm.runInContext(`
     __made = [];
     renderHistoryOverview({files:0,total:0,items:[]});
-    __emptyTr = __made.find(e => e.tagName === 'TR');
-    __emptyTd = __made.find(e => e.tagName === 'TD');
   `, sandbox);
   const emptyOv = JSON.parse(vm.runInContext(`
-    JSON.stringify({
-      hasRow: !!__emptyTr,
-      span: __emptyTd ? __emptyTd.colSpan : null,
-      text: __emptyTd ? __emptyTd.textContent : '',
-    })
+    JSON.stringify((() => {
+      const made = __made;
+      return {
+        cardCount: made.filter(e => e.className === 'ov-card').length,
+        text: made.map(e => e.textContent).join(' '),
+      };
+    })())
   `, sandbox));
-  check('空态渲染一行', emptyOv.hasRow === true);
-  check('空态跨 5 列', Number(emptyOv.span) === 5, String(emptyOv.span));
+  check('空态不生成卡片', emptyOv.cardCount === 0, String(emptyOv.cardCount));
   check('空态说明为何为空',
-    String(emptyOv.text).includes('还没有任何保存记录'), String(emptyOv.text));
+    emptyOv.text.includes('还没有任何保存记录'), emptyOv.text);
 
   console.log('\n' + '='.repeat(68));
   if (failures.length) {

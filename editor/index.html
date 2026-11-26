@@ -439,7 +439,12 @@
 
 <!-- 跨文件改动总览（只读）：回答「我改了哪些、最近改的是哪个」。
      不回滚、不预览差异——那些在单文件的「版本历史」里做，这个界面只负责导航。
-     用表格而不是列表：缩略图 + 编号 + 时间 + 条数四列对齐，扫起来比一行行文本快。 -->
+
+     布局是缩略图矩阵（卡片流），不是表格也不是列表。
+     原因：审数据集时用户是按图认图的，图片本身就是最有信息量的那一列。
+     做成一行一条的表格，编号列会吃掉所有剩余宽度、中间大片空白，
+     信息密度低得没意义（实测编号列独占 760px、其余四列加起来才 330px）。
+     卡片流让每行同时显示 6 张图，扫一眼就能定位。 -->
 <div class="modal fade" id="historyOverviewModal" tabindex="-1">
   <div class="modal-dialog modal-xl modal-dialog-scrollable">
     <div class="modal-content">
@@ -450,24 +455,11 @@
       </div>
       <div class="modal-body py-2">
         <div class="form-text mb-2">
-          只列出有保存记录的图。点一行跳到那张图继续编辑；
+          只列出有保存记录的图，最近的在前。点一张跳到那张图继续编辑；
           想对比某一版的具体差异，用编辑区页脚的「版本历史」。
         </div>
-        <div class="ov-table-wrap">
-          <table class="table table-sm table-hover align-middle ov-table mb-0">
-            <thead>
-              <tr>
-                <th scope="col" class="ov-col-thumb">图</th>
-                <th scope="col">编号</th>
-                <th scope="col" class="ov-col-state">状态</th>
-                <th scope="col" class="text-end ov-col-time">最近改动</th>
-                <th scope="col" class="text-end ov-col-count">记录</th>
-              </tr>
-            </thead>
-            <tbody id="historyOverviewList">
-              <tr><td colspan="5" class="text-muted small p-3">加载中…</td></tr>
-            </tbody>
-          </table>
+        <div class="ov-grid" id="historyOverviewList">
+          <div class="p-3 text-muted small">加载中…</div>
         </div>
       </div>
     </div>
