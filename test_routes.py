@@ -194,8 +194,12 @@ try:
     status, _, _ = call(routes.api_caption_save, FakeRequest(body={
         "root": dataset, "stem": "001", "text": "Replaced 001.",
     }))
-    bak = os.path.join(dataset, "001.txt.bak")
-    check("首次覆盖生成 .bak", os.path.isfile(bak))
+    # 备份现在进 .caption_bak/ 子目录，不再躺在数据集根目录——
+    # 用户要把数据集直接拿去训练，根目录里混着 .bak 不合适。
+    bak = os.path.join(dataset, ".caption_bak", "001.txt.bak")
+    check("首次覆盖生成备份", os.path.isfile(bak), bak)
+    check("根目录不再有 .bak",
+          not os.path.isfile(os.path.join(dataset, "001.txt.bak")))
 
     # 保存后 backed_up 应变 true
     status, body, _ = call(routes.api_list, FakeRequest({"root": dataset}))
@@ -1180,6 +1184,49 @@ try:
         check("恢复后全空", all(not v for v in body.get("prompts", {}).values()), str(body))
     finally:
         routes.RECAPTION_PROMPTS_FILE = prompts_backup
+
+    print("\n15. 跨文件改动总览")
+
+    ov_root = os.path.join(tmp, "ov_dataset")
+    os.makedirs(ov_root, exist_ok=True)
+
+    # 造两张图 + 一个历史记录
+    for stem in ("001", "002"):
+        with open(os.path.join(ov_root, stem + ".png"), "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n")
+    routes.hist.append(ov_root, "001", "A caption.", when=1700000000)
+    # 故意放旧位置：验证迁移没跑之前，「已备份」判断仍然认得出它
+    with open(os.path.join(ov_root, "001.txt.bak"), "w", encoding="utf-8") as f:
+        f.write("Original.\n")
+
+    st, body, err = call(routes.api_history_overview,
+                         FakeRequest(query={"root": ov_root}))
+    check("总览 200", st == 200 and body.get("ok") is True, f"{st} {err}")
+    check("只列有记录的文件", [i["stem"] for i in body.get("items", [])] == ["001"],
+          str(body.get("items")))
+    check("files/total 统计", body.get("files") == 1 and body.get("total") == 1, str(body))
+    item = (body.get("items") or [{}])[0]
+    check("带回 backed_up", item.get("backed_up") is True, str(item))
+    check("带回 last_t 与 count",
+          item.get("last_t") == 1700000000 and item.get("count") == 1, str(item))
+    # 关键：不要再依赖前端传 unsaved 上来。GET 不能有 body —— 这是浏览器硬约束，
+    # aiohttp 的 TestClient 不检查它，所以只靠 TestClient 是抓不到这个 bug 的。
+    check("响应不含 unsaved 字段（改由前端合并）",
+          "unsaved" not in item, str(item))
+    check("响应不含 missing=False 之外的多余项", item.get("missing") is False, str(item))
+
+    # 无历史目录的数据集：空列表且不创建目录
+    empty_root = os.path.join(tmp, "ov_empty")
+    os.makedirs(empty_root, exist_ok=True)
+    st, body, err = call(routes.api_history_overview,
+                         FakeRequest(query={"root": empty_root}))
+    check("空数据集 200 且 files=0", st == 200 and body.get("files") == 0, f"{st} {body}")
+    check("不创建历史目录",
+          not os.path.isdir(os.path.join(empty_root, routes.hist.HISTORY_DIRNAME)))
+
+    # 缺 root → 400
+    st, body, err = call(routes.api_history_overview, FakeRequest(query={}))
+    check("缺 root 400", st == 400, f"{st} {body}")
 
 finally:
     shutil.rmtree(tmp, ignore_errors=True)

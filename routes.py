@@ -179,9 +179,10 @@ def _pair(root: str) -> list[dict]:
             "has_caption": stat is not None and stat.st_size > 2,
             "caption_mtime": int(stat.st_mtime) if stat else 0,
             "caption_size": stat.st_size if stat else 0,
-            # 是否被人工改写过（有 .bak）。注意这和「当前有没有未保存改动」是两件事：
+            # 是否被人工改写过（有备份）。注意这和「当前有没有未保存改动」是两件事：
             # 后者只存在于编辑器内存里，磁盘上无从判断。
-            "backed_up": os.path.isfile(os.path.join(root, stem + ".txt.bak")),
+            # 新旧两处都认：迁移未必已经跑过。
+            "backed_up": hist.find_bak(root, stem) is not None,
         })
     return items
 
@@ -811,8 +812,34 @@ async def api_caption_get(request):
     })
 
 
+def _ensure_bak(root: str, stem: str, caption_path: str) -> None:
+    """Snapshot the caption into `.caption_bak/` before it gets overwritten.
+
+    Only the first overwrite is captured — that backup is the "what did this say
+    originally" record and must not be refreshed by later saves.
+
+    Lives here rather than inline because there are two save paths (normal save and
+    history rollback); having two copies of this logic is exactly how one of them
+    quietly keeps writing to the old location.
+
+    Also migrates any legacy root-level `.bak` files first: the moment a user touches
+    a backup is the moment the dataset gets tidied.
+    """
+    if not os.path.isfile(caption_path):
+        return
+    hist.migrate_baks(root)
+    bak = hist.bak_path(root, stem)
+    if os.path.isfile(bak):
+        return
+    try:
+        os.makedirs(os.path.dirname(bak), exist_ok=True)
+        shutil.copy2(caption_path, bak)
+    except OSError:
+        pass
+
+
 async def api_caption_save(request):
-    """Write one caption. A .bak is kept the first time a file is overwritten."""
+    """Write one caption. A `.bak` is kept the first time a file is overwritten."""
     body = await request.json()
     root = os.path.abspath(str(body.get("root") or ""))
     if not os.path.isdir(root):
@@ -827,12 +854,8 @@ async def api_caption_save(request):
     path = _safe_join(root, stem + ".txt")
 
     if os.path.isfile(path):
-        bak = path + ".bak"
-        if not os.path.isfile(bak):
-            try:
-                shutil.copy2(path, bak)
-            except OSError:
-                pass
+        # 备份进 .caption_bak/，不再躺在数据集根目录（用户要直接拿数据集去训练）
+        _ensure_bak(root, stem, path)
 
     tmp = path + ".tmp"
     try:
@@ -898,22 +921,15 @@ async def api_history_overview(request):
     只读。不回滚、不预览、不改任何东西——单文件回滚仍在 /api/history 那套里做。
     正文留在磁盘上不读：总览只要时间戳和条数（见 history.scan_overview）。
 
-    `backed_up` 复用 _pair()（它已经 stat 过 .bak），`unsaved` 由前端传：
-    「有 .bak」和「本次会话未保存」是两件不同的事，磁盘上看不出后者。
+    **`unsaved` 不在这里返回**：它是浏览器内存里的状态（`state.unsaved`），
+    服务端无从知道。曾经想用「GET + body」把前端那份传上来，但浏览器的 fetch
+    规范**禁止 GET/HEAD 带 body**（`Request with GET/HEAD method cannot have body`），
+    aiohttp 的 TestClient 不检查这条，所以测试绿了、真浏览器一用就炸。
+    现在由前端在渲染时自己合并（见 app.js renderHistoryOverview）——
+    本来就在它手里的数据，没必要绕服务器一圈。
     """
     root = _dataset_root(request)
     rows = hist.scan_overview(root)
-
-    # 前端把 state.unsaved 带上来（纯内存状态，后端无从推断）。
-    # 不信任其内容，只当成集合用。
-    body = {}
-    if request.can_read_body:
-        try:
-            body = await request.json()
-        except Exception:  # noqa: BLE001 - GET 带不带 body 都该能用
-            body = {}
-    unsaved_raw = body.get("unsaved") if isinstance(body, dict) else None
-    unsaved = {str(s) for s in unsaved_raw} if isinstance(unsaved_raw, list) else set()
 
     # 文件是否还在数据集里 + 有没有 .bak
     present = {it["stem"]: it for it in _pair(root)}
@@ -927,7 +943,6 @@ async def api_history_overview(request):
             "last_t": r["last_t"],
             "count": r["count"],
             "backed_up": bool(meta and meta.get("backed_up")),
-            "unsaved": stem in unsaved,
             # 文件被外部删掉了：能看见记录，但点不过去
             "missing": meta is None,
         })
@@ -1032,14 +1047,8 @@ async def api_history_rollback(request):
     text = target["text"]
     path = _safe_join(root, stem + ".txt")
 
-    # 覆盖前同样留 .bak（首次生成），和其它保存路径保持一致
-    if os.path.isfile(path):
-        bak = path + ".bak"
-        if not os.path.isfile(bak):
-            try:
-                shutil.copy2(path, bak)
-            except OSError:
-                pass
+    # 覆盖前同样留备份（首次生成），和其它保存路径保持一致
+    _ensure_bak(root, stem, path)
 
     tmp = path + ".tmp"
     try:
@@ -1074,8 +1083,8 @@ async def api_restore(request):
     if not stem:
         raise web.HTTPBadRequest(text="缺少 stem")
     path = _safe_join(root, stem + ".txt")
-    bak = path + ".bak"
-    if not os.path.isfile(bak):
+    bak = hist.find_bak(root, stem)
+    if bak is None:
         return web.json_response({"ok": False, "error": "没有备份可还原"}, status=404)
     shutil.copy2(bak, path)
     with open(path, encoding="utf-8") as f:

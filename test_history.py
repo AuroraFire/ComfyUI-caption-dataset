@@ -302,6 +302,84 @@ try:
         f.write("A caption")
     check("根目录字幕不影响总览", len(hist.scan_overview(ov)) == 4)
 
+    # ------------------------------------------------------------------ #
+    print("\n10. 备份目录与迁移")
+
+    bk = os.path.join(tmp, "bakset")
+    os.makedirs(bk, exist_ok=True)
+
+    check("备份目录默认不创建", not os.path.isdir(hist.bak_dir(bk)))
+    check("bak_path 指向子目录",
+          os.path.dirname(hist.bak_path(bk, "001")).endswith(".caption_bak"),
+          hist.bak_path(bk, "001"))
+    check("legacy 指向根目录",
+          os.path.dirname(hist.legacy_bak_path(bk, "001")) == bk,
+          hist.legacy_bak_path(bk, "001"))
+    check("都没有时 find_bak 为 None", hist.find_bak(bk, "001") is None)
+
+    # 造遗留备份
+    for st in ("001", "002", "003"):
+        with open(os.path.join(bk, st + ".txt"), "w", encoding="utf-8") as f:
+            f.write("caption " + st)
+        with open(os.path.join(bk, st + ".txt.bak"), "w", encoding="utf-8") as f:
+            f.write("original " + st)
+
+    check("迁移前 find_bak 命中旧位置",
+          hist.find_bak(bk, "001") == os.path.join(bk, "001.txt.bak"))
+    check("迁移前 bak_version 可读",
+          (hist.bak_version(bk, "001") or {}).get("text") == "original 001",
+          str(hist.bak_version(bk, "001")))
+
+    moved = hist.migrate_baks(bk)
+    check("迁移了 3 个", moved == 3, str(moved))
+    check("根目录没有 .bak 了",
+          not [n for n in os.listdir(bk) if n.endswith(".txt.bak")],
+          str(os.listdir(bk)))
+    check("子目录里有 3 个",
+          len([n for n in os.listdir(hist.bak_dir(bk)) if n.endswith(".txt.bak")]) == 3,
+          str(os.listdir(hist.bak_dir(bk))))
+    check("内容未变",
+          open(os.path.join(bk, ".caption_bak", "001.txt.bak"), encoding="utf-8")
+          .read() == "original 001")
+    check("迁移后 find_bak 命中新位置",
+          os.path.dirname(hist.find_bak(bk, "001")) == hist.bak_dir(bk))
+    check("迁移后 bak_version 仍可读",
+          (hist.bak_version(bk, "001") or {}).get("text") == "original 001")
+
+    # 幂等
+    check("重复迁移不动任何文件", hist.migrate_baks(bk) == 0)
+
+    # 目标已存在时不覆盖
+    with open(os.path.join(bk, "004.txt"), "w", encoding="utf-8") as f:
+        f.write("caption 004")
+    with open(os.path.join(bk, ".caption_bak", "004.txt.bak"), "w", encoding="utf-8") as f:
+        f.write("NEWER snapshot")
+    with open(os.path.join(bk, "004.txt.bak"), "w", encoding="utf-8") as f:
+        f.write("older root copy")
+    n4 = hist.migrate_baks(bk)
+    check("目标存在时不迁移该文件", n4 == 0, str(n4))
+    check("已有备份未被覆盖",
+          open(os.path.join(bk, ".caption_bak", "004.txt.bak"), encoding="utf-8")
+          .read() == "NEWER snapshot")
+    check("旧文件仍在原地（不丢数据）",
+          os.path.isfile(os.path.join(bk, "004.txt.bak")))
+
+    # 无遗留文件时不创建空目录
+    clean = os.path.join(tmp, "cleanset")
+    os.makedirs(clean, exist_ok=True)
+    check("干净数据集迁移返回 0", hist.migrate_baks(clean) == 0)
+    check("干净数据集不创建备份目录", not os.path.isdir(hist.bak_dir(clean)))
+
+    # 只动 *.txt.bak：其他文件不碰
+    with open(os.path.join(clean, "note.md"), "w", encoding="utf-8") as f:
+        f.write("keep me")
+    with open(os.path.join(clean, "001.txt.backup"), "w", encoding="utf-8") as f:
+        f.write("not a bak")
+    hist.migrate_baks(clean)
+    check("非 .txt.bak 文件不被移动",
+          os.path.isfile(os.path.join(clean, "note.md"))
+          and os.path.isfile(os.path.join(clean, "001.txt.backup")))
+
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

@@ -347,6 +347,27 @@ Windows/WDDM 下 `nvidia-smi --query-compute-apps` 的 per-process 是 `[N/A]`�
 **卸载是单向的**：重写后不自动装回 MT3。它有 120 s 空闲自卸载，设计前提本就是
 「不必常驻」，按需重建即可。重写后首次翻译多等 7–10 s，可接受。
 
+### 5.14 备份文件在 `.caption_bak/`，不在数据集根目录
+
+数据集是要**直接拿去训练**的，根目录里混着 `.bak` 不干净。备份现在放
+`<dataset>/.caption_bak/<stem>.txt.bak`。点开头 → 训练脚本按 `*.txt` 扫不到
+（和 `.caption_history/` 同一个道理）。
+
+**路径知识只在 `history.py` 一处**：`bak_path` / `legacy_bak_path` / `find_bak` /
+`migrate_baks`。`routes.py` 里**不要**再出现 `stem + ".txt.bak"` 这种拼接——
+曾经散在四处（`_pair`、两处保存、`api_restore`、`bak_version`），改一处漏一处的风险极高。
+现在保存路径统一走 `_ensure_bak()`。
+
+**读写一律走 `find_bak()`**：新位置优先、回退旧位置。迁移未必已经跑过，
+不回退会让用户看到「没有备份可还原」而以为备份丢了。
+
+**迁移是惰性的**，不扫启动：在 `_ensure_bak()` / `api_restore` 里顺手触发。
+不扫启动的理由是用户配置里可能有很多数据集，其中一些可能在外置盘上。
+`migrate_baks()` 幂等、目标存在不覆盖、失败只记日志不抛——清理不能阻断用户真正做的操作。
+
+**实测**（dagasi）：20 个根目录 `.bak` 迁移后 md5 全部一致，根目录变成
+177 个 `.txt` + 177 个 `.png` + 0 个 `.bak`。
+
 ---
 
 ## 6. 前端陷阱（都实际踩过）
@@ -379,6 +400,23 @@ ComfyUI 会把 `WEB_DIRECTORY` 下**每个 `*.js`** 注入前端执行。所以�
 ```
 
 排查时别只看 `hidden` 属性，要同时看 `getComputedStyle().display` 和 `offsetWidth`。
+
+### 6.2.2 浏览器 fetch 禁止 GET/HEAD 带 body
+
+`fetch(url, {method: 'GET', body: ...})` 直接抛
+`Request with GET/HEAD method cannot have body`。
+
+**踩过的坑**：改动总览原本用「GET + body」把前端的 `unsaved` 传给后端再传回来。
+我用 aiohttp 的 `TestClient` 验证——它**不检查这条规范**，测试全绿，
+真浏览器一打开就报错。用户看到的是一行红字，不是功能。
+
+规矩：
+
+- GET 只带 query；要 body 就用 POST
+- **纯前端状态不要绕服务器**：`state.unsaved` 本来就在浏览器手里，
+  渲染时自己合并即可，没必要传上去再传下来
+- **HTTP 接口不能只靠 `TestClient` 验收**，必须用真浏览器跑一遍
+  （`browser-use` skill）。`TestClient` 会放过一些浏览器层面的硬约束。
 
 ### 6.3 `animation-fill-mode: forwards` 优先级高于主题覆盖
 
@@ -576,7 +614,9 @@ curl -s http://127.0.0.1:8188/caption-editor/api/tags/info
   历史上限 50 条，误换难整体回退）暂不做。
   共享缓存会让重复句子不重复计费，但 UI 上没有批量入口。
 - **「只看待标注」筛选**：灯能看出状态，但没有一键过滤。
-- **`.bak` 会在数据集目录里堆积**：目前只有单个还原，没有「清理全部」。
+- ~~**`.bak` 会在数据集目录里堆积**~~ 已解决（2026-11-26）：备份改到
+  `<dataset>/.caption_bak/`，点开头，训练脚本的 `*.txt` 扫不到；旧文件在首次保存/
+  列表/还原时自动迁移过去。仍需注意：**没有「清理全部备份」入口**，只能逐个还原。
 - **Tag 模式还没做的**（见 `docs/superpowers/specs/2026-11-25-tag-review-mode-design.md`）：
   - **拖拽重排**：现在靠浮条 `←` `→` `置顶` 三个按钮。密集 chip 布局里拖拽目标太小，
     留到实际用下来觉得别扭再加。

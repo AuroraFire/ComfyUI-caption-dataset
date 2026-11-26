@@ -3432,12 +3432,10 @@ async function openHistoryOverview() {
 
   let data;
   try {
-    // unsaved 是纯内存状态，后端无从推断，必须由前端带上。
-    // root 走 query 与其它接口一致；unsaved 放 body（GET 带 body aiohttp 支持）。
-    data = await api('/history/overview?root=' + encodeURIComponent(state.root), {
-      method: 'GET',
-      body: JSON.stringify({ unsaved: [...state.unsaved] }),
-    });
+    // 用 GET 且不传 body：浏览器 fetch 规范禁止 GET/HEAD 带 body
+    // （Request with GET/HEAD method cannot have body）。unsaved 是本地状态，
+    // 渲染时自己合并，不绕服务器。
+    data = await api('/history/overview?root=' + encodeURIComponent(state.root));
   } catch (e) {
     listEl.textContent = '';
     const err = document.createElement('div');
@@ -3476,7 +3474,10 @@ function renderHistoryOverview(data) {
   }
 
   const now = Date.now();
-  items.forEach((it) => {
+  items.forEach((it0) => {
+    // unsaved 是浏览器内存状态，后端不知道。在这里合并，
+    // 而不是让前端把 state.unsaved 传给后端再传回来。
+    const it = { ...it0, unsaved: state.unsaved.has(it0.stem) };
     const row = document.createElement('button');
     row.type = 'button';
     row.className = 'list-group-item list-group-item-action d-flex align-items-center gap-2 py-2';

@@ -28,6 +28,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
+import sys
 import time
 
 # 每个字幕保留的记录条数上限。
@@ -35,6 +37,10 @@ import time
 MAX_ENTRIES = 50
 
 HISTORY_DIRNAME = ".caption_history"
+
+# 备份（首次覆盖前的原文）放这里，不再和字幕并排在数据集根目录。
+# 点开头：训练脚本按 *.txt 扫不到，数据集根目录交出去时也是干净的。
+BAK_DIRNAME = ".caption_bak"
 
 
 def history_dir(root: str) -> str:
@@ -177,15 +183,98 @@ def clear(root: str, stem: str) -> int:
     return len(rows)
 
 
+def bak_dir(root: str, create: bool = False) -> str:
+    """Where backups live: `<dataset>/.caption_bak/`.
+
+    Inside the dataset (so a copied dataset carries its backups) but in a dot-prefixed
+    subdirectory, so a training script globbing `*.txt` never picks them up and the
+    dataset root stays clean enough to hand off as-is.
+
+    `create=False` by default: a read-only lookup must not leave a directory behind.
+    """
+    d = os.path.join(os.path.abspath(root), BAK_DIRNAME)
+    if create:
+        os.makedirs(d, exist_ok=True)
+    return d
+
+
+def bak_path(root: str, stem: str) -> str:
+    """Canonical location of one backup (may not exist yet)."""
+    return os.path.join(bak_dir(root), _safe_stem(stem) + ".txt.bak")
+
+
+def legacy_bak_path(root: str, stem: str) -> str:
+    """Where backups used to live, before they moved into `.caption_bak/`.
+
+    Kept so datasets prepared by an older version still restore correctly even if the
+    migration has not run yet.
+    """
+    return os.path.join(os.path.abspath(root), os.path.basename(stem) + ".txt.bak")
+
+
+def find_bak(root: str, stem: str) -> str | None:
+    """Absolute path of the existing backup, new location first, then the old one.
+
+    Returns None when neither exists. Two stats is the price of keeping old datasets
+    working; both hit the OS cache and cost nothing measurable next to a caption read.
+    """
+    new = bak_path(root, stem)
+    if os.path.isfile(new):
+        return new
+    old = legacy_bak_path(root, stem)
+    if os.path.isfile(old):
+        return old
+    return None
+
+
+def migrate_baks(root: str) -> int:
+    """Move legacy root-level `*.txt.bak` files into `.caption_bak/`. Idempotent.
+
+    Called lazily from the paths that actually touch backups rather than at startup:
+    a user's config may list several datasets, and scanning them all on boot would slow
+    startup and could hit offline drives for no benefit.
+
+    Never overwrites an existing backup — two copies can legitimately differ (the user
+    may have bounced between versions), and silently dropping one is worse than leaving
+    the old file where it is. Never touches anything but `*.txt.bak` at the dataset root.
+
+    Returns how many files were moved. Errors are swallowed on purpose: a failed cleanup
+    must not break the save/list/restore that triggered it.
+    """
+    root_abs = os.path.abspath(root)
+    try:
+        names = os.listdir(root_abs)
+    except OSError:
+        return 0
+
+    pending = [n for n in names
+               if n.endswith(".txt.bak") and os.path.isfile(os.path.join(root_abs, n))]
+    if not pending:
+        return 0          # 无遗留文件时不创建空目录
+
+    moved = 0
+    for name in pending:
+        src = os.path.join(root_abs, name)
+        dst = os.path.join(bak_dir(root, create=True), name)
+        if os.path.exists(dst):
+            continue      # 保留既有那份
+        try:
+            shutil.move(src, dst)
+            moved += 1
+        except OSError as e:
+            print(f"[caption-dataset] 迁移备份失败 {name}: {e}", file=sys.stderr)
+    return moved
+
+
 def bak_version(root: str, stem: str) -> dict | None:
-    """The original text from `<stem>.txt.bak`, as a timeline entry.
+    """The original text from the backup, as a timeline entry.
 
     It is not stored in the JSONL because it predates the history feature and already
     exists on disk. Presenting it as the oldest node keeps "I want the very first
     version" reachable from the same UI as everything else.
     """
-    path = os.path.join(os.path.abspath(root), os.path.basename(stem) + ".txt.bak")
-    if not os.path.isfile(path):
+    path = find_bak(root, stem)
+    if path is None:
         return None
     try:
         with open(path, encoding="utf-8") as f:
