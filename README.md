@@ -379,10 +379,16 @@ GET /caption-editor/api/history/overview?root=<dir>   body: {unsaved: ["001", ..
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_tagdict.py
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_history.py
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_favorites.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_nodes.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_recaption.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_localmt.py
 
 # 前端纯逻辑（node vm + DOM 打桩，不起 ComfyUI、不用真浏览器）
 node custom_nodes/ComfyUI-caption-dataset/tests/test_editor_frontend.js
 ```
+
+其中 editor / tagdict / history / favorites / recaption / localmt 这 6 套不依赖
+torch，系统 Python 加 `pip install pillow httpx` 就能跑，适合在 CI 上用。
 
 `test_editor.py` 覆盖切句、**分隔符保真**、缓存、百度签名、HTTP 错误路径、缓存管理；
 `test_routes.py` 覆盖路径越界防护、字幕读写、`seps` 往返、`.bak` 语义与还原、
@@ -393,6 +399,10 @@ node custom_nodes/ComfyUI-caption-dataset/tests/test_editor_frontend.js
 行级/词级 diff、CRLF 归一；
 `test_favorites.py` 覆盖收藏去重、首次文本保留、中文释义（含老数据补全不覆盖已有）、
 使用排序、删除、损坏文件降级；
+`test_nodes.py` 覆盖断点续跑取批、整文件覆写不追加、全部完成时的短路、字幕目录缺省；
+`test_recaption.py` 覆盖提示词覆盖回退、泄露名改写、清洗链与 caption-clean 逐字一致；
+`test_localmt.py` 覆盖模型缺失报错、假 worker 的生命周期协议、空闲/崩溃自愈、
+两引擎共用缓存；
 `test_editor_frontend.js` 覆盖词干归一、搜索过滤、状态灯、XSS 回归、`joinSentences`、
 跨句选词清理、收藏列表的中文显示与中文搜索、独立收藏夹面板、
 Tag 切分与拼回（含转义括号）、tag 模式自动识别、tag 重排边界。
@@ -407,3 +417,46 @@ Tag 切分与拼回（含转义括号）、tag 模式自动识别、tag 重排�
 Python 各套用假 client，不联网、不消耗百度额度；`test_tagdict.py` 只读本地 CSV。
 
 `test_nodes.py` 现在自己生成测试图片，不再依赖任何本机目录。
+
+## 目录结构
+
+```
+ComfyUI-caption-dataset/
+├── __init__.py          # ComfyUI 入口：导出三个节点 + 挂载路由
+├── nodes.py             # 三个节点
+├── routes.py            # 全部 HTTP 接口
+├── recaption.py         # 子进程：ToriiGate 重新描述
+├── translate.py         # 百度翻译 + 切句 + 缓存
+├── localmt.py           # 本地翻译引擎生命周期
+├── localmt_worker.py    # 子进程：加载 GGUF
+├── history.py  difftext.py  tagdict.py  favorites.py
+├── editor/              # 编辑器网页（含本地化的 Bootstrap）
+├── js/                  # 画布扩展（WEB_DIRECTORY）
+├── data/                # 只读词库 CSV
+├── tests/               # 9 套测试
+├── runtime/             # 运行时状态，不入库（见下）
+├── docs/                # 设计与发布文档
+├── openspec/            # 行为规格
+├── config.example.json  # 配置示例
+└── requirements.txt
+```
+
+**`runtime/` 里放什么**：`editor_config.json`（你选的数据集目录）、
+`baidu_config.json`（百度凭据，**明文**）、`translation_cache.jsonl`、
+`favorites.json`、`thumb_cache/`。整个目录已 gitignore，**升级或迁移时不要
+把里面的文件挪回包根**——那会绕开忽略规则。老版本升级后，第一次启动会自动
+把包根下的旧状态文件搬进 `runtime/`。
+
+---
+
+## 关于 AI 参与
+
+这个项目的代码和文档主要由 AI 编程助手生成，我负责提需求、审查、测试和
+最终决策。如实写在这里，因为：
+
+- **每一样都跑过测试。** 9 套测试约 3700 行，覆盖切句、分隔符保真、路径安全、
+  版本历史、前端纯逻辑。`AGENTS.md` 记录了每个踩过的坑和为什么那样修。
+- **边界是写明的。** `AGENTS.md` 第 9 节列了所有还没做的事，没有假装做完了。
+- **有人回应。** 我不能保证一次写对，但能保证 issue 有人看。
+
+发现明显是 AI 幻觉产出的错误代码，欢迎直接指出——这是最有价值的 issue。

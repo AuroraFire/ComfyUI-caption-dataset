@@ -135,12 +135,19 @@ comm -12 <(grep -o "^function [a-zA-Z_]*" editor/core.js | sed 's/function //' |
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_tagdict.py
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_history.py
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_favorites.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_nodes.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_recaption.py
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_localmt.py
 node custom_nodes/ComfyUI-caption-dataset/tests/test_editor_frontend.js
 ```
 
 - **`-I` 是必须的**：隔离模式，避免 `sys.path` 里混进别的东西。
-- **必须用 ComfyUI 的 `.venv`**，不是系统 Python。`nodes.py` 依赖 `torch`。
-- 六套全绿才算改完。`test_nodes.py` 自己生成测试图片，无外部依赖。
+- **必须用 ComfyUI 的 `.venv`**，不是系统 Python。`nodes.py` / `routes.py` 依赖 `torch`。
+- **九套全绿才算改完**。其中 6 套（editor/tagdict/history/favorites/recaption/localmt）
+  不需要 torch，系统 Python 也能跑——`docs/RELEASING.md` 的 CI 示例就靠这个。
+- 每个测试里 `HERE` 是 `tests/`（临时文件写这里），`PKG` 是包根（源码在这里）。
+  新增测试要照抄这两行，别把源码路径写成 `HERE/xxx.py`。
+- `test_nodes.py` 自己生成测试图片，无外部依赖。
 
 - 前端那套用 `node vm` + DOM 打桩整体加载 `app.js`，不起浏览器、不发请求。
   它守的是「改坏了立刻能发现」，不是覆盖率。
@@ -537,7 +544,7 @@ openspec archive <名字> -y                 # 归档，spec delta 合并进 ope
 2. 读 openspec/specs/ 里对应能力的规格，确认你要改的行为是怎么被承诺的
 3. 改代码
 4. node --check editor/core.js editor/app.js   （改了前端时，两个都要）
-5. 跑六套测试
+5. 跑九套测试
 6. 需要真机验证的，提醒用户重启 ComfyUI，然后自己用 curl / 浏览器验
 7. 清理测试产物（数据集里的临时 .txt/.png/.bak/.caption_history）
 8. 行为变了就改规格（见 §7.0），然后一起提交
@@ -576,8 +583,8 @@ git ls-files | grep -Ei 'baidu_config|editor_config|translation_cache|thumb_cach
 # ④ 密钥从未进过历史
 git log --all --oneline -- baidu_config.json    # 空
 
-# ⑤ 六套测试全绿（在 dev 上跑）
-for t in test_editor test_routes test_tagdict test_history test_favorites; do
+# ⑤ 九套测试全绿（在 dev 上跑）
+for t in test_editor test_routes test_tagdict test_history test_favorites          test_nodes test_recaption test_localmt; do
   .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/$t.py | tail -1
 done
 node custom_nodes/ComfyUI-caption-dataset/tests/test_editor_frontend.js | tail -1
