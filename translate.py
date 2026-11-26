@@ -386,7 +386,7 @@ def split_sentences_with_seps(text: str) -> list[tuple[str, str]]:
     needs this: it stores sentences as an array and rebuilds the file on save, and a
     plain ``" ".join`` silently flattened every ``\\n\\n`` paragraph break into a space.
 
-    Captions are mostly one-line prose today (kambo_v2: 0/60 files contain an internal
+    Captions are mostly one-line prose today (0 of 60 sample files contained an internal
     newline), so this hole was invisible — but a flattened paragraph is the kind of
     damage nobody notices until the LoRA trains on it.
     """

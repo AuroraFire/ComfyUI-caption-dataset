@@ -38,11 +38,11 @@ def check(name, cond, detail=""):
 
 print("=" * 68)
 print("1. 切句")
-text = ("kambo, a female lucario with blue fur, a cream muzzle and red eyes lies prone "
-        "with her hips raised in a ruined overgrown corridor, seen from behind so her "
+text = ("trig_word, a female creature with blue fur, a cream muzzle and red eyes lies prone "
+        "with her hips raised in an overgrown corridor, seen from behind so her "
         "backside and long tail dominate the frame. She wears a tight dark police "
         "uniform, her bare soles pointing toward the camera, and she glances back at "
-        "the viewer with a blush and her tongue out. Cum drips from between her thighs "
+        "the viewer with a blush. Rain water drips from her sleeve "
         "onto the concrete floor.")
 sents = tr.split_sentences(text)
 check("3 句", len(sents) == 3, str(len(sents)))

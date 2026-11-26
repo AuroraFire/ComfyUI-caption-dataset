@@ -63,7 +63,11 @@ def _get_cache() -> tr.TranslationCache:
 # 改完不需要重启 ComfyUI，和 recaption 提示词覆盖同一套思路。
 # --------------------------------------------------------------------------- #
 
-DEFAULT_LOCALMT_MODEL = r"D:\llama\Models\HyMT3\Hy-MT3-7B-Q4_K_M.gguf"
+# 默认模型放在 ComfyUI 根目录的 models/LLM/ 下，推导方式和 recaption.py 的
+# _models_dir() 一致。用户可在设置页改成任意路径；这里不写死任何人的本机路径。
+DEFAULT_LOCALMT_MODEL = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "models", "LLM", "Hy-MT3-7B-Q4_K_M.gguf")
 VALID_ENGINES = ("baidu", "local")
 
 _localmt: object | None = None
@@ -236,7 +240,7 @@ async def api_config(request):
         "recent_roots": recent,
         "baidu_configured": configured,
         "baidu_has_creds": bool(app_id and secret),
-        # 绝不返回 APP ID 的任何片段，哪怕是 "2026***"。
+        # 绝不返回 APP ID 的任何片段，哪怕是 "1234***"。
         # 曾经返回过遮罩值，前端把它填进输入框，用户点保存时就把这串带星号的
         # 假值写回了 baidu_config.json —— 真实凭据被静默覆盖。
         # 界面上只需要知道"有没有存"，所以只给布尔和长度。
@@ -468,7 +472,7 @@ async def api_save_config(request):
 
     app_id = str(body.get("app_id") or "").strip()
     secret = str(body.get("secret_key") or "").strip()
-    # 遮罩值绝不能落盘。前端曾经把 "2026***" 填进输入框并回传，真实凭据被
+    # 遮罩值绝不能落盘。前端曾经把 "1234***" 填进输入框并回传，真实凭据被
     # 静默覆盖。现在前端不再回填，但这里再挡一次：带 '*' 的当成"没填"，
     # 保留原有值。宁可让用户重新贴一次，也不能把凭据写坏。
     if "*" in app_id:

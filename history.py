@@ -15,7 +15,7 @@ One JSON object per line, append-only, newest last:
     {"t": 1794724990, "sha": "a1b2c3d4", "n": 21, "text": "...full caption..."}
 
 Records keep the full text rather than a diff. Captions are a few hundred bytes
-(kambo_v2 averages 351 B/file); storing full text makes both sides of a comparison a
+(a few hundred bytes per file); storing full text makes both sides of a comparison a
 direct read and removes any chance of a corrupted delta chain. Diffing happens at display
 time, where it is cheap and can be thrown away.
 

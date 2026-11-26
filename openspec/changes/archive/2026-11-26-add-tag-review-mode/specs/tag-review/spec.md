@@ -44,14 +44,14 @@
 
 ### Requirement: 分块只按逗号切，不解析括号
 
-tag 分块 SHALL 仅按逗号切分并去除两侧空白、丢弃空块。MUST NOT 按括号或权重语法解析，因为转义括号（如 `shimaidon \(sex\)`）是单个 tag 的一部分，按括号解析会拆坏。
+tag 分块 SHALL 仅按逗号切分并去除两侧空白、丢弃空块。MUST NOT 按括号或权重语法解析，因为转义括号（如 `word \(note\)`）是单个 tag 的一部分，按括号解析会拆坏。
 
 #### Scenario: 常规切分
 - **WHEN** 文本为 `a, b, c`
 - **THEN** 得到三个 tag
 
 #### Scenario: 转义括号不被拆开
-- **WHEN** 文本含 `shimaidon \(sex\)`
+- **WHEN** 文本含 `word \(note\)`
 - **THEN** 该串作为一个 tag 保留
 
 #### Scenario: 连续逗号不产生空 tag

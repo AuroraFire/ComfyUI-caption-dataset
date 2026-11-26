@@ -49,7 +49,7 @@ Hard rules:
 - English, plain declarative sentences. Third person. Use 3 to 5 paragraphs.
 - Only what occupies pixels in this frame: positions, counts, colors, shapes, materials, clothing state, body parts, limb placement, objects, background, light direction.
 - Always name the species or creature type in plain words ("a goat woman", "a lizard man", "an anthro fox", "a human woman"). This is content, not identity, and it is required.
-- Never name a specific character, franchise, series, artist, or work (no "Lucario", "Pokemon", "Dagasi").
+- Never name a specific character, franchise, series, artist, or work (no "Lucario", "Pokemon", "SomeArtist").
 - Never mention art style, medium, rendering, quality, signature, watermark, or the artist.
 - Never evaluate or interpret. No atmosphere, mood, feeling, emotion, tension, beauty, elegance, energy, narrative, or what the image "invites", "suggests", "conveys", "evokes", "creates a sense of" or "adds a pop of color" to.
 - Do not read the subject's mental state off the face. Report the face factually: eyes open or closed, mouth open or closed, tongue visible or not, blush present or not.

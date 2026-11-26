@@ -525,7 +525,7 @@ try:
     check("返回 200", status == 200, str(status))
     check("不含明文字段 secret_key", "secret_key" not in blob, blob[:150])
     check("仅返回是否已配置", "baidu_configured" in body, blob[:150])
-    # 绝不返回 APP ID 的任何片段。曾经返回 "2026***"，前端回填后保存
+    # 绝不返回 APP ID 的任何片段。曾经返回 "1234***"，前端回填后保存
     # 就把那串假值写进了 baidu_config.json，真实凭据被静默覆盖。
     check("不含带星号的遮罩值", "*" not in blob, blob[:200])
     check("不返回 baidu_app_id 字段", "baidu_app_id" not in body, blob[:200])
@@ -550,31 +550,33 @@ try:
     check("只有密钥不算配置", not tr.credentials_look_valid("", "a" * 32))
 
     print("   回归：遮罩值不得落盘")
-    # 前端曾经把 "2026***" 填进输入框，保存时整串回传，真实 APP ID 被覆盖成
+    # 前端曾经把 "1234***" 填进输入框，保存时整串回传，真实 APP ID 被覆盖成
     # 7 位假值。现在前端不回填，后端也必须再挡一次：带 '*' 的当"没填"。
     #
     # 用临时目录，绝不碰真实的 baidu_config.json —— 那里有真密钥。
+    # 下面这几个值都是编出来的假凭据，不要换成真实值。
+    FAKE_ID = "12345678901234567"
     cred_dir = os.path.join(tmp, "credtest")
     os.makedirs(cred_dir, exist_ok=True)
     plugin_backup = routes.PLUGIN_DIR
     try:
         routes.PLUGIN_DIR = cred_dir
-        tr.save_credentials(cred_dir, "20260930002693499", "real-secret-value")
+        tr.save_credentials(cred_dir, FAKE_ID, "fake-secret-value")
 
         call(routes.api_save_config,
-             FakeRequest(body={"app_id": "2026***", "secret_key": ""}))
+             FakeRequest(body={"app_id": "1234***", "secret_key": ""}))
         got_id, got_secret = tr.load_credentials(cred_dir)
         check("带星号的 app_id 不覆盖真实值",
-              got_id == "20260930002693499", repr(got_id))
-        check("带星号时密钥保持原样", got_secret == "real-secret-value",
+              got_id == FAKE_ID, repr(got_id))
+        check("带星号时密钥保持原样", got_secret == "fake-secret-value",
               repr(got_secret))
 
         call(routes.api_save_config,
              FakeRequest(body={"app_id": "", "secret_key": "sec***"}))
         got_id, got_secret = tr.load_credentials(cred_dir)
-        check("带星号的密钥也不覆盖", got_secret == "real-secret-value",
+        check("带星号的密钥也不覆盖", got_secret == "fake-secret-value",
               repr(got_secret))
-        check("空 app_id 保留原值", got_id == "20260930002693499", repr(got_id))
+        check("空 app_id 保留原值", got_id == FAKE_ID, repr(got_id))
 
         # 保存接口的返回也不能带星号（前端要拿它刷新 placeholder）
         status, body, err = call(routes.api_save_config, FakeRequest(body={}))
@@ -591,7 +593,7 @@ try:
 
     # 词首匹配：tail 命中 tails / tail_raised，不命中 retail / detail；
     # search 不能命中 research——没有 lookbehind 时这里会全错。
-    sample = ("kambo lies prone, her tongue out, tail_raised. "
+    sample = ("the figure lies prone, her tongue out, tail_raised. "
               "A retail detail; research notes.")
     check("词首命中 tail_raised 且不碰 retail/detail",
           routes.match_english(sample, "tail")[0] == 1,

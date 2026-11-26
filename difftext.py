@@ -194,7 +194,7 @@ def word_diff(old: str, new: str) -> tuple[list[dict], list[dict]]:
     def push(bucket: list[dict], text: str, same: bool) -> None:
         if not text:
             return
-        # 相邻同类合并，避免把 "kambo" 拆成 k/a/m/b/o 五个小片
+        # 相邻同类合并，避免把 "word" 拆成 w/o/r/d 四个小片
         if bucket and bucket[-1]["same"] is same:
             bucket[-1]["text"] += text
         else:

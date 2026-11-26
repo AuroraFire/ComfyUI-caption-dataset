@@ -1,7 +1,7 @@
 """Direct unit test of SaveCaptionText / CaptionDatasetLoader logic.
 
-Runs under the ComfyUI venv (needs torch + PIL only). Uses a throwaway sandbox folder,
-so it never touches the real dataset.
+Runs under the ComfyUI venv (needs torch + PIL only). Builds its own throwaway images,
+so it never reads from a real dataset folder and runs anywhere.
 """
 
 import importlib.util
@@ -15,22 +15,27 @@ import tempfile
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-MODULE = r"D:\Comfy-Desktop\ComfyUI-Installs\ComfyUI\ComfyUI\custom_nodes\ComfyUI-caption-dataset\nodes.py"
+HERE = os.path.dirname(os.path.abspath(__file__))
+MODULE = os.path.join(HERE, "nodes.py")
 
 spec = importlib.util.spec_from_file_location("cdn", MODULE)
 cdn = importlib.util.module_from_spec(spec)
 sys.modules["cdn"] = cdn
 spec.loader.exec_module(cdn)
 
-src_images = r"D:\Comfy-Desktop\ComfyUI-Shared\input\kambo_test"
 sandbox = tempfile.mkdtemp(prefix="caption_test_")
 images = os.path.join(sandbox, "images")
 caps = os.path.join(sandbox, "caps")
 os.makedirs(images)
 os.makedirs(caps)
-for f in sorted(os.listdir(src_images)):
-    if f.lower().endswith(".png"):
-        shutil.copy(os.path.join(src_images, f), os.path.join(images, f))
+
+# 自己造 5 张小图。原版从某个固定的本机目录拷真图，别人 clone 下来跑不了；
+# 节点逻辑只关心"有几个 .png 文件"，图片内容无关。
+from PIL import Image
+
+for i in range(1, 6):
+    Image.new("RGB", (8, 8), (i * 10, 20, 30)).save(
+        os.path.join(images, f"{i:03d}.png"))
 
 loader = cdn.CaptionDatasetLoader()
 saver = cdn.SaveCaptionText()

@@ -23,7 +23,7 @@ ComfyUI 自定义节点包，两件事：
 
 | 文件 | 行数 | 职责 | 改动风险 |
 |---|---|---|---|
-| `nodes.py` | 305 | 三个节点 | 低，但改了要跑 `test_nodes.py`（需 `kambo_test` 目录） |
+| `nodes.py` | 305 | 三个节点 | 低，但改了要跑 `test_nodes.py`（自己生成测试图，无外部依赖） |
 | `routes.py` | 1437 | 全部 HTTP 接口 | **高**：所有路径安全都在这里 |
 | `recaption.py` | 534 | 子进程：ToriiGate 重新描述单张图 + CaptionClean 清洗链 + 提示词覆盖 | 中：唯一新推理代码，改提示词/清洗要同步测试 |
 | `translate.py` | 425 | 百度翻译 + 切句 + 磁盘缓存 + 本地引擎批处理入口 | 中：切句影响保存 |
@@ -78,8 +78,8 @@ comm -12 <(grep -o "^function [a-zA-Z_]*" editor/core.js | sed 's/function //' |
   别改成文本模式——会把 3.9MB 的只读数据在每次 checkout 后显示为整体修改。
 - **`baidu_config.json` / `editor_config.json` / `translation_cache.jsonl`**：
   运行时状态，已 gitignore。前者含**明文密钥**，绝不能提交。
-- **用户数据集里的文件**：测试时不要留在 `E:\Kiel\Desktop\Comfy\LoRA\train\kambo_v2\`
-  之类的地方。造了测试文件必须删干净（`.txt` / `.png` / `.txt.bak` / `.caption_history/`）。
+- **用户数据集里的文件**：测试时不要留在真实数据集目录里。
+  造了测试文件必须删干净（`.txt` / `.png` / `.txt.bak` / `.caption_history/`）。
 
 ### 3.2 必须遵守的
 
@@ -109,8 +109,8 @@ node custom_nodes/ComfyUI-caption-dataset/test_editor_frontend.js
 
 - **`-I` 是必须的**：隔离模式，避免 `sys.path` 里混进别的东西。
 - **必须用 ComfyUI 的 `.venv`**，不是系统 Python。`nodes.py` 依赖 `torch`。
-- 六套全绿才算改完。`test_nodes.py` 需要预先存在的 `kambo_test` 目录，
-  默认跑不起来是正常的，不用管。
+- 六套全绿才算改完。`test_nodes.py` 自己生成测试图片，无外部依赖。
+
 - 前端那套用 `node vm` + DOM 打桩整体加载 `app.js`，不起浏览器、不发请求。
   它守的是「改坏了立刻能发现」，不是覆盖率。
   加载顺序和 `index.html` 一致（`core.js` → `app.js`，共享同一个沙箱），
@@ -136,7 +136,7 @@ node custom_nodes/ComfyUI-caption-dataset/test_editor_frontend.js
 - 保存走 `joinSentences()`，**不要改回 `sentences.join(' ')`**
 
 为什么重要：多段落 caption 用 `\n\n` 分段，一律空格拼会把段落压平。
-kambo_v2 是 0/60 含空行，所以这个 bug 一直没暴露——**训练时才会显形**。
+样本数据是 0/60 含空行，所以这个 bug 一直没暴露——**训练时才会显形**。
 
 降级规则：中间某句的 sep 缺失时退回一个空格。宁可多空格，也不能把两句粘成一个词。
 
@@ -239,7 +239,7 @@ document.querySelectorAll('.word.picked, .tag-chip.picked')  // 对
 
 ### 5.9 Tag 模式不改数据层
 
-`state.sentences[i]` **始终存整行原文**（`"dagasi, 2girls, pussy, ..."`）。
+`state.sentences[i]` **始终存整行原文**（`"artist_name, 2girls, long hair, ..."`）。
 tag 数组是渲染时的临时视图，用 `splitTags()` 现算、`joinTags()` 拼回。
 
 - 保存走原来的 `bodyText()` → `joinSentences()`，`seps` 保真不受影响
@@ -259,20 +259,20 @@ tag 数组是渲染时的临时视图，用 `splitTags()` 现算、`joinTags()` 
 **手动切换优先**：`state.tagManual` 一旦为 true，自动识别不再覆盖。
 否则用户切了模式，打开下一个文件又被改回去。
 
-**拼回会规整分隔符**：`joinTags` 统一用 `", "`。实测 dagasi 5682 次分隔符
+**拼回会规整分隔符**：`joinTags` 统一用 `", "`。实测 5682 次分隔符
 100% 是 `", "`，所以不改内容；但若原文件有 `,,` 会被规整掉。这是可接受的，
 tags 格式本身要求 `", "`。
 
 **tag 的中文查询要试多个键**：词库的键是**小写下划线**（`long_hair`），字幕里是
-**空格**且可能大写（`Long Hair`）。直接拿原文查几乎必然落空——实测 dagasi 5859 个
+**空格**且可能大写（`Long Hair`）。直接拿原文查几乎必然落空——实测 5859 个
 tag 实例，只查原文命中 0%，试 `tagLookupKeys()` 给的几种写法才到 84%。
-转义括号（`shimaidon \(sex\)`）还要额外去掉反斜杠。
+转义括号（如 `word \(note\)`）还要额外去掉反斜杠。
 
 **中文挂在 chip 的独立 span 上，不能拼进 `.tag-chip-label`**：那个 button 的
 `textContent` 是 tag 原文，`selectTag` / `applyTagGloss` 都靠它做定位校验，
 混进中文就对不上了。同义译名（`|` 分隔）只显示第一个，完整列表放 tooltip。
 
-**机翻结果等于原文时不算译文**（`dagasi → dagasi`）。专有名词机翻会原样返回，
+**机翻结果等于原文时不算译文**（如 `word → word`）。专有名词机翻会原样返回，
 当成中文显示比留空更让人困惑。见 `isSameAsSource()`。
 
 ### 5.10 本地引擎：stdout 必须先隔离才能当协议通道
@@ -365,7 +365,7 @@ Windows/WDDM 下 `nvidia-smi --query-compute-apps` 的 per-process 是 `[N/A]`�
 不扫启动的理由是用户配置里可能有很多数据集，其中一些可能在外置盘上。
 `migrate_baks()` 幂等、目标存在不覆盖、失败只记日志不抛——清理不能阻断用户真正做的操作。
 
-**实测**（dagasi）：20 个根目录 `.bak` 迁移后 md5 全部一致，根目录变成
+**实测**：20 个根目录 `.bak` 迁移后 md5 全部一致，根目录变成
 177 个 `.txt` + 177 个 `.png` + 0 个 `.bak`。
 
 ---
@@ -620,7 +620,7 @@ curl -s http://127.0.0.1:8188/caption-editor/api/tags/info
 - **Tag 模式还没做的**（见 `docs/superpowers/specs/2026-11-25-tag-review-mode-design.md`）：
   - **拖拽重排**：现在靠浮条 `←` `→` `置顶` 三个按钮。密集 chip 布局里拖拽目标太小，
     留到实际用下来觉得别扭再加。
-  - **权重语法**（`:1.2`、`(x)1.2`）和 **`[]`/`{}` 嵌套**：实测 dagasi 177 张里 0 张用到，
+  - **权重语法**（`:1.2`、`(x)1.2`）和 **`[]`/`{}` 嵌套**：实测 177 张里 0 张用到，
     没实现。真出现时 `splitTags` 纯逗号切会切坏，届时再补解析。
   - **批量操作**：仍是一张一张审。
 - **没有 CI**：测试靠手动跑。改完务必自己跑一遍。

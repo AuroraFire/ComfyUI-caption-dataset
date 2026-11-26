@@ -25,8 +25,8 @@ const state = {
   tagMode: false,
   tagManual: false,
   // tag 模式下，词库查不到的 tag 要不要送去机翻。
-  // 默认关：一行 65 个 tag 全送百度是几十次请求、按字数计费，而且画师名
-  // （dagasi）这类词翻出来没有意义。词库覆盖 84%，剩下的多是这类。
+  // 默认关：一行几十个 tag 全送百度是几十次请求、按字数计费，而且画师名
+  // 这类词翻出来没有意义。词库覆盖 84%，剩下的多是这类。
   tagGlossTranslate: false,
   config: {},
   // 当前翻译引擎（'baidu' | 'local'）。只是为了决定要不要轮询本地模型状态，
@@ -520,7 +520,7 @@ async function loadConfig() {
 /**
  * 按 /config 的返回更新凭据相关的界面。
  *
- * 关键约定：**APP ID 输入框永远不填值**。后端不再返回任何片段（连 "2026***"
+ * 关键约定：**APP ID 输入框永远不填值**。后端不再返回任何片段（连 "1234***"
  * 都不给），因为一旦填进来，用户点「保存设置」就会把这串假值写回
  * baidu_config.json，真实凭据被静默覆盖——这个 bug 真出现过。
  * 和密钥框一致：留空 = 不改，用 placeholder 说明已配置多少位。
@@ -1433,7 +1433,7 @@ function renderEditor() {
 /* ------------------------------------------------------------------ */
 /* Tag 审阅模式                                                        */
 /*                                                                     */
-/* dagasi 那类数据集是整行逗号分隔的 tag（平均 51 个，最多 110 个），     */
+/* 这类数据集是整行逗号分隔的 tag（平均 51 个，最多 110 个），              */
 /* 没有句号可切，散文视图会把它们当成一句话、译成一锅粥。                */
 /*                                                                     */
 /* 这里不引入新状态：state.sentences[i] 始终存整行原文，tag 数组是渲染时   */
@@ -1463,9 +1463,8 @@ function hydrateTagGlosses(tags, index) {
 /**
  * tag → 中文。词库优先；词库没有时，只有用户开了「机翻补全」才去查。
  *
- * 为什么不默认机翻：dagasi 一行 65 个 tag，全送百度是几十次请求、按字数计费，
- * 而且画师名（dagasi）和组合词（furry with furry）翻出来没有意义。
- * 词库覆盖 84%，剩下 16% 基本是这类词。
+ * 为什么不默认机翻：一行几十个 tag，全送百度是几十次请求、按字数计费，
+ * 而且画师名和组合词翻出来没有意义。词库覆盖 84%，剩下 16% 基本是这类词。
  */
 async function resolveTagGloss(tag) {
   const keys = tagLookupKeys(tag);
@@ -1475,8 +1474,8 @@ async function resolveTagGloss(tag) {
   }
   if (!state.tagGlossTranslate) return '';
   const mt = await translateOne(tag, 'en', 'zh').catch(() => '');
-  // 机翻把专有名词原样吐回来（dagasi → dagasi）等于没翻。当成没查到，
-  // 否则 chip 上会出现「dagasi dagasi」这种比没有更让人困惑的显示。
+  // 机翻把专有名词原样吐回来（如 `word → word`）等于没翻。当成没查到，
+  // 否则 chip 上会出现「word word」这种比没有更让人困惑的显示。
   if (isSameAsSource(mt, tag)) return '';
   return mt;
 }

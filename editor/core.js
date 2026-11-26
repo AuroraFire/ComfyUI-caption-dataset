@@ -191,13 +191,13 @@ function replaceAllMatches(sentences, matches, replacement) {
 /* ------------------------------------------------------------------ */
 /* Tag 堆砌（Danbooru 风格）                                           */
 /*                                                                     */
-/* dagasi 那类数据集是 "dagasi, 2girls, pussy, ..." 一整行逗号分隔的 tag，  */
-/* 没有句号可切，整行会被当成一句话。这些函数把它拆成块来渲染和编辑，      */
-/* 改完再拼回去——state.sentences 始终存整行文本，存储格式零改动。         */
+/* 这类数据集是 "tag_a, tag_b, ..." 一整行逗号分隔的 tag，没有句号可切，     */
+/* 整行会被当成一句话。这些函数把它拆成块来渲染和编辑，                     */
+/* 改完再拼回去——state.sentences 始终存整行文本，存储格式零改动。          */
 /*                                                                     */
-/* 实测 177 张 dagasi 字幕：分隔符 5682 次全是 ", "，没有权重 :1.2，       */
-/* 没有 [] / {} 嵌套，但有 39 张含转义括号 shimaidon \(sex\)。             */
-/* 所以这里是**纯逗号切**，不解析括号——按括号解析会把转义 tag 拆坏。       */
+/* 实测 177 张字幕：分隔符 5682 次全是 ", "，没有权重 :1.2，                */
+/* 没有 [] / {} 嵌套，但有 39 张含转义括号（如 `word \(note\)`）。           */
+/* 所以这里是**纯逗号切**，不解析括号——按括号解析会把转义 tag 拆坏。        */
 /* ------------------------------------------------------------------ */
 
 /** 整行 tags → 块数组。空块丢弃，两侧空白去掉。 */
@@ -218,13 +218,13 @@ function joinTags(tags) {
  *
  * 判据是「逗号块的平均长度」而不是「有没有句号」：tags 里常有 `?`、`^ ^^`、
  * `@ @` 这类表情 tag，数句号会把它们误判成句子结尾（实测 3/177 误判）。
- * tag 块几乎总是 ≤4 个词（cum in pussy 是 3 词），散文块普遍更长。
+ * tag 块几乎总是 ≤4 个词（"color of eyes" 这类是 3 词），散文块普遍更长。
  *
- * 实测 dagasi 177 张：105 张 tags、71 张散文，本规则全对。
+ * 实测 177 张：105 张 tags、71 张散文，本规则全对。
  */
 function looksLikeTags(text) {
   const blocks = splitTags(text);
-  // 太短的（"dagasi, 2girls"）不像 tag 堆砌，也无所谓要不要分块
+  // 太短的（"tag_a, tag_b"）不像 tag 堆砌，也无所谓要不要分块
   if (blocks.length < 5) return false;
   const short = blocks.filter((b) => b.split(/\s+/).length <= 4).length;
   return short / blocks.length >= 0.8;
@@ -251,7 +251,7 @@ function moveTag(tags, from, to) {
  * tag 在词库里的候选键。
  *
  * 词库的键是**小写下划线**（long_hair），而字幕里是**空格**且可能带大写
- * （Long Hair）。直接拿原文查几乎全部落空——实测 dagasi 5859 个 tag 实例
+ * （Long Hair）。直接拿原文查几乎全部落空——实测 5859 个 tag 实例
  * 里，只查原文命中 0%，试了这几种写法才到 84%。
  *
  * 返回值按"最可能命中"排序，调用方依次试到第一个有结果的。
@@ -266,7 +266,7 @@ function tagLookupKeys(tag) {
     raw.replace(/\s+/g, '_'),
     lower.replace(/\s+/g, '_'),
   ]);
-  // 转义括号是 tags 里的写法（shimaidon \(sex\)），词库里是不带反斜杠的
+  // 转义括号是 tags 里的写法（`word \(note\)`），词库里是不带反斜杠的
   const unescaped = raw.replace(/\\([()])/g, '$1');
   if (unescaped !== raw) {
     keys.add(unescaped);
@@ -295,9 +295,9 @@ function firstSynonym(zh) {
 /**
  * 把长路径压成能区分开的样子。
  *
- * 原来固定取末 40 个字符，结果这两个目录都显示成 `…\kambo_v2`：
- *   E:\Kiel\Desktop\Comfy\LoRA\train\kambo_v2
- *   E:\Kiel\Desktop\Comfy\kambo\kambo_v2
+ * 原来固定取末 40 个字符，结果不同父级下的同名目录都显示成 `…\same_name`：
+ *   <drive>:\<user>\<path>\train\same_name
+ *   <drive>:\<user>\<path>\other\same_name
  * 末段相同、只有中间不同，所以保留"末段 + 倒数第二段的父级"，让区别露出来。
  */
 function shortPath(p) {
@@ -305,7 +305,7 @@ function shortPath(p) {
   if (p.length <= MAX) return p;
   const parts = p.split(/[\\/]/).filter(Boolean);
   if (parts.length >= 2) {
-    // 末两段：kambo\kambo_v2、train\kambo_v2 —— 足以区分同名的兄弟目录
+    // 末两段：other\same_name、train\same_name —— 足以区分同名的兄弟目录
     const tail = '…\\' + parts.slice(-2).join('\\');
     if (tail.length <= MAX) return tail;
     return '…\\' + parts[parts.length - 1];

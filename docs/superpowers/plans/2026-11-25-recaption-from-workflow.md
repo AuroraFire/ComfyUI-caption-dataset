@@ -197,10 +197,10 @@ git commit -m "feat(recaption): 加 /api/recaption 端点，线程执行器起�
 在 `test_editor_frontend.js` 末尾加（复用沙箱，`state` 已通过 `setState` 可写）：
 
 ```js
-// 造 state：tagMode=true, tagManual=true，sentences=['dagasi, 2girls, pussy'], seps=['']
+// 造 state：tagMode=true, tagManual=true，sentences=['artist_name, 2girls, long hair'], seps=['']
 setState(`state.tagMode = true; state.tagManual = true;
-          state.sentences = ['dagasi, 2girls, pussy']; state.seps = [''];
-          state.translations = [null]; state.savedText = 'dagasi, 2girls, pussy';`);
+          state.sentences = ['artist_name, 2girls, long hair']; state.seps = [''];
+          state.translations = [null]; state.savedText = 'artist_name, 2girls, long hair';`);
 get('applyRecaptionResult')('A goat woman stands.\n\nShe wears a cloak.', '重新描述（画风）');
 check('回填后拆成两句', get('state.sentences.length') === 2, String(get('state.sentences.length')));
 check('退出 tag 模式', get('state.tagMode') === false && get('state.tagManual') === false);
@@ -275,7 +275,7 @@ git commit -m "docs(recaption): AGENTS 文件地图 + README 重新描述一节"
 
 - [ ] **Step 1: 提醒重启 ComfyUI**（routes.py 改了，必须重启）
 
-- [ ] **Step 2: 打开 dagasi 一张 tags 图 → 点「重新描述（画风）」**
+- [ ] **Step 2: 打开一张 tags 图 → 点「重新描述（画风）」**
 
 - [ ] **Step 3: 等返回 → 确认退出 tag 模式、散文草稿、橙灯、撤销可用**
 

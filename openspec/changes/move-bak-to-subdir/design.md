@@ -14,7 +14,7 @@
 
 见 `proposal.md` — Why 了解动机。
 
-**实测**：dagasi 根目录有 20 个 `*.txt.bak`。
+**实测**：数据集根目录有 20 个 `*.txt.bak`。
 
 ## Goals / Non-Goals
 

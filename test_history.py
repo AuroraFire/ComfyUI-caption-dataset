@@ -163,8 +163,8 @@ try:
 
     # 单行改一个词：必须合成一行 replace，而不是删一行 + 加一行
     word = dt.diff_lines(
-        "kambo sits with her tongue out.",
-        "kambo sits with her tail out.")
+        "the figure sits with her tongue out.",
+        "the figure sits with her tail out.")
     check("一词之改写合成 1 行", len(word["rows"]) == 1, str(len(word["rows"])))
     check("该行是 replace", word["rows"][0]["op"] == "replace",
           word["rows"][0]["op"])

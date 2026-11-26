@@ -241,10 +241,10 @@ check('空串为假', looksChinese('') === false);
 
 console.log('\n4. 路径压缩 shortPath');
 const shortPath = get('shortPath');
-const p1 = 'E:\\Kiel\\Desktop\\Comfy\\LoRA\\train\\kambo_v2';
-const p2 = 'E:\\Kiel\\Desktop\\Comfy\\kambo\\kambo_v2';
+const p1 = 'D:\\workspace\\datasets\\lora_training\\train\\set_a';
+const p2 = 'D:\\workspace\\datasets\\lora_training\\other\\set_a';
 check('短路径原样返回', shortPath('D:\\x') === 'D:\\x', shortPath('D:\\x'));
-check('长路径保留末两段', shortPath(p1) === '…\\train\\kambo_v2', shortPath(p1));
+check('长路径保留末两段', shortPath(p1) === '…\\train\\set_a', shortPath(p1));
 check('同名兄弟目录可区分', shortPath(p1) !== shortPath(p2),
   `${shortPath(p1)} vs ${shortPath(p2)}`);
 check('压缩结果不超过 40 字符', shortPath(p1).length <= 40, String(shortPath(p1).length));
@@ -264,12 +264,12 @@ check('两个都太短报两条', checkBaiduCredentials('1', '2').length === 2,
 
 console.log('\n6. 搜索过滤 visibleItems');
 const visibleItems = get('visibleItems');
-setState(`items = [{ stem: 'kambo_01' }, { stem: 'kambo_02' }, { stem: 'dagasi_01' }];`);
+setState(`items = [{ stem: 'alpha_01' }, { stem: 'alpha_02' }, { stem: 'beta_01' }];`);
 setState(`fileQuery = '';`);
 check('无搜索词返回全部', get('visibleItems()').length === 3, String(get('visibleItems()').length));
-setState(`fileQuery = 'KAMBO';`);
+setState(`fileQuery = 'ALPHA';`);
 check('搜索大小写不敏感', get('visibleItems()').length === 2, String(get('visibleItems()').length));
-setState(`fileQuery = 'dagasi';`);
+setState(`fileQuery = 'beta';`);
 check('能精确筛出单个', get('visibleItems()').length === 1, String(get('visibleItems()').length));
 setState(`fileQuery = 'zzz';`);
 check('无匹配返回空', get('visibleItems()').length === 0, String(get('visibleItems()').length));
@@ -293,7 +293,7 @@ console.log('\n8. 回归：空列表提示不得解析 HTML');
 const XSS = '<img src=x onerror=alert(1)>';
 innerHTMLLog.length = 0;
 // items 必须非空：空了会走「目录里没有图片」分支，测不到带搜索词的那条路径
-setState(`items = [{ stem: 'kambo_01', image: 'kambo_01.png', has_caption: false }];`);
+setState(`items = [{ stem: 'alpha_01', image: 'alpha_01.png', has_caption: false }];`);
 setState(`fileQuery = ${JSON.stringify(XSS)};`);
 get('renderFileList()');
 const fileListEl = elementsById.get('fileList');
@@ -510,33 +510,34 @@ setImmediate(() => {
   check('空串得空数组', splitTags('').length === 0, JSON.stringify(splitTags('')));
   check('拼回用逗号空格', joinTags(['a', 'b']) === 'a, b', JSON.stringify(joinTags(['a', 'b'])));
 
-  // 真实 tag 内容往返（0003.txt 的前半截）
-  const REAL_TAGS = 'dagasi, multiple girls, 2girls, pussy, animal ears, furry female, '
-    + 'anus, breasts, blush, tiger ears, open mouth, green eyes, uncensored, tail';
+  // 真实形态的 tag 行往返：14 个短块，全角逗号分隔
+  const REAL_TAGS = 'artist_name, 2girls, long hair, animal ears, blue eyes, '
+    + 'blush, open mouth, green eyes, tail, standing, outdoors, day, '
+    + 'looking at viewer, smile';
   check('真实 tag 往返一致',
     joinTags(splitTags(REAL_TAGS)) === REAL_TAGS,
     JSON.stringify(joinTags(splitTags(REAL_TAGS))));
 
-  // 转义括号不能被拆坏：这是 39/177 张里真实存在的形态
-  const ESCAPED = 'dagasi, shimaidon \\(sex\\), pussy, tail, eyes, `boy`';
+  // 转义括号不能被拆坏：这是真实数据里存在的形态
+  const ESCAPED = 'artist_name, series \\(style\\), long hair, tail, eyes, `note`';
   check('转义括号整体保留',
-    splitTags(ESCAPED).includes('shimaidon \\(sex\\)'),
+    splitTags(ESCAPED).includes('series \\(style\\)'),
     JSON.stringify(splitTags(ESCAPED)));
 
   console.log('\n15. Tag 模式自动识别');
   check('真实 tag 行识别为 tags', looksLikeTags(REAL_TAGS) === true,
     String(looksLikeTags(REAL_TAGS)));
   check('散文识别为 prose',
-    looksLikeTags('A muscular blue lizard man pins a tan-furred dog woman to '
-      + 'the floor on all fours and takes her from behind, one hand gripping her head.')
+    looksLikeTags('A muscular blue lizard man stands beside a tan-furred dog woman '
+      + 'in a ruined courtyard, one hand resting on the low stone wall.')
       === false,
-    String(looksLikeTags('A muscular blue lizard man pins a tan-furred dog woman to '
-      + 'the floor on all fours and takes her from behind, one hand gripping her head.')));
+    String(looksLikeTags('A muscular blue lizard man stands beside a tan-furred dog woman '
+      + 'in a ruined courtyard, one hand resting on the low stone wall.')));
   // 表情 tag（? / @ @ / ^ ^^）不会被误判成句子结尾 —— 这是最初按句号判断时踩的坑
   check('含表情 tag 仍识别为 tags',
-    looksLikeTags('dagasi, 1girl, ? , pink hair, loli, 1boy, hetero, @ @, blush, tail')
+    looksLikeTags('artist_name, 1girl, ? , pink hair, 1boy, @ @, blush, tail')
       === true,
-    String(looksLikeTags('dagasi, 1girl, ? , pink hair, loli, 1boy, hetero, @ @, blush, tail')));
+    String(looksLikeTags('artist_name, 1girl, ? , pink hair, 1boy, @ @, blush, tail')));
   check('块太少不算 tags', looksLikeTags('a, b, c') === false,
     String(looksLikeTags('a, b, c')));
   check('空串不算 tags', looksLikeTags('') === false, String(looksLikeTags('')));
@@ -556,7 +557,7 @@ setImmediate(() => {
   console.log('\n17. Tag 词库查询键');
   const tagLookupKeys = get('tagLookupKeys');
   // 词库的键是小写下划线（long_hair），字幕里是空格且可能大写。
-  // 只查原文几乎必然落空 —— 实测 dagasi 命中率 0%，试多种写法才到 84%。
+  // 只查原文几乎必然落空 —— 实测命中率 0%，试多种写法才到 84%。
   const lk = tagLookupKeys('Long Hair');
   check('包含小写下划线形式', lk.includes('long_hair'), JSON.stringify(lk));
   check('包含小写空格形式', lk.includes('long hair'), JSON.stringify(lk));
@@ -565,32 +566,32 @@ setImmediate(() => {
   check('空输入得空数组', tagLookupKeys('').length === 0,
     JSON.stringify(tagLookupKeys('')));
 
-  // 转义括号：字幕写 shimaidon \(sex\)，词库里不带反斜杠
-  const lkEsc = tagLookupKeys('shimaidon \\(sex\\)');
+  // 转义括号：字幕写 series \(style\)，词库里不带反斜杠
+  const lkEsc = tagLookupKeys('series \\(style\\)');
   check('转义括号提供去反斜杠形式',
-    lkEsc.includes('shimaidon (sex)'), JSON.stringify(lkEsc));
+    lkEsc.includes('series (style)'), JSON.stringify(lkEsc));
 
   const firstSynonym = get('firstSynonym');
   check('只取第一个同义词',
     firstSynonym('张开腿|M字张腿|桃色蹲姿') === '张开腿',
     firstSynonym('张开腿|M字张腿|桃色蹲姿'));
-  check('没有竖线时原样返回', firstSynonym('肛门') === '肛门', firstSynonym('肛门'));
+  check('没有竖线时原样返回', firstSynonym('尾巴') === '尾巴', firstSynonym('尾巴'));
   check('空值返回空串', firstSynonym('') === '', JSON.stringify(firstSynonym('')));
 
   const isSameAsSource = get('isSameAsSource');
   // 机翻把画师名原样吐回来等于没翻，不能当成中文挂上去
-  check('原样返回判定为相同', isSameAsSource('dagasi', 'dagasi') === true);
-  check('大小写不算区别', isSameAsSource('Dagasi', 'dagasi') === true);
-  check('尾部标点不算区别', isSameAsSource('dagasi.', 'dagasi') === true);
+  check('原样返回判定为相同', isSameAsSource('artist_name', 'artist_name') === true);
+  check('大小写不算区别', isSameAsSource('Artist_Name', 'artist_name') === true);
+  check('尾部标点不算区别', isSameAsSource('artist_name.', 'artist_name') === true);
   check('真译文不算相同', isSameAsSource('橙色毛皮', 'orange fur') === false);
-  check('空译文不算相同', isSameAsSource('', 'dagasi') === false);
+  check('空译文不算相同', isSameAsSource('', 'artist_name') === false);
 
   console.log('\n18. 重新描述回填 applyRecaptionResult');
   // 散文结果要拆句、seps 等长、强制退出 tag 模式（散文不是 tags，留在 tag 模式会被 splitTags 切碎）。
   // setState 会把入参保真拼在 `state.` 之后，所以这里不写 state. 前缀。
   setState(`tagMode = true; tagManual = true;
-    sentences = ['dagasi, 2girls, pussy']; seps = [''];
-    translations = [null]; savedText = 'dagasi, 2girls, pussy';
+    sentences = ['artist_name, 2girls, long hair']; seps = [''];
+    translations = [null]; savedText = 'artist_name, 2girls, long hair';
     currentStem = 't1'; root = 'R';`);
   const applyRecaptionResult = get('applyRecaptionResult');
   applyRecaptionResult('A goat woman stands.\n\nShe wears a cloak.', '重新描述（画风）');
@@ -615,10 +616,10 @@ setImmediate(() => {
   // setState 只给第一个语句加 `state.` 前缀，所以必须逐条调用，不能写成多行。
   setState(`tagMode = true`);
   setState(`tagManual = true`);
-  setState(`sentences = ['dagasi, 2girls, pussy']`);
+  setState(`sentences = ['artist_name, 2girls, long hair']`);
   setState(`seps = ['']`);
   setState(`translations = [null]`);
-  setState(`savedText = 'dagasi, 2girls, pussy'`);
+  setState(`savedText = 'artist_name, 2girls, long hair'`);
   setState(`currentStem = 't1'`);
   setState(`root = 'R'`);
   setState(`undoStack = []`);
@@ -627,7 +628,7 @@ setImmediate(() => {
   check('重写后已退出 tag 模式', get('state.tagMode') === false && get('state.tagManual') === false);
   get('undo')();
   check('撤销后内容回到 tags 原文', get('state.sentences.length') === 1
-    && get('state.sentences[0]') === 'dagasi, 2girls, pussy',
+    && get('state.sentences[0]') === 'artist_name, 2girls, long hair',
     JSON.stringify(get('state.sentences')));
   check('撤销后恢复 tag 模式', get('state.tagMode') === true && get('state.tagManual') === true);
 
