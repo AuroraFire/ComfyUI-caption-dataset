@@ -386,3 +386,24 @@ function shortAgo(ts, now) {
   const pad = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
+
+/**
+ * 字节数 → 人类可读（B / KB / MB / GB）。
+ *
+ * 缩略图缓存占用要显示给人看，`537254` 不如 `525 KB` 直观。
+ * 用 1024 进制（Windows 资源管理器也是这个口径），保留一位小数。
+ * 负数或非数字一律回退成 `0 B`，不显示 NaN。
+ */
+function fmtBytes(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v) || v <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  let x = v;
+  while (x >= 1024 && i < units.length - 1) {
+    x /= 1024;
+    i += 1;
+  }
+  // 字节不需要小数；更大的单位保留一位
+  return (i === 0 ? String(Math.round(x)) : x.toFixed(1)) + ' ' + units[i];
+}

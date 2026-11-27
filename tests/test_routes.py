@@ -509,6 +509,93 @@ try:
             check("800 宽被缩到 96", im.width == 96, str(im.size))
             check("高宽比保持 2:3", abs(im.height - 144) <= 1, str(im.size))
 
+    print("\n5.1 缩略图缓存清理（可达集合）")
+
+    # 清理依赖 editor_config 里的 root / recent_roots。用临时配置，别读真实数据集。
+    gc_cfg_backup = routes.CONFIG_FILE
+    gc_dataset = os.path.join(tmp, "gcset")
+    os.makedirs(gc_dataset, exist_ok=True)
+    Image.new("RGB", (120, 120), "red").save(os.path.join(gc_dataset, "g1.png"))
+    Image.new("RGB", (120, 120), "blue").save(os.path.join(gc_dataset, "g2.png"))
+    routes.CONFIG_FILE = os.path.join(tmp, "gc_config.json")
+    with open(routes.CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump({"root": gc_dataset, "recent_roots": [gc_dataset]}, f)
+
+    try:
+        # 先为两张图各生成一个在用宽度的缩略图
+        for stem in ("g1", "g2"):
+            call(routes.api_thumb,
+                 FakeRequest({"root": gc_dataset, "stem": stem, "w": "160"}))
+        live = [f for f in os.listdir(routes._thumb_dir()) if f.startswith("g1-160-")]
+        check("g1 缩略图已生成", len(live) == 1, str(live))
+
+        # GET 只读不删
+        status, body, err = call(routes.api_thumb_cache, FakeRequest())
+        before_n = len(os.listdir(routes._thumb_dir()))
+        check("缓存统计 200", status == 200, f"{status} {err}")
+        check("统计含字段",
+              all(k in body for k in ("files", "bytes",
+                                      "reclaimable_files", "reclaimable_bytes")),
+              str(body)[:200])
+        check("GET 只读不删", len(os.listdir(routes._thumb_dir())) == before_n,
+              f"{before_n} -> {len(os.listdir(routes._thumb_dir()))}")
+
+        # 在用的不能被判为可回收
+        status, body, err = call(routes.api_thumb_cache, FakeRequest())
+        g1_files = [f for f in live if f in os.listdir(routes._thumb_dir())]
+        check("在用缩略图仍在", len(g1_files) == 1, str(live))
+
+        # 删掉 g2 的源图 → 它的缩略图变成孤儿
+        g2_live = [f for f in os.listdir(routes._thumb_dir()) if f.startswith("g2-160-")]
+        os.remove(os.path.join(gc_dataset, "g2.png"))
+        status, body, err = call(routes.api_thumb_cache, FakeRequest())
+        check("删图后可回收数 >= 1",
+              (body.get("reclaimable_files") or 0) >= len(g2_live),
+              f"reclaimable={body.get('reclaimable_files')} g2={g2_live}")
+
+        # 清理：g2 的没了，g1 的还在
+        status, body, err = call(routes.api_thumb_cache_clean, FakeRequest())
+        check("清理 200", status == 200, f"{status} {err}")
+        check("清理报告删除了文件", (body.get("deleted") or 0) >= len(g2_live), str(body))
+        check("孤儿被删除",
+              not [f for f in os.listdir(routes._thumb_dir()) if f.startswith("g2-160-")],
+              str(os.listdir(routes._thumb_dir())))
+        check("在用缩略图未被误删",
+              len([f for f in os.listdir(routes._thumb_dir()) if f.startswith("g1-160-")]) == 1,
+              str(os.listdir(routes._thumb_dir())))
+
+        # 幂等：再清一次删 0 个
+        status, body, err = call(routes.api_thumb_cache_clean, FakeRequest())
+        check("重复清理幂等", body.get("deleted") == 0, str(body))
+
+        # 目录整个不存在时，其缓存计入可回收（目录都没了，缓存必然不可达）
+        routes.CONFIG_FILE = os.path.join(tmp, "gc_config2.json")
+        with open(routes.CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump({"root": gc_dataset, "recent_roots": []}, f)
+        os.remove(os.path.join(gc_dataset, "g1.png"))
+        status, body, err = call(routes.api_thumb_cache_clean, FakeRequest())
+        check("源图删光后 g1 缓存被清",
+              not [f for f in os.listdir(routes._thumb_dir()) if f.startswith("g1-160-")],
+              str(os.listdir(routes._thumb_dir())))
+
+        # _thumb_key 与旧 _thumb_path 命名一致：同名同参数必须算出同一个键
+        src = os.path.join(gc_dataset, "g1.png")
+        Image.new("RGB", (30, 30), "white").save(src)
+        key = routes._thumb_key(gc_dataset, "g1", src, 160)
+        expect_prefix = "g1-160-"
+        check("_thumb_key 命名结构不变",
+              key.startswith(expect_prefix) and key.endswith(".jpg"), key)
+        check("_thumb_path 由 _thumb_key 拼出",
+              routes._thumb_path(gc_dataset, "g1", src, 160)
+              == os.path.join(routes._thumb_dir(), key))
+
+        # 消毒规则两处共用：含非法字符的 stem 生成的键，前缀保护也要能认出来
+        weird = routes._thumb_key(gc_dataset, 'a/b:c', src, 160)
+        check("消毒后前缀可被 _safe_stem_name 识别",
+              weird.startswith(routes._safe_stem_name('a/b:c') + "-"), weird)
+    finally:
+        routes.CONFIG_FILE = gc_cfg_backup
+
     print("\n8. 越界请求被拒")
 
     status, body, err = call(routes.api_caption_get,

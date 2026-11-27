@@ -625,6 +625,63 @@ function resetRecaptionPrompts() {
 }
 
 /**
+ * 读缩略图缓存占用，填设置页那一行。
+ *
+ * 显示两件事：总占用、其中可回收多少。可回收 = 源图已不存在的残留
+ * （外部改过图、删过图、换过数据集目录留下的）。为 0 时把清理按钮禁用，
+ * 免得用户点了没反应还以为坏了。
+ */
+async function loadThumbCacheState() {
+  const stateEl = document.getElementById('thumbCacheState');
+  const btn = document.getElementById('btnThumbClean');
+  if (!stateEl) return;
+  try {
+    const d = await api('/thumb/cache');
+    const total = fmtBytes(d.bytes);
+    const canFree = Number(d.reclaimable_bytes) || 0;
+    stateEl.textContent = canFree > 0
+      ? `占用 ${total}（${d.files} 个），其中可回收 ${fmtBytes(canFree)}（${d.reclaimable_files} 个）`
+      : `占用 ${total}（${d.files} 个），没有可回收的内容`;
+    if (btn) btn.disabled = canFree <= 0;
+  } catch (e) {
+    stateEl.textContent = '读取缓存占用失败：' + e.message;
+    if (btn) btn.disabled = true;
+  }
+}
+
+/**
+ * 清理缩略图缓存里不可达的文件。
+ *
+ * 只删源图已不存在的，在用的一个不动——判据是后端重算「可达集合」，
+ * 不再前端自己算（缓存键算法只有后端一处，见 routes.py:_thumb_key）。
+ * 点完立刻重读占用，让用户看到数字真的降下来了。
+ */
+async function cleanThumbCache() {
+  const btn = document.getElementById('btnThumbClean');
+  const stateEl = document.getElementById('thumbCacheState');
+  if (btn) btn.disabled = true;          // 防连点：清理是 IO 操作
+  if (stateEl) stateEl.textContent = '清理中…';
+  try {
+    const d = await api('/thumb/cache/clean', { method: 'POST' });
+    const freed = fmtBytes(d.freed_bytes);
+    const failed = Number(d.failed) || 0;
+    if (d.deleted > 0) {
+      toast(`已清理 ${d.deleted} 个缩略图，释放 ${freed}`, 'success');
+    } else {
+      toast('没有可清理的缩略图', 'secondary');
+    }
+    if (failed > 0) {
+      // 被占用删不掉是正常情况（杀毒软件、浏览器正在读），不报成错误
+      toast(`${failed} 个文件正被占用，稍后可再试`, 'warning');
+    }
+  } catch (e) {
+    toast('清理缩略图缓存失败：' + e.message, 'danger');
+  } finally {
+    await loadThumbCacheState();          // 无论成败都刷新，按钮状态也跟着更新
+  }
+}
+
+/**
  * 百度凭据「明显异常」检查 —— 实现在 core.js（checkBaiduCredentials / BAIDU_MIN_LEN）。
  * 这里原本有一份拷贝，抽走是为了让「长度下限」只有一处定义；
  * 上面那段踩坑教训也一起挪到了 core.js。
@@ -4115,12 +4172,14 @@ function bindEvents() {
   document.getElementById('btnSettings').onclick = () => {
     document.getElementById('settingsState').textContent = '';
     loadRecaptionPrompts();
+    loadThumbCacheState();            // 打开设置就显示缓存占用，不额外点
   };
   document.getElementById('btnSaveSettings').onclick = async () => {
     await saveSettings();
     await saveRecaptionPrompts();
   };
   document.getElementById('btnRecaptionPromptsReset').onclick = resetRecaptionPrompts;
+  document.getElementById('btnThumbClean').onclick = cleanThumbCache;
 
   document.getElementById('btnLocalmtLoad').onclick = loadLocalmt;
   document.getElementById('btnLocalmtUnload').onclick = unloadLocalmt;

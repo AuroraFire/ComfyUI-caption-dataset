@@ -285,6 +285,19 @@
           </div>
           <div class="small text-muted" id="recaptionPromptsState"></div>
         </div>
+
+        <hr>
+
+        <!-- 缩略图缓存：源图改了 mtime 或图被删后，旧缩略图会永久留下。
+             清理按「可达集合」判断，只删源图已不存在的那些，在用的一个不动。 -->
+        <div class="mb-2">
+          <div class="d-flex align-items-center mb-1">
+            <label class="form-label small fw-bold mb-0">缩略图缓存</label>
+            <button type="button" class="btn btn-sm btn-outline-secondary ms-auto"
+                    id="btnThumbClean">清理可回收项</button>
+          </div>
+          <div class="small text-muted" id="thumbCacheState">读取中…</div>
+        </div>
       </div>
       <div class="modal-footer py-1">
         <span class="small text-muted me-auto" id="settingsState"></span>

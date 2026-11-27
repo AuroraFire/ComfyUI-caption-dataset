@@ -725,11 +725,39 @@ def _thumb_dir() -> str:
     return d
 
 
-def _thumb_path(root: str, stem: str, src: str, width: int) -> str:
-    """Cache path for one thumbnail.
+# 前端实际请求的缩略图宽度：editor/app.js 里文件列表用 160、改动总览卡片用 200。
+# 缓存清理靠这个集合判断「哪些宽度还算在用」——**改前端那两处 w= 时必须同步改这里**，
+# 否则旧宽度的缓存会被当成孤儿删掉（不致命，但会让下次打开重新解码一遍）。
+THUMB_WIDTHS_IN_USE = (160, 200)
+
+
+def _safe_stem_name(stem: str) -> str:
+    """把 stem 变成能放进 Windows 文件名/前缀的安全形式。
+
+    stem 来自目录列表，但文件名里仍不能直接塞任意字符：Windows 不允许
+    \\ / : * ? " < > |，NUL 会截断路径，保留名（CON/PRN/…）也特殊。
+    缓存文件名只需要可读，不需要原样保留，所以把不安全字符换掉。
+
+    生成（`_thumb_key`）与清理（`_reachable_thumbs` 的前缀保护）共用这一份，
+    否则两边清洗规则一旦分叉，前缀保护就会漏掉本该保护的文件。
+    """
+    safe = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", stem)
+    return "img" if safe in ("", ".", "..") else safe
+
+
+def _thumb_key(root: str, stem: str, src: str, width: int) -> str:
+    """缓存文件名（不含目录）。生成与清理共用，保证两边算出同一个键。
 
     Key includes the source file's mtime and size, so regenerating the image
     automatically invalidates the old thumbnail instead of serving a stale one.
+
+    这个函数被两处调用：`_thumb_path` 生成缩略图、`_reachable_thumbs` 判断缓存
+    是否可达。**不要在这里以外的地方复制哈希逻辑**——两份实现一旦漂移，清理会算出
+    一批可达、生成时算出另一批，表现为缩略图反复重新生成。
+
+    stat 失败时用 "0-0"，这与 api_thumb 的行为一致：生成失败时也写不出可用缓存，
+    所以不存在「一个真实缓存文件恰好用了 0-0 戳」的情况被误判。清理侧对这种情况
+    会额外保守处理，见 `_reachable_thumbs`。
     """
     try:
         st = os.stat(src)
@@ -738,14 +766,59 @@ def _thumb_path(root: str, stem: str, src: str, width: int) -> str:
         stamp = "0-0"
     raw = f"{os.path.abspath(root)}\x00{stem}\x00{stamp}\x00{width}"
     h = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
+    return f"{_safe_stem_name(stem)}-{width}-{h}.jpg"
 
-    # stem 来自目录列表，但文件名里仍不能直接塞任意字符：
-    # Windows 不允许 \ / : * ? " < > |，NUL 会截断路径，保留名（CON/PRN/…）也特殊。
-    # 缓存文件名只需要可读，不需要原样保留，所以把不安全字符换掉。
-    safe_stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", stem)
-    if safe_stem in ("", ".", ".."):
-        safe_stem = "img"
-    return os.path.join(_thumb_dir(), f"{safe_stem}-{width}-{h}.jpg")
+
+def _thumb_path(root: str, stem: str, src: str, width: int) -> str:
+    """Cache path for one thumbnail."""
+    return os.path.join(_thumb_dir(), _thumb_key(root, stem, src, width))
+
+
+def _reachable_thumbs() -> tuple[set[str], set[str]]:
+    """返回 (可达文件名集合, 受保护的文件名前缀集合)。
+
+    判据是「可达」而不是「按时间淘汰」：扫描 root + recent_roots 下每个仍存在的
+    目录，对每张现存图片按 THUMB_WIDTHS_IN_USE 重算缓存键。磁盘上有、这里没有的，
+    就是不可达的残留（源图改了 mtime、图被删了、或数据集目录被换掉了）。
+
+    **失败时一律偏向「保留」**，宁可少删：
+    - 目录 listdir 失败（外置盘掉线）→ 整个目录跳过，不把它的缓存判孤儿
+    - 图片 stat 失败（正被写入）→ 算出的键是 "0-0" 戳，跟真实缓存对不上。
+      这种情况下该图**所有宽度**的真实键都算不出来，所以把 `{safe_stem}-` 作为
+      前缀保护起来，任何以它开头的缓存文件都不删。
+    这两种情况都不能当成「不存在」，否则用户插回硬盘后会发现缩略图全没了。
+    """
+    cfg = _load_config()
+    roots = []
+    for r in [cfg.get("root")] + list(cfg.get("recent_roots") or []):
+        r = str(r or "").strip()
+        if r:
+            roots.append(os.path.abspath(r))
+
+    reachable: set[str] = set()
+    protected: set[str] = set()
+    for root in dict.fromkeys(roots):     # 去重且保持顺序
+        try:
+            entries = os.listdir(root)
+        except OSError:
+            # 目录不存在或读不了：无法列举就不能断言里面的图都不存在。跳过。
+            continue
+        for entry in entries:
+            stem, ext = os.path.splitext(entry)
+            if ext.lower() not in IMAGE_EXTS:
+                continue
+            src = os.path.join(root, entry)
+            if not os.path.isfile(src):
+                continue
+            try:
+                os.stat(src)
+            except OSError:
+                # 读不到 stat = 真实键算不出来 → 用前缀保护，绝不删这个 stem 的任何缓存
+                protected.add(_safe_stem_name(stem))
+                continue
+            for width in THUMB_WIDTHS_IN_USE:
+                reachable.add(_thumb_key(root, stem, src, width))
+    return reachable, protected
 
 
 def _resolve_image(root: str, stem: str) -> str:
@@ -815,6 +888,79 @@ async def api_thumb(request):
 
     # Long cache: the filename contains mtime+size, so a changed image gets a new URL.
     return web.FileResponse(thumb, headers={"Cache-Control": "max-age=86400"})
+
+
+def _thumb_cache_stats() -> dict:
+    """扫一遍缓存目录，分出「在用」与「可回收」两类并统计字节数。"""
+    directory = _thumb_dir()
+    reachable, protected = _reachable_thumbs()
+
+    files = 0
+    total = 0
+    reclaimable_files = 0
+    reclaimable_bytes = 0
+    for name in os.listdir(directory):
+        path = os.path.join(directory, name)
+        if not os.path.isfile(path):
+            continue
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            continue
+        files += 1
+        total += size
+        if name in reachable:
+            continue
+        # 前缀保护：读不到 stat 的图，其真实键算不出来，整段 stem 都留着
+        if any(name.startswith(p + "-") for p in protected):
+            continue
+        reclaimable_files += 1
+        reclaimable_bytes += size
+
+    return {
+        "files": files,
+        "bytes": total,
+        "reclaimable_files": reclaimable_files,
+        "reclaimable_bytes": reclaimable_bytes,
+    }
+
+
+async def api_thumb_cache(request):
+    """Report thumbnail cache usage. Read-only — never deletes (see spec)."""
+    return web.json_response({"ok": True, **_thumb_cache_stats()})
+
+
+async def api_thumb_cache_clean(request):
+    """Delete thumbnails whose source image is gone. Keeps everything reachable.
+
+    A single file that cannot be removed (held open by another process on Windows)
+    is counted as failed and the rest are still processed — an interrupted cleanup
+    must not leave the user unable to reclaim anything.
+    """
+    directory = _thumb_dir()
+    reachable, protected = _reachable_thumbs()
+
+    deleted = 0
+    freed = 0
+    failed = 0
+    for name in os.listdir(directory):
+        path = os.path.join(directory, name)
+        if not os.path.isfile(path):
+            continue
+        if name in reachable:
+            continue
+        if any(name.startswith(p + "-") for p in protected):
+            continue
+        try:
+            size = os.path.getsize(path)
+            os.remove(path)
+            deleted += 1
+            freed += size
+        except OSError:
+            failed += 1
+
+    return web.json_response(
+        {"ok": True, "deleted": deleted, "freed_bytes": freed, "failed": failed})
 
 
 async def api_caption_get(request):
@@ -1678,6 +1824,8 @@ ROUTES = [
     ("GET", "/caption-editor/api/search", api_search),
     ("GET", "/caption-editor/api/image", api_image),
     ("GET", "/caption-editor/api/thumb", api_thumb),
+    ("GET", "/caption-editor/api/thumb/cache", api_thumb_cache),
+    ("POST", "/caption-editor/api/thumb/cache/clean", api_thumb_cache_clean),
     ("GET", "/caption-editor/api/caption", api_caption_get),
     ("POST", "/caption-editor/api/caption", api_caption_save),
     ("POST", "/caption-editor/api/restore", api_restore),

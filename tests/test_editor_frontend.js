@@ -249,6 +249,19 @@ check('同名兄弟目录可区分', shortPath(p1) !== shortPath(p2),
   `${shortPath(p1)} vs ${shortPath(p2)}`);
 check('压缩结果不超过 40 字符', shortPath(p1).length <= 40, String(shortPath(p1).length));
 
+console.log('\n4.1 字节格式化 fmtBytes');
+const fmtBytes = get('fmtBytes');
+check('0 字节', fmtBytes(0) === '0 B', fmtBytes(0));
+check('负数回退 0 B', fmtBytes(-5) === '0 B', fmtBytes(-5));
+check('非数字回退 0 B', fmtBytes('abc') === '0 B', fmtBytes('abc'));
+check('undefined 回退 0 B', fmtBytes(undefined) === '0 B', fmtBytes(undefined));
+check('小字节不带小数', fmtBytes(512) === '512 B', fmtBytes(512));
+check('1023 仍是 B', fmtBytes(1023) === '1023 B', fmtBytes(1023));
+check('1024 进位 KB', fmtBytes(1024) === '1.0 KB', fmtBytes(1024));
+check('KB 保留一位小数', fmtBytes(537254) === '524.7 KB', fmtBytes(537254));
+check('MB', fmtBytes(2608854) === '2.5 MB', fmtBytes(2608854));
+check('GB', fmtBytes(1024 ** 3) === '1.0 GB', fmtBytes(1024 ** 3));
+
 console.log('\n5. 百度凭据校验 checkBaiduCredentials');
 const checkBaiduCredentials = get('checkBaiduCredentials');
 check('都留空不报错（表示不修改）', checkBaiduCredentials('', '').length === 0,
