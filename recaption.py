@@ -446,6 +446,20 @@ _VERB_MISSING_OBJECT = re.compile(
     re.I,
 )
 
+# 冠词/介词残骸：INTERPRETIVE 删词后常在同一位置留下孤零零的冠词。
+# 三种实测形态（都来自真实推理输出）：
+#   "She has a, expression, with her tongue out."        ← 冠词后直接逗号
+#   "...a wooden texture an indoor setting."             ← 两个名词间缺介词（was in）
+#   "...body language a and connection."                 ← 冠词接 and
+# 注意不许误伤正常用法（"A cat sits on a mat." / "a warm feeling"）。
+_ARTICLE_COMMA = re.compile(r"\b(?:a|an|the)\s*,\s*[a-z]", re.I)
+_NOUN_ARTICLE = re.compile(
+    r"\b(?:texture|surface|wall|floor|room|setting|background|light|scene|frame)"
+    r"\s+(?:an?|the)\s+\w",
+    re.I,
+)
+_ARTICLE_AND = re.compile(r"\ba\s+and\s+\w", re.I)
+
 
 def _looks_like_tag_line(s: str) -> bool:
     """整行是 Danbooru tag 堆砌（逗号分隔的短块），不是散文。
@@ -483,6 +497,12 @@ def _looks_broken(s: str) -> bool:
         return True                       # of/and 后接逗号再续
     if _VERB_MISSING_OBJECT.search(t):
         return True                       # 及物动词后直接逗号，宾语丢了
+    if _ARTICLE_COMMA.search(t):
+        return True                       # 冠词后直接逗号
+    if _NOUN_ARTICLE.search(t):
+        return True                       # 名词后直接接冠词，介词丢了
+    if _ARTICLE_AND.search(t):
+        return True                       # 冠词接 and
     if _EMPTY_SHELL.match(t):
         return True                       # 有主语有系动词但没表语
     return False

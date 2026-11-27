@@ -229,6 +229,10 @@ try:
         "It is one of intense passion and, captured in a detailed illustration.",
         # 及物动词后直接连词（宾语被删）
         "Their faces show, and their bodies are tense.",
+        # 冠词/介词残骸（2026-11-27 真实推理输出里发现的三种）
+        "She has a, expression, with her tongue out.",
+        "The background is minimal, with a wooden texture an indoor setting.",
+        "It is one of intimacy, with the characters' body language a and connection.",
         # 空壳
         "They are.",
         "Their faces show.",
@@ -256,6 +260,12 @@ try:
         "The lighting is soft and warm.",
         "It is one of intense passion, captured in a high-resolution illustration.",
         "She is holding the large penis with one hand while her tongue is out.",
+        # 冠词正常用法不能误伤（新加的三条冠词/介词规则的反例）
+        "A cat sits on a mat in the corner.",
+        "It is one of joy, a warm feeling spreading through the room.",
+        "She has a warm smile and a gentle expression.",
+        "The background is minimal, with a wooden texture in an indoor setting.",
+        "Her face shows a blush, and a smile plays on her lips.",
     ]
     for s in must_pass:
         check(f"不判为残句: {s[:34]}", rec._looks_broken(s) is False, repr(s))
