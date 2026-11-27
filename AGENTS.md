@@ -57,6 +57,7 @@ ComfyUI-caption-dataset/
 | `difftext.py` | 225 | 行级 + 词级 diff | 中：只此一份实现 |
 | `tagdict.py` | 182 | Danbooru 词库 | 低 |
 | `favorites.py` | 219 | 跨数据集收藏夹存取（含中文释义） | 低：文本快照，不碰数据集路径 |
+| `datasets.py` | 642 | 图片增删改名 + `index.tsv` 同步 | **高**：会搬动用户文件；见 §5.19 |
 | `editor/core.js` | 360 | **纯逻辑**：切句/拼接、tag 切分、词区间、替换、查找匹配、路径压缩、收藏键 | 低：无 DOM、不读 state |
 | `editor/app.js` | 4077 | 编辑器全部前端逻辑 | 高 |
 | `editor/style.css` | 1551 | 样式 | 中：见 §6 的按钮尺寸陷阱 |
@@ -531,6 +532,58 @@ modal 元素上**dialog 之外的空白区**（实测 1280 视口里 dialog 只�
 左右各 232px 是空白）。判据不能只看 `confirmCalls`，要同时看 `hideFired`——
 0 次 confirm 可能意味着"根本没触发关闭"，那是假通过。
 
+### 5.19 图片增删改名：四条不能松的约束
+
+实现在 `datasets.py`，接口在 `routes.py` 的 `/api/images/*`、`/api/image/*`。
+行为契约见 `openspec/specs/dataset-image-management/`。
+
+**① 删除只进回收站，缺 `send2trash` 硬失败。** `pip install send2trash` 已写进
+`requirements.txt`。缺库时返回 501 并说明怎么装，**绝不降级成 `os.remove`**——
+一次误点不能变成不可恢复。每类伴生文件独立调用，单个失败不阻断其余，
+失败明细随响应返回（沿用缩略图清理的先例）。
+
+**② `index.tsv` 存在才维护，md5 关联，绝不自动创建。** 实测验证 `md5` 列就是
+**图片文件内容的 md5**（`md5sum 0001.jpg` 与行内值一致），`number` 列等于 stem。
+关联一律现算 md5，**不按行序**——用户手工调过行序或加过列的索引不能被我们抹平。
+md5 对不上任何现存图的行，宁可不动也不猜。创建索引只有「重建」一个入口且要显式确认。
+能做的三件事：改名更新 `number`、删除移除行、**新图补行**（`added`）。
+第三件事曾经漏了，表现为「上传成功但索引里没有它」。
+
+**③ 写操作目录必须在配置白名单（`_writable_root`）。** 判据与 `api_reveal` 相同
+（`os.path.normcase` 归一化，大小写与斜杠方向不误判）。**读接口不收紧**是有意的：
+临时看一个新目录不该先去设置页加配置；而往磁盘写东西必须先声明过这个目录归你管。
+
+**④ 批量改名走两步搬动（`apply_rename_plan`）。** 先全部 `old → .renaming-*`
+临时名，再全部 `临时名 → new`。**不要改成逐条 `rename_stem`**：交换型计划
+（`a→b` 且 `b→a`）逐条执行时第一步就撞上还没让位的对方，被查重拒掉，实测
+「交换型改名成功 0 条」。临时名点开头，`_pair()` 与训练脚本天然看不见；
+执行前 `_cleanup_renamings()` 会尝试还原上次崩溃留下的残留。
+`_resolve_image_path(..., allow_hidden=True)` 专供第二步找临时文件，对外部请求仍拒绝隐藏名。
+
+**⑤ 路径知识仍只在 `history.py`。** `_move_stem` 搬 `.txt` / 备份 / 历史时调的是
+`hist.find_bak` / `hist.bak_dir` / `hist.history_path`，不复制路径拼接（§5.14）。
+
+### 5.20 Windows 保留名不能写成前缀匹配
+
+`startswith("COM")` 把 **所有** `ComfyUI_temp_*` 判成保留名——那是 ComfyUI 的
+临时导出名格式，于是整批上传功能失效，用户看到「文件名是系统保留名」。
+
+正确判据是 `history.is_reserved_name()`：精确集合 `{CON, PRN, AUX, NUL, COM, LPT}`
+加正则 `^(COM|LPT)[1-9]$`。判据放在 `history.py`（低层、不依赖别的模块），
+`datasets.py` 反过来引用，避免环形导入。
+
+同一个 bug 在 `history._safe_stem()` 里更坏：那边不报错，而是把 stem **静默改名成
+`caption`**，所有 ComfyUI 临时图的版本历史会全挤进同一个 `caption.jsonl`。
+修好后核对过真实数据集的 `.caption_history/`，均无该文件，无既有数据受损。
+
+**测试用名要有前缀型**：单测原来只用 `0001`/`0008` 这类纯数字 stem，
+既漏了这个 bug，也漏了「补零宽度取了整个 stem 长度」那个——有前缀的数据集会生成
+`000002` 这种 6 位号。`_existing_pad()` 现在取 `(\d+)` 段的字面宽度。
+
+**上传文件名的来源要记住**：从编辑器上传的多半是 ComfyUI 生成的临时名，
+所以「自动编号」是常驻控件（`index.html` 里的 `#uploadAutoName`）而不是每次问一句，
+勾选状态存 `localStorage`。
+
 ---
 
 ## 6. 前端陷阱（都实际踩过）
@@ -777,16 +830,13 @@ curl -s http://127.0.0.1:8188/caption-editor/api/tags/info
   历史上限 50 条，误换难整体回退）暂不做。
   共享缓存会让重复句子不重复计费，但 UI 上没有批量入口。
 - **「只看待标注」筛选**：灯能看出状态，但没有一键过滤。
-- **图片管理还没做的**（2026-11-27 实现：`datasets.py` + `/api/images/*`、`/api/image/*`）：
+- **图片管理还没做的**（2026-11-27 实现，2026-11-28 归档：`datasets.py` +
+  `/api/images/*`、`/api/image/*`，规格在 `openspec/specs/dataset-image-management/`）：
   - **批量删除**：一次一张。批量需求出现时再加（预览确认框模式可复用批量改名的）。
   - **正则改名规则**：只有「前缀+序号补齐」与「顺序重编号」。规则是纯函数
     （`plan_prefix_renumber` / `plan_renumber`），加一条解析分支即可。
   - **跨数据集移动/复制**：不在范围内。
-  - 关键约束：删除**只进回收站**（缺 `send2trash` 报 501 不降级硬删）；
-    `index.tsv` **存在才同步**（按 md5 关联行，绝不自动创建，重建是唯一创建入口）；
-    写操作目录必须在 `_writable_root` 白名单（normcase 归一化，比读接口严）；
-    批量改名走**两步搬动**（`.renaming-*` 临时名，交换型 a↔b 不互相覆盖），
-    路径知识仍只在 history.py。
+  - 关键约束见 §5.19 与 §5.20——那两节是这套功能的踩坑记录，改之前先读。
 - ~~**`.bak` 会在数据集目录里堆积**~~ 已解决（2026-11-26）：备份改到
   `<dataset>/.caption_bak/`，点开头，训练脚本的 `*.txt` 扫不到；旧文件在首次保存/
   列表/还原时自动迁移过去。仍需注意：**没有「清理全部备份」入口**，只能逐个还原。
