@@ -178,6 +178,37 @@ try:
           and rec._starts_with_bare_verb("Is that a cat?") is False,
           "bare-verb 判据不对")
 
+    # 回归：INTERPRETIVE 删掉的词若是「a state of / an expression of / full of」
+    # 这类结构的唯一宾语，剩下的介词结构就悬空了。
+    #   "...on their faces, a state of pleasure." → "...on their faces, a state of."
+    # 这是和「裸系动词」同一根因的另一面：单删一个词，不管它的句法位置。
+    # 2026-11-27 用户报的就是这句（4 号图）。
+    ORPHAN_TRAPS = [
+        "They are blushing intensely, with sweat droplets on their faces, a state of pleasure.",
+        "They are blushing intensely, with sweat droplets on their faces, in a state of arousal.",
+        "Their faces show an expression of pleasure.",
+        "They are full of arousal.",
+        "They are in a state of ecstasy.",
+        "Their bodies are coated in sweat, signs of satisfaction.",
+    ]
+    dangling = re.compile(r"\b(of|with|in|at|from|for|a|an|the)\s*[.,]")
+    for trap in ORPHAN_TRAPS:
+        got = rec.process(LONG_PREFIX + " " + trap, keep_paragraphs=False)
+        check(f"无悬空介词结构: {trap[:30]}",
+              not dangling.search(got), repr(got[-110:]))
+        # 修完不能留下没有任何内容的空壳句
+        stubs = [x for x in re.split(r"(?<=[.!?])\s+", got)
+                 if x.strip() and rec._is_fragment(x)]
+        check(f"无空壳残句: {trap[:30]}", not stubs, repr(stubs))
+
+    # _is_fragment 要认出「主语 + 系动词」但没表语的空壳
+    check("空壳句判为碎片",
+          rec._is_fragment("They are.") is True
+          and rec._is_fragment("Their faces show.") is True
+          and rec._is_fragment("They are blushing.") is False
+          and rec._is_fragment("The lighting is soft.") is False,
+          "空壳判定不对")
+
 
     # 一致性锁定：recaption.py 的清洗链必须和 ComfyUI-caption-clean 的 process()
     # 逐字输出一致，防止将来两边漂移（这是第二份实现，只能靠测试钉住）。

@@ -310,9 +310,31 @@ def _repair_broken_clause(s: str) -> str:
         s,
         flags=re.I,
     )
+    # INTERPRETIVE 单个词删掉后，若它是「a state of / an expression of / full of」
+    # 这类结构的**唯一宾语**，剩下的介词结构就是悬空的：
+    #   "...on their faces, a state of pleasure." → "...on their faces, a state of."
+    # 光删宾语不管结构，读者看到的是 "a state of." —— 比整句丢掉更糟。
+    # 所以这里连整个结构一起删。
+    s = re.sub(
+        r",?\s*\b(?:in|with|at|from)?\s*(?:a|an)\s+"
+        r"(?:state|expression|look|sense|air|touch|mix|combination)\s+of\s*(?=[.!?,;]|$)",
+        "",
+        s,
+        flags=re.I,
+    )
+    s = re.sub(
+        r",?\s*\b(?:full|filled|signs?|evidence|show(?:ing)?)\s+(?:of\s+)?"
+        r"(?=[.!?,;]|$)",
+        "",
+        s,
+        flags=re.I,
+    )
+    # 兜底：任何介词/冠词直接顶到标点前，都是被删掉了宾语
+    s = re.sub(r"\b(?:of|with|in|at|from|for|by|a|an|the)\s+(?=[.,;!?])", "", s, flags=re.I)
     s = re.sub(r"\s{2,}", " ", s)
     s = re.sub(r"\s+([.,;])", r"\1", s)
     s = re.sub(r",\s*,", ",", s)
+    s = re.sub(r",\s*(?=[.!?])", "", s)        # 句尾悬空逗号
     return s.strip(" ,;")
 
 
@@ -340,8 +362,17 @@ def _is_duplicate(a: str, b: str, threshold: float = 0.7) -> bool:
 
 def _is_fragment(s: str) -> bool:
     """True when a sentence no longer has a plausible subject after surgery."""
-    low = s.lower()
+    low = s.strip().lower()
     if re.match(r"^(?:a|an|the)?\s*(?:and|or|but|with|of|between|from|in|on)\b", low):
+        return True
+    # 只剩「主语 + 系动词」的空壳："They are." / "Their faces show." / "It is."
+    # 删掉宾语后句子结构还在，但**没有任何内容**了。这种也不能留。
+    if re.match(
+        r"^\s*(?:the\s+|a\s+|an\s+|his\s+|her\s+|its\s+|their\s+|this\s+|that\s+)?"
+        r"[\w' -]{0,30}?\b(?:is|are|was|were|has|have|show|shows|showing|"
+        r"lies|sits|stands|wears|holds)\s*[.!?]?\s*$",
+        low,
+    ):
         return True
     return not re.search(r"\b(?:is|are|was|were|has|have|lies|sits|stands|wears|holds)\b", low)
 
