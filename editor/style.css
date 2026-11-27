@@ -1702,3 +1702,24 @@ textarea.zh-hit {
   border-color: var(--bs-border-color);
   transform: none;
 }
+
+/* ------------------------------------------------------------------ */
+/* 批量改名弹窗：计划表。深浅主题都吃 Bootstrap 变量，不写死颜色。       */
+/* ------------------------------------------------------------------ */
+
+.rename-plan-box {
+  max-height: 45vh;
+  overflow: auto;
+  border: 1px solid var(--bs-border-color);
+  border-radius: .375rem;
+}
+
+.rename-plan-table td {
+  font-variant-numeric: tabular-nums;
+  word-break: break-all;
+}
+
+/* 计划内冲突行：整行淡红底，与右侧的具体原因文字（text-danger）配合 */
+.rename-plan-table .rename-conflict td {
+  background: var(--bs-danger-bg-subtle);
+}

@@ -1,0 +1,450 @@
+"""Verify datasets.py: filename sanitising, auto numbering, rename plans, index sync,
+and the add/delete/rename IO layer (send2trash stubbed — nothing is actually deleted).
+
+datasets.py imports history.py and lazily reaches into nodes.py (IMAGE_EXTS), so the
+module loader fakes the package like test_routes.py does. Temporary files live under
+tests/ (HERE), never inside a real dataset.
+
+    .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_datasets.py
+"""
+
+import asyncio
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+import types
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+HERE = os.path.dirname(os.path.abspath(__file__))       # tests/
+PKG = os.path.dirname(HERE)                              # 包根，源码所在
+sys.path.insert(0, PKG)
+
+failures = []
+
+
+def check(name, cond, detail=""):
+    if cond:
+        print(f"  ok   {name}")
+    else:
+        print(f"  FAIL {name}  {detail}")
+        failures.append(name)
+
+
+# routes.py 的同款包伪装：datasets 相对导入 .history，IO 层惰性导入 .nodes
+import types
+
+pkg = types.ModuleType("cdpack")
+pkg.__path__ = [PKG]
+sys.modules["cdpack"] = pkg
+
+for name in ("nodes", "history", "datasets"):
+    spec = importlib.util.spec_from_file_location(f"cdpack.{name}",
+                                                 os.path.join(PKG, f"{name}.py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[f"cdpack.{name}"] = mod
+    setattr(pkg, name, mod)
+    spec.loader.exec_module(mod)
+
+ds = sys.modules["cdpack.datasets"]
+hist = sys.modules["cdpack.history"]
+
+tmp = tempfile.mkdtemp(prefix="cd_ds_", dir=HERE)
+# 崩溃/断言失败也要把临时目录带走——tests/ 里不堆一次性产物
+import atexit
+atexit.register(lambda: shutil.rmtree(tmp, ignore_errors=True))
+
+
+def new_root(name: str) -> str:
+    d = os.path.join(tmp, name)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def put_image(root: str, stem: str, ext: str = ".png", body: bytes = b"IMG") -> None:
+    with open(os.path.join(root, stem + ext), "wb") as f:
+        f.write(body + stem.encode())
+
+
+def put_txt(root: str, stem: str, text: str) -> None:
+    with open(os.path.join(root, stem + ".txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
+def read_file(root: str, name: str) -> str:
+    with open(os.path.join(root, name), encoding="utf-8") as f:
+        return f.read()
+
+
+def expect_error(fn, needle: str = ""):
+    try:
+        fn()
+        return None
+    except ds.DatasetError as e:
+        if needle and needle not in str(e):
+            return f"错误文案不含 {needle!r}: {e}"
+        return None
+    except Exception as e:  # noqa: BLE001
+        return f"抛了 {type(e).__name__} 而不是 DatasetError: {e}"
+
+
+print("=" * 68)
+print("1. 文件名消毒")
+
+cases = [
+    ("cat_01", None),
+    ("..", "不能为空"),
+    ("", "不能为空"),
+    (".hidden", "点开头"),
+    ("a/b", "非法字符"),
+    ("a\\b", "非法字符"),
+    ("CON", "保留名"),
+    ("com1", "保留名"),
+]
+for raw, err in cases:
+    if err is None:
+        check(f"正常名放行 {raw}", ds.sanitize_stem(raw) == raw)
+    else:
+        why = expect_error(lambda r=raw: ds.sanitize_stem(r), err)
+        check(f"非法名拒绝 {raw!r}", why is None, why or "")
+
+check("非法字符剥除后可用", ds.sanitize_stem("a<b>") == "ab")
+
+print("=" * 68)
+print("2. 自动命名")
+
+check("最大编号+1", ds.next_auto_stem(["0001", "0003", "0008"], pad=4) == "0009")
+check("空目录从 1", ds.next_auto_stem([], pad=4) == "0001")
+check("无数字编号从 1", ds.next_auto_stem(["a", "b"], pad=4) == "0001")
+check("撞名继续跳", ds.next_auto_stem(["0001", "0009"], pad=4) == "0010")
+check("空洞不复用", ds.next_auto_stem(["0001", "0003"], pad=4) == "0004")
+
+print("=" * 68)
+print("3. 改名计划")
+
+plan = ds.plan_prefix_renumber(["a", "b", "x"], prefix="cat_", start=1, pad=2)
+check("前缀补齐", [p["new_stem"] for p in plan] == ["cat_01", "cat_02", "cat_03"])
+plan = ds.plan_renumber(["009", "a", "010"], prefix="img_", start=5, pad=3)
+check("顺序重编号", [p["new_stem"] for p in plan] == ["img_005", "img_006", "img_007"])
+
+# 冲突：新名撞上不参与改名的现存文件
+plan = ds.plan_prefix_renumber(["a", "b"], prefix="", start=1, pad=1)
+# a→1, b→2；若现存还有 c（不参与），传进 existing 的只有参与者，所以另测
+plan = ds.plan_prefix_renumber(["a", "b"], prefix="", start=1, pad=1)
+ds._plan_conflicts(plan, ["a", "b", "1"])   # "1" 是不参与的现存文件
+check("撞不参与文件被标记", plan[0]["conflict"] != "", plan[0]["conflict"])
+check("无冲突的不标记", plan[1]["conflict"] == "")
+
+# 计划内互撞：两条都改到同一个新名
+plan = [{"old_stem": "p", "new_stem": "same", "conflict": ""},
+        {"old_stem": "q", "new_stem": "same", "conflict": ""}]
+ds._plan_conflicts(plan, ["p", "q"])
+check("计划内撞名被标记", plan[1]["conflict"] != "", plan[1]["conflict"])
+
+why = expect_error(lambda: ds.plan_renumber(["a"], prefix="", start=1, pad=4), "前缀")
+check("重编号无前缀被拒", why is None, why or "")
+why = expect_error(lambda: ds.plan_prefix_renumber(["a"], prefix="x", start=1, pad=99), "补零")
+check("补零位数超界被拒", why is None, why or "")
+
+# 交换型：两步序列先全部进临时名，再全部到新名
+moves = ds.plan_two_phase([{"old_stem": "a", "new_stem": "b", "conflict": ""},
+                           {"old_stem": "b", "new_stem": "a", "conflict": ""}])
+tmps = [m[0] for m in moves if m[0].startswith(ds.RENAMING_PREFIX)]
+check("两步法先全进临时名", len(tmps) == 2, str(moves))
+check("第二步全部落到新名", all(m[1] in ("a", "b") for m in moves[2:]))
+
+print("=" * 68)
+print("4. index.tsv 解析")
+
+raw = "# number\tpost_id\tmd5\text\tuploaded\n0001\t123\te2c9c5fac5c0eadfeaff3f3d5c4e854e\tjpg\t\n0002\t\t0badbad0bad0bad0bad0bad0bad0bad0\tjpg\t\n"
+rows = ds.index_rows(raw)
+check("表头保留", rows[0][0] == "# number")
+check("非法 md5 行不参与关联", ds.index_diff(rows, {"e2c9c5fac5c0eadfeaff3f3d5c4e854e": "x"}) == [(1, "x")])
+check("重写保行尾风格", ds.render_index(rows).endswith("\n"))
+check("重写往返一致", ds.render_index(ds.index_rows(ds.render_index(rows))) == ds.render_index(rows))
+
+print("=" * 68)
+print("5. 添加图片")
+
+root = new_root("add")
+ds.add_image(root, "cat.png", b"IMGDATA")
+check("保留原名写入", os.path.isfile(os.path.join(root, "cat.png")))
+check("不自动建 txt", not os.path.isfile(os.path.join(root, "cat.txt")))
+
+root = new_root("add_auto")
+put_image(root, "0001")
+put_image(root, "0008", ext=".jpg")
+info = ds.add_image(root, "whatever.png", b"X", auto_name=True)
+check("自动编号接最大值", info["stem"] == "0009", info["stem"])
+check("保留上传扩展名", os.path.isfile(os.path.join(root, "0009.png")))
+
+root = new_root("add_conflict")
+put_image(root, "0003")
+put_txt(root, "0003", "old caption")
+why = expect_error(lambda: ds.add_image(root, "0003.png", b"Y"), "已存在")
+check("同名冲突被拒", why is None, why or "")
+check("拒绝后原文件未动", read_file(root, "0003.txt") == "old caption")
+
+info = ds.add_image(root, "0003.png", b"NEWIMG", overwrite=True)
+check("覆盖模式替换图片", read_file(root, "0003.txt") == "old caption"
+      and os.path.isfile(os.path.join(root, "0003.png")))
+check("覆盖保留字幕", info["caption_kept"] is True)
+
+# 覆盖「只有字幕没有图」的同名条目也不该报冲突——写图片本身不冲突
+root2 = new_root("add_txt_only")
+put_txt(root2, "solo", "text only")
+info2 = ds.add_image(root2, "solo.png", b"I", overwrite=False)
+check("字幕存在但无图时不冲突", info2["stem"] == "solo", str(info2))
+
+why = expect_error(lambda: ds.add_image(root, "evil.exe", b"Z"), "扩展名")
+check("非法扩展名被拒", why is None, why or "")
+
+print("=" * 68)
+print("6. 删除（send2trash 打桩）")
+
+root = new_root("del")
+put_image(root, "0005")
+put_txt(root, "0005", "cap")
+# 备份 + 历史
+hist.bak_dir(root, create=True)
+with open(os.path.join(root, ".caption_bak", "0005.txt.bak"), "w", encoding="utf-8") as f:
+    f.write("bak")
+hist.append(root, "0005", "cap")
+
+trashed = []
+
+
+def fake_send2trash(path):
+    trashed.append(os.path.normpath(path))
+    os.remove(path)   # 模拟「移走」
+
+
+sys.modules["send2trash"] = types.SimpleNamespace(send2trash=fake_send2trash)
+result = ds.delete_stem(root, "0005")
+for kind in ("image", "txt", "bak", "history"):
+    check(f"{kind} 进回收站", result[kind]["state"] == "trashed", str(result.get(kind)))
+check("目录内已无 0005 文件",
+      not any(n.startswith("0005") for n in os.listdir(root)))
+check("备份目录内已无 0005",
+      not any(n.startswith("0005") for n in os.listdir(os.path.join(root, ".caption_bak"))))
+
+# 缺关联文件不阻断
+root = new_root("del_sparse")
+put_image(root, "0006")
+result = ds.delete_stem(root, "0006")
+check("无备份/历史时删除成功",
+      result["bak"]["state"] == "absent" and result["history"]["state"] == "absent")
+
+# 缺 send2trash 硬失败
+root = new_root("del_nolib")
+put_image(root, "0007")
+sys.modules["send2trash"] = None   # 让 import 失败
+saved_import = __import__
+sys.modules.pop("send2trash", None)
+real_import = __builtins__.__import__ if hasattr(__builtins__, "__import__") else __import__
+
+
+def no_send2trash(name, *a, **kw):
+    if name == "send2trash":
+        raise ImportError("stubbed out")
+    return real_import(name, *a, **kw)
+
+
+builtins_mod = __import__("builtins")
+builtins_mod.__import__ = no_send2trash
+try:
+    why = expect_error(lambda: ds.delete_stem(root, "0007"), "send2trash")
+    check("缺库时明确报错", why is None, why or "")
+    check("缺库时磁盘未动", os.path.isfile(os.path.join(root, "0007.png")))
+finally:
+    builtins_mod.__import__ = real_import
+    sys.modules["send2trash"] = types.SimpleNamespace(send2trash=fake_send2trash)
+
+print("=" * 68)
+print("7. 单张改名")
+
+root = new_root("rename")
+put_image(root, "0010")
+put_txt(root, "0010", "caption text\n")
+hist.bak_dir(root, create=True)
+with open(os.path.join(root, ".caption_bak", "0010.txt.bak"), "w", encoding="utf-8") as f:
+    f.write("orig")
+hist.append(root, "0010", "caption text")
+
+res = ds.rename_stem(root, "0010", "cat_01")
+check("图片改名", os.path.isfile(os.path.join(root, "cat_01.png")))
+check("字幕跟随且逐字节不变", read_file(root, "cat_01.txt") == "caption text\n")
+check("备份跟随", os.path.isfile(os.path.join(root, ".caption_bak", "cat_01.txt.bak")))
+check("历史跟随", os.path.isfile(os.path.join(root, ".caption_history", "cat_01.jsonl")))
+check("旧名不再存在", not any(n.startswith("0010") for n in os.listdir(root)))
+
+put_image(root, "0011")
+why = expect_error(lambda: ds.rename_stem(root, "0010", "0011"), "占用")
+check("新名冲突被拒", why is None, why or "")
+why = expect_error(lambda: ds.rename_stem(root, "cat_01", "a/b"), "")
+check("非法新名被拒", why is None, why or "")
+
+print("=" * 68)
+print("8. 批量执行")
+
+root = new_root("batch")
+put_image(root, "a")
+put_image(root, "b")
+put_txt(root, "a", "A")
+put_txt(root, "b", "B")
+plan = [{"old_stem": "a", "new_stem": "b", "conflict": ""},
+        {"old_stem": "b", "new_stem": "a", "conflict": ""}]
+result = ds.apply_rename_plan(root, plan)
+check("交换型改名成功", len(result["ok"]) == 2, str(result))
+check("内容互换无丢失",
+      read_file(root, "a.txt") == "B" and read_file(root, "b.txt") == "A")
+
+# 计划与磁盘不一致 → 跳过
+plan = [{"old_stem": "a", "new_stem": "c", "conflict": ""},
+        {"old_stem": "ghost", "new_stem": "d", "conflict": ""}]
+result = ds.apply_rename_plan(root, plan)
+check("图片不在的条目跳过", len(result["ok"]) == 1 and result["ok"][0]["new"] == "c",
+      str(result))
+
+print("=" * 68)
+print("9. 索引同步")
+
+root = new_root("index")
+put_image(root, "0001", ext=".jpg", body=b"AAA")
+put_image(root, "0002", ext=".jpg", body=b"BBB")
+md5_1 = ds.image_md5(os.path.join(root, "0001.jpg"))
+md5_2 = ds.image_md5(os.path.join(root, "0002.jpg"))
+with open(os.path.join(root, "index.tsv"), "w", encoding="utf-8", newline="\n") as f:
+    f.write(f"# number\tpost_id\tmd5\text\tuploaded\n"
+            f"0001\t111\t{md5_1}\tjpg\t\n0002\t222\t{md5_2}\tjpg\t\n")
+
+# 改名 → number 更新
+res = ds.rename_stem(root, "0001", "cat_01")
+idx = ds.sync_index(root, ["cat_01"])
+check("改名同步索引", idx and idx.get("updated") == 1, str(idx))
+check("number 已更新", read_file(root, "index.tsv").startswith(
+    "# number\tpost_id\tmd5\text\tuploaded\ncat_01\t111\t"))
+
+# 无索引不创建
+root2 = new_root("noindex")
+put_image(root2, "a")
+res2 = ds.rename_stem(root2, "a", "b")
+check("无索引返回 None", ds.sync_index(root2, ["b"]) is None)
+check("无索引不创建文件", not os.path.isfile(os.path.join(root2, "index.tsv")))
+
+# 删除 → 行移除
+root3 = new_root("delindex")
+put_image(root3, "0001", body=b"C")
+md5_3 = ds.image_md5(os.path.join(root3, "0001.png"))
+with open(os.path.join(root3, "index.tsv"), "w", encoding="utf-8", newline="\n") as f:
+    f.write(f"# number\tpost_id\tmd5\text\tuploaded\n0001\t333\t{md5_3}\tpng\t\n")
+sys.modules["send2trash"] = types.SimpleNamespace(
+    send2trash=lambda p: os.remove(p))
+ds.delete_stem(root3, "0001")
+idx = ds.sync_index(root3, ["0001"])
+check("删除移除对应行", read_file(root3, "index.tsv").count("\n") == 1, repr(read_file(root3, "index.tsv")))
+
+# md5 对不上 → 不动行
+root4 = new_root("md5mismatch")
+put_image(root4, "0009", body=b"D")
+with open(os.path.join(root4, "index.tsv"), "w", encoding="utf-8", newline="\n") as f:
+    f.write("# number\tpost_id\tmd5\text\tuploaded\n0009\t999\t" + "0" * 32 + "\tpng\t\n")
+ds.rename_stem(root4, "0009", "0010")
+idx = ds.sync_index(root4, ["0010"])
+check("md5 不匹配时不更新", idx and idx.get("updated") == 0, str(idx))
+check("原行保留", "0009" in read_file(root4, "index.tsv"))
+
+print("=" * 68)
+print("10. 重建索引")
+
+root = new_root("rebuild")
+put_image(root, "0001", ext=".jpg", body=b"AAA")   # md5 与旧索引一致 → 元数据保留
+put_image(root, "0002", body=b"NEW")                # 新文件 → 新行
+put_image(root, "0003", ext=".jpg", body=b"AAA")    # md5 撞 0001（重复内容）
+md5_a = ds.image_md5(os.path.join(root, "0001.jpg"))
+with open(os.path.join(root, "index.tsv"), "w", encoding="utf-8", newline="\n") as f:
+    f.write(f"# number\tpost_id\tmd5\text\tuploaded\n"
+            f"oldname\t777\t{md5_a}\tjpg\t\n"
+            f"ghost\t888\t{'f' * 32}\tjpg\t\n")
+result = ds.rebuild_index(root)
+check("保留 md5 匹配行的 post_id", "777" in read_file(root, "index.tsv"))
+check("number 改为现名", read_file(root, "index.tsv").splitlines()[1].startswith("0001\t"))
+check("孤儿行被移除", "ghost" not in read_file(root, "index.tsv"))
+check("新文件补行", "0002" in read_file(root, "index.tsv"))
+check("返回统计", result["kept_meta"] >= 1 and result["rows"] >= 3, str(result))
+
+print("=" * 68)
+print("11. 路由层：白名单与注册")
+
+# 把 routes 模块载进来（aiohttp 必须可用 —— ComfyUI venv 里有）
+for name in ("translate", "tagdict", "difftext", "favorites", "routes"):
+    spec = importlib.util.spec_from_file_location(f"cdpack.{name}",
+                                                 os.path.join(PKG, f"{name}.py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[f"cdpack.{name}"] = mod
+    setattr(pkg, name, mod)
+    try:
+        spec.loader.exec_module(mod)
+    except Exception as e:  # noqa: BLE001
+        # test 环境没有 server 模块不影响 handler 函数本身
+        if "server" not in str(e):
+            raise
+
+routes = sys.modules["cdpack.routes"]
+paths = {p for _, p, _ in routes.ROUTES}
+for need in ("/caption-editor/api/images/add", "/caption-editor/api/image/delete",
+             "/caption-editor/api/image/rename", "/caption-editor/api/images/rename-plan",
+             "/caption-editor/api/images/rename-apply", "/caption-editor/api/index/rebuild"):
+    check(f"接口 {need}", need in paths)
+
+# _writable_root 三态：用临时目录 + 打桩 _load_config
+cfg_dir = new_root("cfgroot")
+other_dir = new_root("outside")
+routes._load_config = lambda: {"root": cfg_dir, "recent_roots": [other_dir]}
+
+
+class FakeRequest:
+    def __init__(self, query):
+        self.query = query
+        self.match_info = {}
+
+
+def expect_http(fn, status):
+    """status=None 表示期待「不抛」。抛了则返回偏差描述。"""
+    try:
+        fn()
+        return None if status is None else f"没抛（期待 {status}）"
+    except Exception as e:  # noqa: BLE001
+        got = getattr(e, "status", None)
+        if status is None:
+            return f"意外抛出 {type(e).__name__}: {e}"
+        return None if got == status else f"status={got}"
+
+
+why = expect_http(lambda: routes._writable_root(
+    FakeRequest({"root": cfg_dir})), None)
+check("白名单内放行", why is None, why or "")
+
+# Windows 下大小写与斜杠方向差异不误判
+cased = cfg_dir.upper().replace("\\", "/") if sys.platform == "win32" else cfg_dir
+why = expect_http(lambda: routes._writable_root(
+    FakeRequest({"root": cased})), None)
+check("大小写斜杠归一化放行", why is None, why or "")
+
+why = expect_http(lambda: routes._writable_root(
+    FakeRequest({"root": new_root("unlisted")})), 403)
+check("配置外目录被拒 403", why is None, why or "")
+
+print("=" * 68)
+if failures:
+    print(f"FAILED {len(failures)} 项:")
+    for f in failures:
+        print("  -", f)
+    sys.exit(1)
+print("all passed")
+
+# 清理临时目录
+shutil.rmtree(tmp, ignore_errors=True)

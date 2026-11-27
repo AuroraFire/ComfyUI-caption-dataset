@@ -1312,6 +1312,8 @@ function renderImage(item) {
   document.getElementById('imageDim').textContent = '';
   // 没选中图时「在资源管理器里定位」无从下手，置灰而不是点了没反应
   document.getElementById('btnRevealImage').disabled = !item;
+  // 单张改名/删除同样跟着选中态走
+  syncImageActionButtons();
   if (!item) return;
 
   const img = document.createElement('img');
@@ -4673,6 +4675,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   bindEvents();
+  // 数据集图片管理（上传/删除/改名）的事件绑定
+  wireImageManagement();
   // 内联脚本已在首帧定好主题，这里只把按钮图标与其同步
   applyTheme(currentTheme());
   try {
@@ -4715,4 +4719,325 @@ async function applyDeepLink() {
   }
   await selectFile(stem);
   highlightCurrentFile();
+}
+/* ------------------------------------------------------------------ */
+/* 数据集图片管理：上传 / 删除 / 改名 / 批量改名                        */
+/*                                                                     */
+/* 全部写操作要求当前 root 在配置白名单里（后端 _writable_root 兜底）。  */
+/* 删除进回收站、改名同步字幕/备份/历史，行为契约见                     */
+/* openspec/changes/dataset-image-management/。                        */
+/* ------------------------------------------------------------------ */
+
+/** 当前打开的图对应的条目。 */
+function currentImageItem() {
+  return state.items.find((i) => i.stem === state.currentStem) || null;
+}
+
+/** 单张操作按钮（✏️/🗑）跟随选中态置灰。 */
+function syncImageActionButtons() {
+  const has = !!currentImageItem();
+  document.getElementById('btnRenameOne').disabled = !has;
+  document.getElementById('btnDeleteOne').disabled = !has;
+}
+
+/** 上传：file input → multipart POST。逐文件结果逐条报，一个失败不掩盖其余。 */
+async function uploadFiles(fileList) {
+  if (!state.root) {
+    toast('请先在「设置」里选择数据集目录', 'warning');
+    return;
+  }
+  if (!fileList.length) return;
+  const fd = new FormData();
+  fd.append('auto_name', document.getElementById('uploadAutoName').checked ? '1' : '0');
+  for (const f of fileList) fd.append('files', f, f.name);
+  let data;
+  try {
+    const res = await fetch(`${API}/images/add?root=${encodeURIComponent(state.root)}`,
+                            { method: 'POST', body: fd });
+    data = await res.json();
+    if (!res.ok) throw new Error(data.error || data.text || `HTTP ${res.status}`);
+  } catch (e) {
+    toast('上传失败：' + e.message, 'danger');
+    return;
+  }
+  const good = data.results.filter((r) => r.ok);
+  const bad = data.results.filter((r) => !r.ok);
+  if (good.length) {
+    toast(`已添加 ${good.length} 张` +
+          (good.some((r) => r.caption_kept) ? '（同名字幕已保留）' : ''), 'success');
+  }
+  for (const r of bad) toast(`${r.file}：${r.error}`, 'warning');
+  await loadList();
+  if (data.index && data.index.error) {
+    toast('index.tsv 同步失败：' + data.index.error, 'warning');
+  }
+}
+
+/** 删除确认弹窗：列出将要移入回收站的文件（textContent 渲染，stem 来自磁盘）。 */
+function openDeleteModal() {
+  const item = currentImageItem();
+  if (!item) return;
+  const stem = item.stem;
+  const list = document.getElementById('deleteFileList');
+  list.textContent = '';
+  for (const t of [item.image, stem + '.txt']) {
+    const li = document.createElement('li');
+    li.textContent = t;
+    list.append(li);
+  }
+  // 备份/历史是否真的存在由后端判断；清单里先按规则列出并注明「若有」，
+  // 让用户知道删除波及的不只是眼前这两个文件。
+  const bak = document.createElement('li');
+  bak.textContent = '.caption_bak/' + stem + '.txt.bak（若有）';
+  const histLi = document.createElement('li');
+  histLi.textContent = '.caption_history/' + stem + '.jsonl（若有）';
+  list.append(bak, histLi);
+
+  const modal = bootstrap.Modal.getOrCreateInstance(
+    document.getElementById('deleteModal'));
+  document.getElementById('btnDeleteConfirm').onclick = async () => {
+    try {
+      const data = await api('/image/delete?root=' + encodeURIComponent(state.root), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ root: state.root, stem }),
+      });
+      const failed = Object.values(data.files || {})
+        .filter((f) => f.state === 'failed');
+      if (failed.length) {
+        toast(`已删除 ${stem}，但 ${failed.length} 个关联文件处理失败`, 'warning');
+      } else {
+        toast(`已删除 ${stem}（已移入回收站）`, 'success');
+      }
+      if (data.index && data.index.error) {
+        toast('index.tsv 同步失败：' + data.index.error, 'warning');
+      }
+      modal.hide();
+      // 被删的图正打开着：清空编辑区，别留一份改不了的旧字幕
+      if (state.currentStem === stem) {
+        state.currentStem = '';
+        document.getElementById('imagePane').textContent = '';
+        document.getElementById('editorPane').innerHTML =
+          '<div class="text-muted small p-3">选择左侧文件后显示</div>';
+        document.getElementById('imageTitle').textContent = '图片';
+      }
+      await loadList();
+      syncImageActionButtons();
+    } catch (e) {
+      toast('删除失败：' + e.message, 'danger');
+    }
+  };
+  modal.show();
+}
+
+/** 单张改名：Bootstrap 输入框。Electron 下 window.prompt 返回 null（§6.6），禁用。 */
+function openRenameOneModal() {
+  const item = currentImageItem();
+  if (!item) return;
+  const old = item.stem;
+  const form = document.createElement('div');
+  form.className = 'modal fade';
+  form.tabIndex = -1;
+  // innerHTML 只放写死字面量骨架（无任何插值），允许；用户数据走下面的 textContent。
+  form.innerHTML =
+    '<div class="modal-dialog modal-dialog-centered"><div class="modal-content">' +
+    '<div class="modal-header py-2"><h6 class="modal-title">重命名</h6>' +
+    '<button type="button" class="btn-close ms-auto" data-bs-dismiss="modal"></button></div>' +
+    '<div class="modal-body py-2">' +
+    '<label class="form-label small mb-1">新文件名（不含扩展名；字幕、备份、历史一起改名）</label>' +
+    '<input type="text" class="form-control form-control-sm" spellcheck="false">' +
+    '</div><div class="modal-footer py-1">' +
+    '<button class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">取消</button>' +
+    '<button class="btn btn-sm btn-primary">改名</button></div></div></div>';
+  const input = form.querySelector('input');
+  const okBtn = form.querySelector('.btn-primary');
+  document.body.append(form);
+  const modal = new bootstrap.Modal(form);
+  form.addEventListener('hidden.bs.modal', () => form.remove());
+  const doRename = async () => {
+    const next = input.value.trim();
+    if (!next || next === old) { modal.hide(); return; }
+    try {
+      const data = await api('/image/rename?root=' + encodeURIComponent(state.root), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ root: state.root, stem: old, new_stem: next }),
+      });
+      toast(`已改名为 ${data.new}`, 'success');
+      if (data.index && data.index.error) {
+        toast('index.tsv 同步失败：' + data.index.error, 'warning');
+      }
+      modal.hide();
+      state.currentStem = data.new;
+      await loadList();
+      await selectFile(data.new);
+      syncImageActionButtons();
+    } catch (e) {
+      toast('改名失败：' + e.message, 'danger');
+    }
+  };
+  okBtn.onclick = doRename;
+  input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') doRename(); });
+  modal.show();
+  input.focus();
+}
+
+/* ------------------------- 批量改名 ------------------------- */
+
+let renamePlan = null;   // 最近一次预览的计划，应用时原样回传
+
+/** 请求预览并把计划渲染进表格。预览不改盘（服务端纯计算）。 */
+async function computeRenamePreview() {
+  const rule = document.getElementById('renameRule').value;
+  const prefix = document.getElementById('renamePrefix').value.trim();
+  const start = document.getElementById('renameStart').value || '1';
+  const pad = document.getElementById('renamePad').value || '4';
+  const filtered = document.getElementById('renameFiltered').checked;
+  const params = new URLSearchParams({
+    root: state.root, rule, prefix, start, pad,
+    scope: filtered ? 'filtered' : 'all',
+  });
+  if (filtered) {
+    const stems = visibleItems().map((i) => i.stem);
+    if (!stems.length) {
+      toast('当前过滤结果为空，没有可改名的条目', 'warning');
+      return;
+    }
+    params.set('stems', stems.join(','));
+  }
+  const hint = document.getElementById('renamePlanHint');
+  hint.textContent = '';
+  hint.classList.remove('text-danger');
+  let data;
+  try {
+    data = await api('/images/rename-plan?' + params.toString());
+  } catch (e) {
+    hint.textContent = '计算失败：' + e.message;
+    hint.classList.add('text-danger');
+    return;
+  }
+  renamePlan = data.plan;
+
+  const body = document.getElementById('renamePlanBody');
+  body.textContent = '';
+  let conflicts = 0, changed = 0;
+  for (const p of data.plan) {
+    const tr = document.createElement('tr');
+    const tdOld = document.createElement('td');
+    tdOld.textContent = p.old_stem;
+    const tdArrow = document.createElement('td');
+    tdArrow.textContent = '→';
+    const tdNew = document.createElement('td');
+    tdNew.textContent = p.new_stem;
+    const tdMark = document.createElement('td');
+    if (p.old_stem === p.new_stem) {
+      tdMark.textContent = '不变';
+      tdMark.className = 'text-muted';
+    } else {
+      changed += 1;
+      if (p.conflict) {
+        conflicts += 1;
+        tr.className = 'rename-conflict';
+        tdMark.textContent = p.conflict;
+        tdMark.className = 'text-danger small';
+      }
+    }
+    tr.append(tdOld, tdArrow, tdNew, tdMark);
+    body.append(tr);
+  }
+  document.getElementById('renamePlanBox').hidden = false;
+  document.getElementById('btnRenameApply').disabled = !changed;
+  hint.textContent = data.plan.length
+    ? `共 ${data.plan.length} 条，其中 ${changed} 条会改名` +
+      (conflicts ? `，${conflicts} 条冲突将被跳过` : '')
+    : '没有条目';
+}
+
+/** 应用计划：回传预览时的 plan；执行前服务端会逐条重校验磁盘现状。 */
+async function applyRenamePlan() {
+  if (!renamePlan || !renamePlan.length) return;
+  const n = renamePlan.filter((p) => !p.conflict && p.old_stem !== p.new_stem).length;
+  if (!confirm(`将重命名 ${n} 个条目（字幕、备份、历史一起改）。继续吗？`)) return;
+  const btn = document.getElementById('btnRenameApply');
+  btn.disabled = true;
+  try {
+    const data = await api('/images/rename-apply?root=' + encodeURIComponent(state.root), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ root: state.root, plan: renamePlan }),
+    });
+    toast(`改名完成：成功 ${data.ok.length}，跳过 ${data.skipped.length}，失败 ${data.failed.length}`,
+          data.failed.length ? 'warning' : 'success');
+    for (const f of data.failed) toast(`${f.old} → ${f.new}：${f.error}`, 'danger');
+    if (data.index && data.index.error) {
+      toast('index.tsv 同步失败：' + data.index.error, 'warning');
+    }
+    if (data.ok.length && data.hint) toast(data.hint, 'info');
+    bootstrap.Modal.getInstance(document.getElementById('renameModal')).hide();
+    renamePlan = null;
+    await loadList();
+    // 当前打开的图可能也改了名：跟到新 stem，别把编辑区留在一个不存在的文件上
+    if (state.currentStem) {
+      const moved = data.ok.find((r) => r.old === state.currentStem);
+      if (moved) {
+        state.currentStem = moved.new;
+        await selectFile(moved.new);
+      }
+    }
+    syncImageActionButtons();
+  } catch (e) {
+    toast('应用失败：' + e.message, 'danger');
+    btn.disabled = false;
+  }
+}
+
+function openRenameModal() {
+  if (!state.root) {
+    toast('请先在「设置」里选择数据集目录', 'warning');
+    return;
+  }
+  // 打开时按「是否正处于过滤」给作用域提示，用户才知道计划会覆盖多少条
+  const hint = document.getElementById('renameScopeHint');
+  const filtered = visibleItems().length !== state.items.length;
+  hint.textContent = filtered
+    ? `当前列表 ${state.items.length} 条中 ${visibleItems().length} 条在过滤结果里`
+    : `共 ${state.items.length} 条`;
+  renamePlan = null;
+  document.getElementById('renamePlanBox').hidden = true;
+  document.getElementById('renamePlanHint').textContent = '';
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('renameModal')).show();
+}
+
+function wireImageManagement() {
+  const uploadInput = document.getElementById('uploadInput');
+  // 「自动编号」勾选项动态建在上传按钮旁，默认关（保留原文件名是常见路径）
+  const autoName = document.createElement('div');
+  autoName.className = 'form-check form-check-inline small ms-1';
+  autoName.style.verticalAlign = 'middle';
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.className = 'form-check-input';
+  cb.id = 'uploadAutoName';
+  const lb = document.createElement('label');
+  lb.className = 'form-check-label';
+  lb.htmlFor = 'uploadAutoName';
+  lb.textContent = '自动编号';
+  lb.title = '勾选后忽略原文件名，按数据集现有编号分配下一个序号';
+  autoName.append(cb, lb);
+  document.getElementById('btnUpload').parentElement.after(autoName);
+
+  document.getElementById('btnUpload').onclick = () => uploadInput.click();
+  uploadInput.addEventListener('change', async () => {
+    const files = Array.from(uploadInput.files || []);
+    uploadInput.value = '';   // 清掉，允许再次选同一批文件
+    await uploadFiles(files);
+    syncImageActionButtons();
+  });
+
+  document.getElementById('btnRenameBatch').onclick = openRenameModal;
+  document.getElementById('btnRenamePreview').onclick = computeRenamePreview;
+  document.getElementById('btnRenameApply').onclick = applyRenamePlan;
+
+  document.getElementById('btnDeleteOne').onclick = openDeleteModal;
+  document.getElementById('btnRenameOne').onclick = openRenameOneModal;
 }

@@ -28,7 +28,7 @@ ComfyUI-caption-dataset/
 ├── __init__.py          # ComfyUI 入口：导出节点 + 挂路由。WEB_DIRECTORY 必须 "./js"
 ├── nodes.py             # 三个节点（ComfyUI 只从包根加载它）
 ├── routes.py  recaption.py  translate.py  localmt.py  localmt_worker.py
-├── history.py  difftext.py  tagdict.py  favorites.py    # 实现模块，都在包根
+├── history.py  difftext.py  tagdict.py  favorites.py  datasets.py    # 实现模块，都在包根
 ├── editor/              # 编辑器网页（由 routes.py 静态提供，不进 WEB_DIRECTORY）
 ├── js/                  # 画布扩展（WEB_DIRECTORY 指向这里）
 ├── data/                # 只读词库 CSV
@@ -777,6 +777,16 @@ curl -s http://127.0.0.1:8188/caption-editor/api/tags/info
   历史上限 50 条，误换难整体回退）暂不做。
   共享缓存会让重复句子不重复计费，但 UI 上没有批量入口。
 - **「只看待标注」筛选**：灯能看出状态，但没有一键过滤。
+- **图片管理还没做的**（2026-11-27 实现：`datasets.py` + `/api/images/*`、`/api/image/*`）：
+  - **批量删除**：一次一张。批量需求出现时再加（预览确认框模式可复用批量改名的）。
+  - **正则改名规则**：只有「前缀+序号补齐」与「顺序重编号」。规则是纯函数
+    （`plan_prefix_renumber` / `plan_renumber`），加一条解析分支即可。
+  - **跨数据集移动/复制**：不在范围内。
+  - 关键约束：删除**只进回收站**（缺 `send2trash` 报 501 不降级硬删）；
+    `index.tsv` **存在才同步**（按 md5 关联行，绝不自动创建，重建是唯一创建入口）；
+    写操作目录必须在 `_writable_root` 白名单（normcase 归一化，比读接口严）；
+    批量改名走**两步搬动**（`.renaming-*` 临时名，交换型 a↔b 不互相覆盖），
+    路径知识仍只在 history.py。
 - ~~**`.bak` 会在数据集目录里堆积**~~ 已解决（2026-11-26）：备份改到
   `<dataset>/.caption_bak/`，点开头，训练脚本的 `*.txt` 扫不到；旧文件在首次保存/
   列表/还原时自动迁移过去。仍需注意：**没有「清理全部备份」入口**，只能逐个还原。

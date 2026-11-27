@@ -74,6 +74,14 @@
             <button class="btn btn-outline-secondary" id="btnThumbToggle"
                     title="切换缩略图/列表视图">▦</button>
           </div>
+          <!-- 数据集图片管理入口：上传 + 批量改名。都是写操作，只对配置里的目录生效。 -->
+          <div class="btn-group btn-group-sm mt-1" role="group">
+            <button class="btn btn-outline-secondary" id="btnUpload"
+                    title="向当前数据集上传图片">⬆ 上传</button>
+            <button class="btn btn-outline-secondary" id="btnRenameBatch"
+                    title="批量重命名（前缀/重新编号，先预览后应用）">✏ 重命名…</button>
+          </div>
+          <input type="file" id="uploadInput" accept=".png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff,.gif" multiple hidden>
           <div class="file-filter-hint" id="fileFilterHint"></div>
         </div>
 
@@ -92,6 +100,12 @@
           <!-- 定位当前这张图：在资源管理器里选中它，改文件名/对比同名字幕都用得上 -->
           <button class="btn btn-sm btn-outline-secondary" id="btnRevealImage"
                   title="在资源管理器里定位这张图" disabled>📂</button>
+          <!-- 单张改名 / 删除：作用于当前打开的这张图，与 btnRevealImage 同一作用域。
+               改名同步搬走字幕/备份/历史，删除进回收站，都可在确认框里看到文件清单。 -->
+          <button class="btn btn-sm btn-outline-secondary" id="btnRenameOne"
+                  title="重命名这张图（字幕/备份/历史一起改名）" disabled>✏️</button>
+          <button class="btn btn-sm btn-outline-secondary" id="btnDeleteOne"
+                  title="删除这张图（连字幕、备份、历史一起进回收站）" disabled>🗑</button>
           <!-- 放大镜：开关 + 倍率。倍率控件放在这张固定表头里，
                不能放进悬浮面板——面板会随光标翻边，按钮会跑，点不中 -->
           <button class="btn btn-sm btn-outline-secondary btn-mag" id="btnMag"
@@ -588,6 +602,84 @@
 </div>
 
 <div class="toast-container position-fixed bottom-0 end-0 p-3" id="toastBox"></div>
+
+<!-- 批量改名：规则参数 → 预览计划 → 应用。预览与应用分两步，应用前必须先看到计划。 -->
+<div class="modal fade" id="renameModal" tabindex="-1">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header py-2">
+        <h6 class="modal-title">批量重命名</h6>
+        <small class="text-muted ms-2" id="renameScopeHint"></small>
+        <button type="button" class="btn-close ms-auto" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body py-2">
+        <div class="row g-2 align-items-end mb-2">
+          <div class="col-auto">
+            <label class="form-label small mb-0">规则</label>
+            <select class="form-select form-select-sm" id="renameRule">
+              <option value="prefix">统一前缀 + 序号补齐</option>
+              <option value="renumber">按顺序重新编号</option>
+            </select>
+          </div>
+          <div class="col-auto">
+            <label class="form-label small mb-0">前缀</label>
+            <input type="text" class="form-control form-control-sm" id="renamePrefix"
+                   placeholder="如 cat_" spellcheck="false">
+          </div>
+          <div class="col-auto">
+            <label class="form-label small mb-0">起始号</label>
+            <input type="number" class="form-control form-control-sm" id="renameStart"
+                   value="1" min="0" style="width:5.5rem">
+          </div>
+          <div class="col-auto">
+            <label class="form-label small mb-0">补零位数</label>
+            <input type="number" class="form-control form-control-sm" id="renamePad"
+                   value="4" min="1" max="12" style="width:5.5rem">
+          </div>
+          <div class="col-auto form-check mb-1 ms-2">
+            <input class="form-check-input" type="checkbox" id="renameFiltered">
+            <label class="form-check-label small" for="renameFiltered">只改当前过滤结果</label>
+          </div>
+          <div class="col-auto ms-auto">
+            <button class="btn btn-sm btn-outline-primary" id="btnRenamePreview">计算预览</button>
+          </div>
+        </div>
+        <div class="form-text mb-2" id="renamePlanHint"></div>
+        <div id="renamePlanBox" hidden>
+          <div class="table-responsive rename-plan-box mb-2">
+            <table class="table table-sm table-striped rename-plan-table mb-0">
+              <thead><tr><th>原文件名</th><th></th><th>新文件名</th><th></th></tr></thead>
+              <tbody id="renamePlanBody"></tbody>
+            </table>
+          </div>
+          <button class="btn btn-sm btn-primary" id="btnRenameApply" disabled>应用</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 删除确认：列出会被移进回收站的所有文件。Electron 下 window.prompt 返回 null，
+     确认一律走 modal（AGENTS.md §6.6）。 -->
+<div class="modal fade" id="deleteModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header py-2">
+        <h6 class="modal-title">删除图片</h6>
+        <button type="button" class="btn-close ms-auto" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body py-2">
+        <p class="small mb-2">以下文件将移入系统回收站（可在回收站还原）：</p>
+        <ul class="small ps-3" id="deleteFileList"></ul>
+        <div class="form-text">删除后数据集目录里不再保留这些文件。</div>
+      </div>
+      <div class="modal-footer py-1">
+        <button class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">取消</button>
+        <button class="btn btn-sm btn-danger" id="btnDeleteConfirm">移入回收站</button>
+      </div>
+    </div>
+  </div>
+</div>
 
 <script src="/caption-editor/web/vendor/bootstrap.bundle.min.js"></script>
 <!-- core.js 必须排在 app.js 前面：两者都是普通脚本，共享全局作用域，

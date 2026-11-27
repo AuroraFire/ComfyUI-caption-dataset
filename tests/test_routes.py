@@ -1367,6 +1367,43 @@ try:
     st, body, err = call(routes.api_history_overview, FakeRequest(query={}))
     check("缺 root 400", st == 400, f"{st} {body}")
 
+    print("\n16. 图片管理接口（写操作白名单）")
+
+    # 写操作（上传/删除/批量移动）比读接口多一道闸：目录必须在配置白名单里。
+    # 判据与 api_reveal 相同（normcase 归一化），大小写与斜杠方向差异不误判。
+    wm_dir = os.path.join(tmp, "writable_root")
+    os.makedirs(wm_dir, exist_ok=True)
+    outside_dir = os.path.join(tmp, "not_listed")
+    os.makedirs(outside_dir, exist_ok=True)
+    routes.CONFIG_FILE = os.path.join(tmp, "wm_config.json")
+    with open(routes.CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump({"root": wm_dir, "recent_roots": [wm_dir]}, f)
+
+    class QReq:
+        def __init__(self, query):
+            self.query = query
+            self.match_info = {}
+
+    def wr_ok(root_dir):
+        """_writable_root 成功时返回路径字符串，call() 无法 json.loads——
+        只断言「不抛」；被拒时返回 (403, ...)。"""
+        try:
+            routes._writable_root(QReq({"root": root_dir}))
+            return (200, None, None)
+        except Exception as e:  # noqa: BLE001
+            return (getattr(e, "status", 500), str(e), type(e).__name__)
+
+    st, body, err = wr_ok(wm_dir)
+    check("写白名单内放行", st == 200, f"{st} {err}")
+
+    st, body, err = wr_ok(outside_dir)
+    check("写白名单外被拒 403", st == 403, f"{st} {body}")
+
+    # Windows 下大小写 / 斜杠方向差异是同一个目录
+    if os.name == "nt":
+        st, body, err = wr_ok(wm_dir.upper().replace("\\", "/"))
+        check("大小写斜杠归一化放行", st == 200, f"{st} {err}")
+
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

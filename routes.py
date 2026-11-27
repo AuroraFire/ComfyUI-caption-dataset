@@ -31,6 +31,7 @@ from . import tagdict as td
 from . import history as hist
 from . import difftext as dt
 from . import favorites as fav
+from . import datasets as ds
 from .nodes import IMAGE_EXTS
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -188,6 +189,31 @@ def _dataset_root(request) -> str:
     if not os.path.isdir(root):
         raise web.HTTPNotFound(text=f"目录不存在: {root}")
     return root
+
+
+def _writable_root(request) -> str:
+    """Dataset folder for *write* operations: existence AND config whitelist.
+
+    读接口只校验目录存在 + 三层路径防线；写操作（上传/删除/批量移动）是新攻击面，
+    额外要求目标目录在配置白名单里——判据与 api_reveal 相同（normcase 归一化，
+    大小写与斜杠方向差异不误判）。读不收紧是有意的：临时看一个新目录不该先去
+    设置页加配置，而往磁盘写东西必须先声明过这个目录归你管。
+    """
+    root = _dataset_root(request)
+    cfg = _load_config()
+    allowed = [cfg.get("root") or ""] + list(cfg.get("recent_roots") or [])
+    allowed_norm = {os.path.normcase(os.path.abspath(p)) for p in allowed if p}
+    if os.path.normcase(root) not in allowed_norm:
+        raise web.HTTPForbidden(text="写操作只允许作用于配置里的数据集目录")
+    return root
+
+
+async def _json_body(request) -> dict:
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        raise web.HTTPBadRequest(text="请求体不是 JSON")
+    return body if isinstance(body, dict) else {}
 
 
 def _caption_stem(name: str) -> str:
@@ -1803,6 +1829,190 @@ async def api_recaption_prompts_save(request):
                               "has_custom": bool(overrides)})
 
 
+# --------------------------------------------------------------------------- #
+# 数据集图片管理：增 / 删 / 改名 / 索引
+#
+# 全部走 _writable_root 白名单 + datasets.py 的实现。设计要点见
+# openspec/changes/dataset-image-management/design.md：
+#   - 删除只进回收站，缺 send2trash 报错不降级
+#   - index.tsv 存在才同步，md5 关联，绝不自动创建
+#   - 批量改名 = GET 预览（不改盘）+ POST 应用（两步搬动）
+# --------------------------------------------------------------------------- #
+
+def _sync_or_500(root: str, stems: list[str]) -> dict | None:
+    """索引同步失败不回滚文件操作，但要如实告诉前端。"""
+    try:
+        return ds.sync_index(root, stems)
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e)}
+
+
+async def api_image_add(request):
+    """multipart 上传，逐文件处理逐文件报结果。"""
+    root = _writable_root(request)
+    reader = await request.multipart()
+    auto_name = False
+    overwrite = False
+    results = []
+    while True:
+        part = await reader.next()
+        if part is None:
+            break
+        if part.name == "auto_name":
+            auto_name = (await part.text()).strip() in ("1", "true", "on")
+            continue
+        if part.name == "overwrite":
+            overwrite = (await part.text()).strip() in ("1", "true", "on")
+            continue
+        if part.name != "files":
+            continue
+        filename = part.filename or ""
+        data = await part.read(decode=False)
+        if not data:
+            results.append({"file": filename, "ok": False, "error": "空文件"})
+            continue
+        try:
+            info = ds.add_image(root, filename, data,
+                                auto_name=auto_name, overwrite=overwrite)
+            results.append({"file": filename, "ok": True, **info})
+        except ds.DatasetError as e:
+            results.append({"file": filename, "ok": False, "error": str(e)})
+
+    added = [r["stem"] for r in results if r.get("ok")]
+    index = _sync_or_500(root, added) if added else None
+    return web.json_response({"ok": any(r.get("ok") for r in results),
+                              "results": results, "index": index})
+
+
+async def api_image_delete(request):
+    body = await _json_body(request)
+    root = os.path.abspath(str(body.get("root") or ""))
+    if not os.path.isdir(root):
+        raise web.HTTPBadRequest(text="目录无效")
+    stem = os.path.basename(str(body.get("stem") or ""))
+    if not stem:
+        raise web.HTTPBadRequest(text="缺少 stem")
+    _writable_root_of(root)
+
+    # 图片定位交给 datasets.delete_stem（枚举匹配，不用请求名拼路径）。
+    try:
+        files = ds.delete_stem(root, stem)
+    except ds.DatasetError as e:
+        # 缺 send2trash 等硬失败：501，明确文案，磁盘不动。
+        raise web.HTTPNotImplemented(text=str(e))
+    index = _sync_or_500(root, [stem])
+    return web.json_response({"ok": True, "stem": stem, "files": files,
+                              "index": index})
+
+
+def _writable_root_of(root: str) -> str:
+    """同 _writable_root，但吃已解析的目录（body 传 root 的接口用）。"""
+    cfg = _load_config()
+    allowed = [cfg.get("root") or ""] + list(cfg.get("recent_roots") or [])
+    allowed_norm = {os.path.normcase(os.path.abspath(p)) for p in allowed if p}
+    if os.path.normcase(root) not in allowed_norm:
+        raise web.HTTPForbidden(text="写操作只允许作用于配置里的数据集目录")
+    return root
+
+
+async def api_image_rename(request):
+    body = await _json_body(request)
+    root = os.path.abspath(str(body.get("root") or ""))
+    if not os.path.isdir(root):
+        raise web.HTTPBadRequest(text="目录无效")
+    old = os.path.basename(str(body.get("stem") or ""))
+    new = str(body.get("new_stem") or "")
+    if not old or not new.strip():
+        raise web.HTTPBadRequest(text="缺少 stem 或 new_stem")
+    _writable_root_of(root)
+
+    try:
+        result = ds.rename_stem(root, old, new)
+    except ds.DatasetError as e:
+        raise web.HTTPBadRequest(text=str(e))
+    index = _sync_or_500(root, [result["new"]])
+    return web.json_response({"ok": True, **result, "index": index})
+
+
+async def api_rename_plan(request):
+    """批量改名预览：纯计算，不改盘。"""
+    root = _dataset_root(request)
+    rule = (request.query.get("rule") or "").strip()
+    prefix = request.query.get("prefix") or ""
+    try:
+        start = int(request.query.get("start") or "1")
+        pad = int(request.query.get("pad") or "4")
+    except ValueError:
+        raise web.HTTPBadRequest(text="start / pad 必须是整数")
+
+    items = _pair(root)
+    scope = (request.query.get("scope") or "all").strip()
+    if scope == "filtered":
+        # 前端传当前过滤命中的 stems，只对这些条目出计划。
+        wanted = set((request.query.get("stems") or "").split(","))
+        stems = [it["stem"] for it in items if it["stem"] in wanted]
+    else:
+        stems = [it["stem"] for it in items]
+
+    try:
+        if rule == "prefix":
+            plan = ds.plan_prefix_renumber(stems, prefix=prefix, start=start, pad=pad)
+        elif rule == "renumber":
+            plan = ds.plan_renumber(stems, prefix=prefix, start=start, pad=pad)
+        else:
+            raise web.HTTPBadRequest(text="rule 必须是 prefix 或 renumber")
+    except ds.DatasetError as e:
+        raise web.HTTPBadRequest(text=str(e))
+    return web.json_response({"ok": True, "plan": plan,
+                              "existing": [it["stem"] for it in items]})
+
+
+async def api_rename_apply(request):
+    body = await _json_body(request)
+    root = os.path.abspath(str(body.get("root") or ""))
+    if not os.path.isdir(root):
+        raise web.HTTPBadRequest(text="目录无效")
+    _writable_root_of(root)
+    plan = body.get("plan")
+    if not isinstance(plan, list) or not plan:
+        raise web.HTTPBadRequest(text="缺少 plan")
+
+    cleaned = []
+    for p in plan:
+        if not isinstance(p, dict):
+            continue
+        try:
+            old = os.path.basename(str(p.get("old_stem") or ""))
+            new = ds.sanitize_stem(str(p.get("new_stem") or ""))
+        except ds.DatasetError:
+            continue
+        if old:
+            cleaned.append({"old_stem": old, "new_stem": new,
+                            "conflict": str(p.get("conflict") or "")})
+
+    try:
+        result = ds.apply_rename_plan(root, cleaned)
+    except ds.DatasetError as e:
+        raise web.HTTPBadRequest(text=str(e))
+    touched = [r["new"] for r in result["ok"]]
+    index = _sync_or_500(root, touched) if touched else None
+    return web.json_response({"ok": True, **result, "index": index,
+                              "hint": "批量改名后缩略图缓存会留孤儿，可在设置页清理一次"})
+
+
+async def api_index_rebuild(request):
+    body = await _json_body(request)
+    root = os.path.abspath(str(body.get("root") or ""))
+    if not os.path.isdir(root):
+        raise web.HTTPBadRequest(text="目录无效")
+    _writable_root_of(root)
+    try:
+        result = ds.rebuild_index(root)
+    except ds.DatasetError as e:
+        raise web.HTTPInternalServerError(text=str(e))
+    return web.json_response({"ok": True, **result})
+
+
 ROUTES = [
     ("GET", "/caption-editor", page),
     ("GET", "/caption-editor/manage", page_manage),
@@ -1856,6 +2066,13 @@ ROUTES = [
     # 重新描述提示词：个性化覆盖（设置弹窗里改，子进程每次启动重读）
     ("GET", "/caption-editor/api/recaption/prompts", api_recaption_prompts_get),
     ("POST", "/caption-editor/api/recaption/prompts", api_recaption_prompts_save),
+    # 数据集图片管理：全部写操作走 _writable_root 白名单
+    ("POST", "/caption-editor/api/images/add", api_image_add),
+    ("POST", "/caption-editor/api/image/delete", api_image_delete),
+    ("POST", "/caption-editor/api/image/rename", api_image_rename),
+    ("GET", "/caption-editor/api/images/rename-plan", api_rename_plan),
+    ("POST", "/caption-editor/api/images/rename-apply", api_rename_apply),
+    ("POST", "/caption-editor/api/index/rebuild", api_index_rebuild),
 ]
 
 
