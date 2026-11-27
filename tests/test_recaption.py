@@ -209,6 +209,102 @@ try:
           and rec._is_fragment("The lighting is soft.") is False,
           "空壳判定不对")
 
+    # 完整性闸门 _looks_broken：清洗链删词必然留残骸，所有定点补丁都过一遍之后
+    # 仍是残句的，整句丢弃，不写进训练数据。
+    # 2026-11-27 在 177 张真实字幕上量化：520 句里 19 句真残（3.7%）。
+    # 判据设计原则是**只捉无争议的**——误捉（删掉好句子）比漏捉伤害更大。
+    print("   完整性闸门 _looks_broken")
+    truly_broken = [
+        # 裸系动词开头（主语被 INTERPRETIVE 删掉）
+        "is one of satisfaction, with the character appearing relaxed.",
+        "is highly sexual and explicit, capturing a moment of connection.",
+        # 句末悬空连接词/介词
+        "her eyes are closed in.",
+        "she appears to be in a state of.",
+        "the girls lost in the throes of.",
+        # 逗号直接接句号
+        "her face is flushed with a deep blush,.",
+        "trail of fluid leading from the vagina,.",
+        # 悬空 and 后接逗号
+        "It is one of intense passion and, captured in a detailed illustration.",
+        # 及物动词后直接连词（宾语被删）
+        "Their faces show, and their bodies are tense.",
+        # 空壳
+        "They are.",
+        "Their faces show.",
+    ]
+    for s in truly_broken:
+        check(f"判为残句: {s[:34]}", rec._looks_broken(s) is True, repr(s))
+
+    # 这些**不能**被判残 —— 都是 177 张里真实存在的正常句子，
+    # 或者 v1 审计里踩过的误报形态。
+    must_pass = [
+        # 纯 tag 行：逗号分隔的短块，没有句法，任何残句检查都不适用。
+        # v1 用 [,;]\\s*[.!?] 判逗号句号时，把 tag 里的 "?, " 误判成残句，
+        # 差点让整个 tag 文件被清空。这是必须守住的反例。
+        "dagasi, 1girl, long hair, blush, open mouth, ?, parted lips, @ @",
+        ", ".join(["tag_a", "tag_b", "tag_c", "tag_d", "tag_e", "tag_f"]),
+        # 以 around / in 结尾但完全合法的句子（v1 的 around/in 规则误伤）
+        "she turns around.",
+        "caught mid-walk-in.",
+        # 正常散文
+        "A furry female character lying on her side on a tiled floor.",
+        "In the background, there is a small snail on the tiled floor.",
+        "The background is a simple gradient of pink and purple hues.",
+        "Vanilla sits next to her, blushing deeply.",
+        "Their faces show droplets of sweat, and their bodies are tense.",
+        "The lighting is soft and warm.",
+        "It is one of intense passion, captured in a high-resolution illustration.",
+        "She is holding the large penis with one hand while her tongue is out.",
+    ]
+    for s in must_pass:
+        check(f"不判为残句: {s[:34]}", rec._looks_broken(s) is False, repr(s))
+
+    # 端到端：残骸来源句经过完整清洗后，输出里不应再有残句
+    residue_sources = [
+        "The overall atmosphere is one of intense passion and pleasure, captured "
+        "in a high-resolution illustration.",
+        "Her mouth is open, and she appears to be in a state of ecstasy, with her "
+        "eyes half closed and her tongue out.",
+        "They are blushing intensely, with sweat droplets on their faces, a state "
+        "of pleasure, and their eyes are closed.",
+        "She has a deep blush, and her eyes are closed in, and her mouth is open.",
+    ]
+    residue_prefix = (
+        "A female character with pink hair and animal ears lies on a tiled floor. "
+        "She wears a dark collar with a small bell, and her long tail curls behind "
+        "her. The background is a simple gradient of purple hues.")
+    for src in residue_sources:
+        got = rec.process(residue_prefix + " " + src, keep_paragraphs=False)
+        leftover = [x for x in re.split(r"(?<=[.!?])\s+", got)
+                    if x.strip() and rec._looks_broken(x)]
+        check(f"清洗后无残句: {src[:30]}", not leftover, repr(leftover))
+
+    # 这些用例**只有闸门能拦**（前面的补丁都不管）：输入本身就是残句，
+    # 好句必须原样留下。禁用闸门时这几条会一起变红。
+    gate_only = [
+        # (输入残句, 必须留下的好句片段, 必须消失的残句片段)
+        ("Her eyes are closed in.", "The lighting is soft", "closed in."),
+        ("Their faces show.", "She blushes", "faces show."),
+        ("The mood is.", "Two girls lie together", "mood is."),
+    ]
+    for broken_src, must_keep, must_drop in gate_only:
+        # 注意拼接要有空格：少了空格两句会粘成
+        # "purple hues.Their faces show."，$ 锚点匹配不到句尾，用例就失效了。
+        got = rec.process(residue_prefix + " " + broken_src + " " + must_keep + ".",
+                          keep_paragraphs=False)
+        check(f"闸门丢弃残句: {broken_src}", must_drop not in got, repr(got[-120:]))
+        check(f"闸门保留好句: {must_keep}", must_keep in got, repr(got[-120:]))
+
+    # 合法以 around / in 收尾的句子不能因为闸门而丢
+    for ok_src, keep in [
+        ("She turns around.", "turns around"),
+        ("A deer girl stands frozen, caught mid-walk-in.", "mid-walk-in"),
+    ]:
+        got = rec.process(residue_prefix + " " + ok_src + " Her tail wags softly.",
+                          keep_paragraphs=False)
+        check(f"闸门不误删合法句: {keep}", keep in got, repr(got[-120:]))
+
 
     # 一致性锁定：recaption.py 的清洗链必须和 ComfyUI-caption-clean 的 process()
     # 逐字输出一致，防止将来两边漂移（这是第二份实现，只能靠测试钉住）。

@@ -385,6 +385,109 @@ def _starts_with_bare_verb(s: str) -> bool:
     return bool(re.match(r"^\s*(is|are|was|were|has|have)\b", s))
 
 
+# --------------------------------------------------------------------------- #
+# 句子完整性校验
+#
+# 清洗链靠「删词」达到目的（删评价词、删框架句），而删词必然会制造语法残骸。
+# 前面几处 _repair_broken_clause / prepend_missing_subject 是**定点补丁**，
+# 只能修已经想到的形态；这个 _looks_broken 是**兜底闸门**：洗完还残的句子
+# 整句丢掉，而不是交给用户。
+#
+# 判据设计原则：**只捉无争议的错**。宁可漏捉（留一句略有瑕疵的），
+# 也不要误捉（把好句子整句删掉，白白丢信息）。
+#
+# 2026-11-27 在 177 张真实字幕上量化过：修复前 520 句里 19 句真残（3.7%），
+# 另有 2 句误报（纯 tag 行里的 "?, " 被当成逗号句号）——误报的教训是
+# **必须先排除 tag 行**，tag 行本来就是一整行逗号分隔，不存在句法。
+# --------------------------------------------------------------------------- #
+
+# 句末悬空的连接词/介词："...eyes are closed in." / "...a state of."
+# 两种必须区分的情况：
+#   "her eyes are closed in."     ← 悬空，要捉
+#   "caught mid-walk-in."         ← 连字符词的一部分，不是悬空
+# 所以用 (?<![\w-]) 要求前面不是词字符也不是连字符。
+# "around"/"through"/"inside" 不在名单里——它们可以合法收尾（"she turns around."），
+# v1 审计的误报就是这么来的。
+_ORPHAN_TAIL = re.compile(
+    r"(?<![\w-])(?:and|or|of|with|for|between|in|at|on)\s*[.!?]\s*$",
+    re.I,
+)
+
+# 同类但出现在句中："...eyes are closed in, and her mouth is open."
+# 悬空介词后面没有宾语，直接接 ", and" 继续下一个分句。
+# 同样要排除连字符词（"mid-walk-in, and ..." 里 in 是 walk-in 的一部分）。
+_ORPHAN_TAIL_MID = re.compile(
+    r"(?<![\w-])(?:and|or|of|with|for|between|in|at|on)\s*,\s*"
+    r"(?:and|or|but|while|with)\b",
+    re.I,
+)
+
+# 逗号/分号直接顶到句号："...deep blush,." / "...from the vagina,."
+_COMMA_STOP = re.compile(r"[,;]\s*[.!?]\s*$")
+
+# 「of/and 后直接接逗号再续」："...one of intense passion and, captured in..."
+_ORPHAN_CONJ_COMMA = re.compile(r"\b(?:of|and|or|with)\s*,\s+\S")
+
+# 空壳：主语 + 系动词但没有表语。"They are." / "Their faces show."
+_EMPTY_SHELL = re.compile(
+    r"^(?:the\s+|a\s+|an\s+|his\s+|her\s+|its\s+|their\s+|this\s+|that\s+)?"
+    r"[\w'-]{0,20}(?:\s+[\w'-]{1,15}){0,2}\s+"
+    r"(?:is|are|was|were|has|have|shows?|showing|lies|sits|stands|wears|holds)"
+    r"\s*[.!?]?\s*$",
+    re.I,
+)
+
+# 及物动词后面直接接连词/逗号，说明宾语被删掉了：
+#   "Their faces show, and their bodies are tense."   ← show 少了宾语
+#   "Their faces show droplets of sweat, and ..."     ← 正常，不命中
+_VERB_MISSING_OBJECT = re.compile(
+    r"\b(?:shows?|showing|exhibits?|reveals?|displays?|features?|depicts?)\s*,\s*"
+    r"(?:and|or|but|while|with)\b",
+    re.I,
+)
+
+
+def _looks_like_tag_line(s: str) -> bool:
+    """整行是 Danbooru tag 堆砌（逗号分隔的短块），不是散文。
+
+    判据和前端 core.js:looksLikeTags 一致：逗号块 ≥5 个且短块（≤4 词）占 80% 以上。
+    tag 行没有句法，任何「残缺」检查对它都没意义 —— v1 审计里
+    "dagasi, 1girl, ..., ?, parted lips, @ @" 就是被 "?, " 误判成逗号句号的。
+    """
+    blocks = [b.strip() for b in s.split(",") if b.strip()]
+    if len(blocks) < 5:
+        return False
+    short = sum(1 for b in blocks if len(b.split()) <= 4)
+    return short / len(blocks) >= 0.8
+
+
+def _looks_broken(s: str) -> bool:
+    """这句话洗完之后还残留语法残骸吗？True = 该整句丢弃。
+
+    只判无争议的四种形态，且 tag 行一律放行。
+    """
+    t = s.strip()
+    if not t:
+        return True
+    if _looks_like_tag_line(t):
+        return False                      # tag 行没有句法，不适用
+    if re.match(r"^(?:is|are|was|were)\b", t):
+        return True                       # 裸系动词开头
+    if _ORPHAN_TAIL.search(t):
+        return True                       # 句末悬空连接词/介词
+    if _ORPHAN_TAIL_MID.search(t):
+        return True                       # 句中悬空介词后接 ", and"
+    if _COMMA_STOP.search(t):
+        return True                       # 逗号直接接句号
+    if _ORPHAN_CONJ_COMMA.search(t):
+        return True                       # of/and 后接逗号再续
+    if _VERB_MISSING_OBJECT.search(t):
+        return True                       # 及物动词后直接逗号，宾语丢了
+    if _EMPTY_SHELL.match(t):
+        return True                       # 有主语有系动词但没表语
+    return False
+
+
 def prepend_missing_subject(s: str) -> str:
     """Fix a sentence that opens on a bare be-verb with no subject.
 
@@ -426,16 +529,20 @@ def trim_interpretation(text: str, keep_paragraphs: bool = False) -> str:
                 # 删除**之后**才出现的缺失，所以这里必须再补一次。
                 salvaged = prepend_missing_subject(salvaged)
                 is_subject_line = idx == 0 and sidx == 0 and not kept and not survivors
-                # 补完仍是裸系动词（或只剩 "It is" 之类的空壳）就不要 salvage，
-                # 退回整句 —— 宁可留一句带评价词的话，也不要交出一句没有主语的。
-                if _starts_with_bare_verb(salvaged):
-                    if is_subject_line:
+                # 兜底闸门：补主语、修残句都做过之后仍然残缺的，整句丢弃。
+                # 这是最后一关，拦的是「前面所有定点补丁都没预见到」的新形态。
+                # 宁可少一句描述，也不要把 "a state of." 这种残骸写进训练数据。
+                if _looks_broken(salvaged):
+                    if is_subject_line and not _looks_broken(s):
                         survivors.append(s)
                     continue
                 if len(salvaged.split()) >= 6 and not _is_fragment(salvaged):
                     survivors.append(salvaged)
                 elif is_subject_line:
                     survivors.append(s)
+                continue
+            # 没命中评价词、但那句话本身就已经残了（模型原始输出就缺胳膊少腿）
+            if _looks_broken(s):
                 continue
             if any(_is_duplicate(s, k) for k in kept):
                 continue
