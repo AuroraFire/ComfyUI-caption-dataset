@@ -304,6 +304,27 @@ body {
   align-items: flex-start;
   justify-content: center;
   background: var(--ce-image-bg);
+  /* 卡片是 flex-column（为了让底部定位按钮贴下缘），这里吃掉剩余高度。
+     窄屏卡片高度由内容决定时，flex:1 退化为 auto，无副作用。 */
+  flex: 1 1 auto;
+  min-height: 0;   /* 不加这条，overflow:auto 的 flex 子项在小视口里撑破容器 */
+}
+
+/* 图片下方的操作区：放「定位到列表」。图片竖向靠上，这块本来是空白，
+   正好当回程入口——不用去左上角找按钮。 */
+.image-actions {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: center;
+  gap: .4rem;
+  padding: .35rem .4rem;
+  border-top: 1px solid var(--ce-border);
+}
+
+/* 尺寸交给 .btn-sm 统一管，这里不碰 --bs-btn-* 变量（AGENTS.md §6.2：
+   自己压 padding 会让同排按钮高矮差一倍）。只把次要文字色对齐主题。 */
+.image-actions .btn {
+  color: var(--ce-zh-text);
 }
 
 .image-pane img {

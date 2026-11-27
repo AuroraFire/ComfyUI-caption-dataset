@@ -4634,6 +4634,14 @@ function bindEvents() {
       openFindDialog();
       return;
     }
+    // Ctrl+L：把左栏列表滚到当前图那一条（「定位到列表」的快捷键）。
+    // 浏览器里 Ctrl+L 是聚焦地址栏，但这是 Electron 浮层、没有地址栏；
+    // 页面内的输入框也不抢这个组合（全局 handler 在 document 上且 preventDefault）。
+    if ((ev.key === 'l' || ev.key === 'L') && !ev.shiftKey) {
+      ev.preventDefault();
+      locateCurrentInList();
+      return;
+    }
     if (ev.altKey && (ev.key === 'd' || ev.key === 'D')) {
       ev.preventDefault();
       toggleTheme();
@@ -4733,11 +4741,51 @@ function currentImageItem() {
   return state.items.find((i) => i.stem === state.currentStem) || null;
 }
 
-/** 单张操作按钮（✏️/🗑）跟随选中态置灰。 */
+/** 单张操作按钮（✏️/🗑/⌖）跟随选中态置灰。 */
 function syncImageActionButtons() {
   const has = !!currentImageItem();
   document.getElementById('btnRenameOne').disabled = !has;
   document.getElementById('btnDeleteOne').disabled = !has;
+  // 「定位到列表」复用同一判据，避免出现三个按钮亮着一个灰着的不一致。
+  document.getElementById('btnLocateCurrent').disabled = !has;
+}
+
+/** 把左栏列表滚到当前正在显示的图那一条，并居中。
+ *
+ * 为什么必须清搜索过滤：可见条目由 visibleItems() 过滤得出，当前图若不含
+ * 搜索词，DOM 里根本没有那一行——滚无可滚。报"被过滤了"再让用户自己清
+ * 是死路：点这个按钮的意思就是"我要看完整列表里的它"。
+ *
+ * 用遍历比对 dataset.stem 而不是 CSS 属性选择器：stem 可能含引号、括号等
+ * 需要转义的字符，遍历没有转义问题（与 highlightCurrentFile 同一写法）。
+ */
+function locateCurrentInList() {
+  if (!state.currentStem) return;
+
+  // 清过滤：四个 search 字段 + 搜索框 + 作废在途请求，然后重渲染完整列表。
+  if (state.fileQuery.trim()) {
+    state.fileQuery = '';
+    state.searchHits = null;
+    state.searchByStem = null;
+    state.searchMeta = null;
+    state.searchSeq += 1;
+    const box = document.getElementById('fileSearch');
+    if (box) box.value = '';
+    renderFileList();
+  }
+
+  const rows = document.querySelectorAll('#fileList .list-group-item');
+  let target = null;
+  for (const el of rows) {
+    if (el.dataset.stem === state.currentStem) { target = el; break; }
+  }
+  if (!target) {
+    // 理论上不可达（当前条目一定在完整列表里），留一句免得静默失败。
+    toast('列表里找不到当前图，试试刷新', 'warning');
+    return;
+  }
+  // center 而不是 nearest：定位的语义是"看它和上下文"，nearest 只露一条缝。
+  target.scrollIntoView({ block: 'center', behavior: 'smooth' });
 }
 
 /** 上传：file input → multipart POST。逐文件结果逐条报，一个失败不掩盖其余。 */
@@ -5044,4 +5092,5 @@ function wireImageManagement() {
 
   document.getElementById('btnDeleteOne').onclick = openDeleteModal;
   document.getElementById('btnRenameOne').onclick = openRenameOneModal;
+  document.getElementById('btnLocateCurrent').onclick = locateCurrentInList;
 }

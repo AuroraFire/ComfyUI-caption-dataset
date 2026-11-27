@@ -652,6 +652,19 @@ ComfyUI 会把 `WEB_DIRECTORY` 下**每个 `*.js`** 注入前端执行。所以�
 `grid-auto-rows: auto` 算不对（实测行间距 25px 而内容 99px，相邻行重叠）。
 `grid-auto-rows: 140px` 是实测拐点。
 
+### 6.5.1 给 `overflow:auto` 的 flex 子项加 `min-height: 0`
+
+图片卡片为了让底部操作区（「定位到列表」）贴下缘，改成了 `d-flex flex-column`，
+`#imagePane` 给 `flex: 1 1 auto` 吃剩余高度。**只写 flex 不够**：flex 子项的
+`min-height` 默认是 `auto`（内容高度），小视口下它会拒绝收缩、把 footer 顶出容器。
+必须补 `min-height: 0`，`overflow: auto` 才真的在容器内滚动。
+
+验证方式不是看截图：`getBoundingClientRect()` 比 `pane.bottom` 与 `actions.top`，
+大图时还要看 `scrollHeight > clientHeight` 确认真的在滚而不是撑开了卡片。
+
+**放按钮不要放进 `overflow:auto` 的容器内部**：会随内容一起滚走，大图时点不到。
+正确做法是放在 `.card-body` 之后的独立 footer，`flex: 0 0 auto`。
+
 ### 6.6 Electron 环境限制
 
 - `window.prompt()` 直接返回 null（表现为「点了没反应」）→ 一律用 Bootstrap 弹窗

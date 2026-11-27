@@ -1110,6 +1110,58 @@ setImmediate(() => {
   check('空态说明为何为空',
     emptyOv.text.includes('还没有任何保存记录'), emptyOv.text);
 
+  /* ---------------------------------------------------------------- */
+  console.log('\n25. 定位到列表（locateCurrentInList）');
+
+  // 纯前端交互，守三件事：函数存在、置灰判据复用、清过滤把四个搜索字段都清掉。
+  check('locateCurrentInList 存在', typeof get('locateCurrentInList') === 'function');
+  check('syncImageActionButtons 存在', typeof get('syncImageActionButtons') === 'function');
+
+  // 按钮置灰：无选中 → disabled；有选中 → 可用。
+  // documentStub 的 getElementById 按需造元素，所以直接读属性。
+  vm.runInContext(`
+    state.currentStem = '';
+    state.items = [];
+    syncImageActionButtons();
+  `, sandbox);
+  check('无选中时定位按钮置灰',
+    vm.runInContext("document.getElementById('btnLocateCurrent').disabled === true", sandbox));
+  check('无选中时改名按钮置灰',
+    vm.runInContext("document.getElementById('btnRenameOne').disabled === true", sandbox));
+
+  vm.runInContext(`
+    state.items = [{ stem: 'a', image: 'a.png' }];
+    state.currentStem = 'a';
+    syncImageActionButtons();
+  `, sandbox);
+  check('有选中时定位按钮可用',
+    vm.runInContext("document.getElementById('btnLocateCurrent').disabled === false", sandbox));
+
+  // 清过滤：先塞满四个搜索字段，再调定位，断言全清空。
+  // querySelectorAll 返回空数组 → 走不到 scrollIntoView 也不会抛。
+  vm.runInContext(`
+    state.fileQuery = 'tail';
+    state.searchHits = new Set(['a']);
+    state.searchByStem = new Map([['a', {}]]);
+    state.searchMeta = { q: 'tail' };
+    state.searchSeq = 7;
+    locateCurrentInList();
+  `, sandbox);
+  check('定位清空 fileQuery', get('state.fileQuery') === '', JSON.stringify(get('state.fileQuery')));
+  check('定位清空 searchHits', get('state.searchHits') === null);
+  check('定位清空 searchByStem', get('state.searchByStem') === null);
+  check('定位清空 searchMeta', get('state.searchMeta') === null);
+  check('定位作废在途搜索请求', get('state.searchSeq') === 8, String(get('state.searchSeq')));
+  check('定位不动当前选中', get('state.currentStem') === 'a', get('state.currentStem'));
+
+  // 无选中时调用应当直接返回，不改任何搜索状态（防御性第二道保险）。
+  vm.runInContext(`
+    state.currentStem = '';
+    state.fileQuery = 'keepme';
+    locateCurrentInList();
+  `, sandbox);
+  check('无选中时不误清搜索', get('state.fileQuery') === 'keepme', get('state.fileQuery'));
+
   console.log('\n' + '='.repeat(68));
   if (failures.length) {
     console.log(`失败 ${failures.length} 项: ${failures.join(', ')}`);
