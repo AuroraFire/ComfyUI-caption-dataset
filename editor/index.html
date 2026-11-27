@@ -74,12 +74,22 @@
             <button class="btn btn-outline-secondary" id="btnThumbToggle"
                     title="切换缩略图/列表视图">▦</button>
           </div>
-          <!-- 数据集图片管理入口：上传 + 批量改名。都是写操作，只对配置里的目录生效。 -->
+          <!-- 数据集图片管理入口：上传 + 批量改名。都是写操作，只对配置里的目录生效。
+               「自动编号」是常驻控件而不是上传时临时问一句：会上传的多半是
+               ComfyUI 生成的 ComfyUI_temp_* 临时名，那些名字本来就不该进数据集，
+               所以勾选状态记在 localStorage 里，下次上传还是同一个选择。 -->
           <div class="btn-group btn-group-sm mt-1" role="group">
             <button class="btn btn-outline-secondary" id="btnUpload"
                     title="向当前数据集上传图片">⬆ 上传</button>
             <button class="btn btn-outline-secondary" id="btnRenameBatch"
                     title="批量重命名（前缀/重新编号，先预览后应用）">✏ 重命名…</button>
+          </div>
+          <div class="form-check form-check-inline upload-autoname">
+            <input class="form-check-input" type="checkbox" id="uploadAutoName">
+            <label class="form-check-label" for="uploadAutoName"
+                   title="忽略原文件名（ComfyUI 的临时名 ComfyUI_temp_* 不该进数据集），按数据集现有编号分配下一个序号">
+              自动编号
+            </label>
           </div>
           <input type="file" id="uploadInput" accept=".png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff,.gif" multiple hidden>
           <div class="file-filter-hint" id="fileFilterHint"></div>

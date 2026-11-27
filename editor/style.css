@@ -100,6 +100,27 @@ body {
   color: #fff;
 }
 
+/* 「自动编号」常驻勾选框：和上传/重命名按钮同一行、同一视觉高度。
+   .form-check-inline 自带的 margin-bottom 在窄工具栏里会把行撑高。 */
+.upload-autoname {
+  font-size: 12px;
+  margin: .25rem 0 0;
+  display: flex;
+  align-items: center;
+  gap: .3rem;
+}
+
+.upload-autoname .form-check-input {
+  margin: 0;
+  flex: 0 0 auto;
+}
+
+.upload-autoname .form-check-label {
+  color: var(--ce-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
 .file-filter-hint {
   font-size: 11px;
   color: var(--ce-muted);

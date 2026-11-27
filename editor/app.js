@@ -5010,21 +5010,25 @@ function openRenameModal() {
 
 function wireImageManagement() {
   const uploadInput = document.getElementById('uploadInput');
-  // 「自动编号」勾选项动态建在上传按钮旁，默认关（保留原文件名是常见路径）
-  const autoName = document.createElement('div');
-  autoName.className = 'form-check form-check-inline small ms-1';
-  autoName.style.verticalAlign = 'middle';
-  const cb = document.createElement('input');
-  cb.type = 'checkbox';
-  cb.className = 'form-check-input';
-  cb.id = 'uploadAutoName';
-  const lb = document.createElement('label');
-  lb.className = 'form-check-label';
-  lb.htmlFor = 'uploadAutoName';
-  lb.textContent = '自动编号';
-  lb.title = '勾选后忽略原文件名，按数据集现有编号分配下一个序号';
-  autoName.append(cb, lb);
-  document.getElementById('btnUpload').parentElement.after(autoName);
+
+  // 「自动编号」是 index.html 里的常驻控件。勾选状态记在 localStorage：
+  // 会上传的多半是 ComfyUI 生成的 ComfyUI_temp_* 临时名，那些名字不该进数据集，
+  // 所以大多数人会一直勾着——每次重新勾一遍是没必要的摩擦。
+  const autoCb = document.getElementById('uploadAutoName');
+  try {
+    if (localStorage.getItem('captionEditor.uploadAutoName') === '1') {
+      autoCb.checked = true;
+    }
+  } catch {
+    // 隐私模式忽略，用默认值（不勾）
+  }
+  autoCb.addEventListener('change', () => {
+    try {
+      localStorage.setItem('captionEditor.uploadAutoName', autoCb.checked ? '1' : '0');
+    } catch {
+      // 隐私模式忽略，不影响本次上传
+    }
+  });
 
   document.getElementById('btnUpload').onclick = () => uploadInput.click();
   uploadInput.addEventListener('change', async () => {
