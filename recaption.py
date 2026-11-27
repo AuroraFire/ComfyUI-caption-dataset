@@ -346,6 +346,14 @@ def _is_fragment(s: str) -> bool:
     return not re.search(r"\b(?:is|are|was|were|has|have|lies|sits|stands|wears|holds)\b", low)
 
 
+def _starts_with_bare_verb(s: str) -> bool:
+    """True when the sentence still opens on a bare verb (no subject at all).
+
+    只认小写开头——大写 "Is that a cat?" 是疑问句，不是缺主语。
+    """
+    return bool(re.match(r"^\s*(is|are|was|were|has|have)\b", s))
+
+
 def prepend_missing_subject(s: str) -> str:
     """Fix a sentence that opens on a bare be-verb with no subject.
 
@@ -380,7 +388,19 @@ def trim_interpretation(text: str, keep_paragraphs: bool = False) -> str:
             if INTERPRETIVE.search(s):
                 salvaged = scrub_phrases(INTERPRETIVE.sub("", s)).strip(" ,;")
                 salvaged = _repair_broken_clause(salvaged)
+                # INTERPRETIVE 里「The overall」和「atmosphere」是两条独立 pattern，
+                # 一次 sub 会把主语连限定词一起吃光，剩下裸系动词
+                # （"The overall atmosphere is one of ..." → "is one of ..."）。
+                # prepend_missing_subject 在上面就跑过了，那时主语还在，补不上
+                # 删除**之后**才出现的缺失，所以这里必须再补一次。
+                salvaged = prepend_missing_subject(salvaged)
                 is_subject_line = idx == 0 and sidx == 0 and not kept and not survivors
+                # 补完仍是裸系动词（或只剩 "It is" 之类的空壳）就不要 salvage，
+                # 退回整句 —— 宁可留一句带评价词的话，也不要交出一句没有主语的。
+                if _starts_with_bare_verb(salvaged):
+                    if is_subject_line:
+                        survivors.append(s)
+                    continue
                 if len(salvaged.split()) >= 6 and not _is_fragment(salvaged):
                     survivors.append(salvaged)
                 elif is_subject_line:

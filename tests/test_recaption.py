@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -140,6 +141,43 @@ try:
     # 疑问句首字母大写，不能误补
     q = rec.prepend_missing_subject("Is that a cat?")
     check("疑问句不补 It", q == "Is that a cat?", repr(q))
+
+    # 回归：INTERPRETIVE 会把主语连限定词一起删掉，留下裸系动词。
+    # 「The overall atmosphere」命中两条独立 pattern（the overall + atmosphere），
+    # 一次 sub 后变成 "is one of ..."。而 prepend_missing_subject 在删除**之前**
+    # 就跑过了，补不上删除后才出现的缺失 —— 上一版就是这么漏掉的。
+    # 2026-11-27 在真实数据上发现 7/177 张有这种残句
+    # （"...around. is one of intense passion and, captured in..."）。
+    # 样例必须超过 25 词，否则会被 process() 的兜底掩盖。
+    LONG_PREFIX = (
+        "The background is a simple gradient of pink and purple hues, with small "
+        "heart shapes floating around the edges of the frame. She wears a dark "
+        "collar with a small bell, and her long tail curls behind her.")
+    subject_traps = [
+        "The overall atmosphere is one of intense passion, captured in a "
+        "high-resolution, detailed illustration.",
+        "The overall mood is one of satisfaction, with the character appearing relaxed.",
+        "The overall tone is highly sexual and explicit, with a clear emphasis.",
+        "Her expression is one of satisfaction, with the character appearing relaxed.",
+        "The mood is intimate and erotic, with a focus on the interaction.",
+        "The composition is one of calm.",
+    ]
+    bare_verb = re.compile(r"(?:^|[.!?]\s+)(is|are|was|were)\b")
+    for trap in subject_traps:
+        got = rec.process(LONG_PREFIX + " " + trap, keep_paragraphs=False)
+        check(f"主语未被删成裸系动词: {trap[:30]}",
+              not bare_verb.search(got), repr(got[-110:]))
+
+    check("salvage 后补 It",
+          rec.prepend_missing_subject("is one of intense passion.") ==
+          "It is one of intense passion.",
+          repr(rec.prepend_missing_subject("is one of intense passion.")))
+    check("裸系动词判据",
+          rec._starts_with_bare_verb("is one of x") is True
+          and rec._starts_with_bare_verb("The mood is fine") is False
+          and rec._starts_with_bare_verb("Is that a cat?") is False,
+          "bare-verb 判据不对")
+
 
     # 一致性锁定：recaption.py 的清洗链必须和 ComfyUI-caption-clean 的 process()
     # 逐字输出一致，防止将来两边漂移（这是第二份实现，只能靠测试钉住）。
