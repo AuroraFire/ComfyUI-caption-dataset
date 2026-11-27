@@ -306,12 +306,20 @@ def add_image(root: str, filename: str, data: bytes, *,
 
 
 def _existing_pad(existing_stems: list[str]) -> int:
-    """沿用数据集现有编号的补零宽度；没有数字编号时默认 4。"""
-    nums = list(_numeric_suffixes(existing_stems))
+    """沿用数据集现有编号的补零宽度；没有数字编号时默认 4。
+
+    宽度取**数字后缀**的字面长度，不是整个 stem——`dog_01` 的编号宽是 2，
+    不是 6。否则有前缀的数据集会生成 000002 这种 6 位号。
+    """
+    nums = _numeric_suffixes(existing_stems)
     if not nums:
         return 4
-    # 取最常见的字面宽度，而不是最长的——混入 1.png 这类短号时不被带偏。
-    widths = [len(s) for s in nums]
+    # 数字后缀的字面宽度：正则的 (\d+) 段长度。`dog_01` → 2，`0008` → 4。
+    # 用整个 stem 长度会把前缀也算进去，有前缀的数据集会出 000002 这种号。
+    widths = []
+    for s in nums:
+        m = re.fullmatch(r"(.*?)(\d+)", s)
+        widths.append(len(m.group(2)))
     widths.sort()
     return max(1, widths[len(widths) // 2])
 
@@ -532,7 +540,6 @@ def sync_index(root: str, stems: list[str]) -> dict | None:
         return {"error": f"读取失败: {e}"}
 
     # 现算每张涉及图片的 md5，在索引里找行。
-    # 现算每张涉及图片的 md5，在索引里找行。
     md5_map: dict[str, str] = {}
     missing: list[str] = []
     for stem in stems:
@@ -543,12 +550,22 @@ def sync_index(root: str, stems: list[str]) -> dict | None:
         md5_map[image_md5(img)] = stem
 
     md5_to_row = _index_md5_to_row(rows)
-    updated, removed = 0, 0
+    updated, removed, added = 0, 0, 0
     for md5, stem in md5_map.items():
         row = md5_to_row.get(md5.lower())
         if row is not None:
             rows[row][0] = stem
             updated += 1
+        else:
+            # md5 不在索引里 = 新增的图：补一行。表头列数对齐既有行，
+            # 没有的列留空（post_id 我们不知道，不能编）。
+            img_path = _resolve_image_path(root, stem)
+            ext = os.path.splitext(img_path or "")[1].lstrip(".").lower()
+            ncols = max((len(r) for r in rows if r), default=5)
+            row = [stem, "", md5, ext, ""]
+            row += [""] * (ncols - len(row)) if ncols > len(row) else []
+            rows.append(row)
+            added += 1
     for stem in missing:
         for i, row in enumerate(rows):
             if row and not row[0].startswith("#") and row[0] == stem:
@@ -556,12 +573,13 @@ def sync_index(root: str, stems: list[str]) -> dict | None:
                 removed += 1
                 break
 
-    if updated or removed:
+    if updated or removed or added:
         try:
             _write_index(root, rows)
         except OSError as e:
-            return {"error": f"写入失败: {e}", "updated": updated, "removed": removed}
-    return {"updated": updated, "removed": removed}
+            return {"error": f"写入失败: {e}", "updated": updated,
+                    "removed": removed, "added": added}
+    return {"updated": updated, "removed": removed, "added": added}
 
 
 def rebuild_index(root: str) -> dict:
@@ -586,7 +604,9 @@ def rebuild_index(root: str) -> dict:
                 old_by_md5[md5] = row
 
     kept_meta, dropped = 0, 0
-    header = old_rows[0] if old_rows and old_rows[0] and old_rows[0][0].startswith("#")         else ["# number", "post_id", "md5", "ext", "uploaded"]
+    header = old_rows[0] if (old_rows and old_rows[0]
+                             and old_rows[0][0].startswith("#")) \
+        else ["# number", "post_id", "md5", "ext", "uploaded"]
 
     new_rows = [header]
     entries = sorted(

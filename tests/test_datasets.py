@@ -121,6 +121,10 @@ check("空目录从 1", ds.next_auto_stem([], pad=4) == "0001")
 check("无数字编号从 1", ds.next_auto_stem(["a", "b"], pad=4) == "0001")
 check("撞名继续跳", ds.next_auto_stem(["0001", "0009"], pad=4) == "0010")
 check("空洞不复用", ds.next_auto_stem(["0001", "0003"], pad=4) == "0004")
+# 补零宽度跟数字后缀的字面宽度，不跟整个 stem（带前缀的数据集不出 000002）
+check("前缀 stem 的宽度取后缀", ds._existing_pad(["dog_01"]) == 2)
+check("裸数字宽度", ds._existing_pad(["0008"]) == 4)
+check("混合取中位", ds._existing_pad(["0001", "dog_01"]) in (2, 4))  # 中位取法二选一，关键是不出 6 位
 
 print("=" * 68)
 print("3. 改名计划")
@@ -356,6 +360,19 @@ ds.rename_stem(root4, "0009", "0010")
 idx = ds.sync_index(root4, ["0010"])
 check("md5 不匹配时不更新", idx and idx.get("updated") == 0, str(idx))
 check("原行保留", "0009" in read_file(root4, "index.tsv"))
+
+# 新增的图：md5 不在索引里 → 补一行
+root5 = new_root("addindex")
+put_image(root5, "old", body=b"E")
+md5_e = ds.image_md5(os.path.join(root5, "old.png"))
+with open(os.path.join(root5, "index.tsv"), "w", encoding="utf-8", newline="\n") as f:
+    f.write("# number\tpost_id\tmd5\text\tuploaded\n"
+            f"old\t555\t{md5_e}\tpng\t\n")
+ds.add_image(root5, "new.png", b"F")
+idx = ds.sync_index(root5, ["new"])
+check("新增图补行", idx and idx.get("added") == 1, str(idx))
+check("新行 number 正确", "new	" in read_file(root5, "index.tsv"))
+check("新行 md5 正确", ds.image_md5(os.path.join(root5, "new.png")) in read_file(root5, "index.tsv"))
 
 print("=" * 68)
 print("10. 重建索引")
