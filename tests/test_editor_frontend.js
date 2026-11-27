@@ -840,6 +840,91 @@ setImmediate(() => {
     JSON.stringify(mixed) === JSON.stringify([1, 2]), JSON.stringify(mixed));
 
   /* ------------------------------------------------------------------ */
+  console.log('\n22.6 设置弹窗的未保存改动（关窗前拦截）');
+  /* ------------------------------------------------------------------ */
+
+  // 用户实测：切了翻译引擎、没点保存、直接点 X / 点窗口外 / 按 ESC，
+  // 改动静默丢失且没有任何提示。引擎那条已改成 onchange 立刻落盘，
+  // 但目录、凭据、三个重新描述提示词仍然只靠「保存设置」。
+  //
+  // 判据抽在 core.js:settingsDirtyFields，因为它有大量"不该算改动"的边界，
+  // 用纯函数测比驱动 DOM 划算。
+  const dirtyOf = (cur, saved) =>
+    vm.runInContext(`settingsDirtyFields(${JSON.stringify(cur)}, ${JSON.stringify(saved)})`,
+      sandbox);
+
+  const formBase = {
+    root: 'E:\\data\\set_a', appId: '', secret: '',
+    system: '', character: '', style: '',
+  };
+
+  check('完全没动 → 不算改动', dirtyOf(formBase, formBase).length === 0,
+    JSON.stringify(dirtyOf(formBase, formBase)));
+
+  // 路径归一化：这三种写法是同一个目录，不该报"有未保存改动"
+  check('路径分隔符不同不算改动',
+    dirtyOf({ ...formBase, root: 'E:/data/set_a' }, formBase).length === 0,
+    JSON.stringify(dirtyOf({ ...formBase, root: 'E:/data/set_a' }, formBase)));
+  check('尾斜杠不同不算改动',
+    dirtyOf({ ...formBase, root: 'E:\\data\\set_a\\' }, formBase).length === 0,
+    JSON.stringify(dirtyOf({ ...formBase, root: 'E:\\data\\set_a\\' }, formBase)));
+  check('首尾空格不算改动',
+    dirtyOf({ ...formBase, root: '  E:\\data\\set_a  ' }, formBase).length === 0,
+    JSON.stringify(dirtyOf({ ...formBase, root: '  E:\\data\\set_a  ' }, formBase)));
+  check('大小写不同不算改动（Windows 路径）',
+    dirtyOf({ ...formBase, root: 'e:\\DATA\\set_a' }, formBase).length === 0,
+    JSON.stringify(dirtyOf({ ...formBase, root: 'e:\\DATA\\set_a' }, formBase)));
+
+  // 真的换了目录要报
+  const changedRoot = dirtyOf({ ...formBase, root: 'E:\\data\\set_b' }, formBase);
+  check('真的换了目录 → 报出来', changedRoot.length === 1, JSON.stringify(changedRoot));
+  check('提示里点名是数据集目录', changedRoot[0] === '数据集目录', JSON.stringify(changedRoot));
+
+  // 凭据按"有没有填"判断：界面从不知道已存的值，没法比
+  check('填了 APP ID → 报出来',
+    dirtyOf({ ...formBase, appId: '12345678901234567' }, formBase).length === 1,
+    JSON.stringify(dirtyOf({ ...formBase, appId: '1' }, formBase)));
+  check('填了密钥 → 报出来',
+    dirtyOf({ ...formBase, secret: 'secret-value' }, formBase).length === 1,
+    JSON.stringify(dirtyOf({ ...formBase, secret: 's' }, formBase)));
+  check('凭据留空 = 不改 → 不报',
+    dirtyOf({ ...formBase, appId: '', secret: '' }, formBase).length === 0,
+    JSON.stringify(dirtyOf({ ...formBase, appId: '', secret: '' }, formBase)));
+  check('只打了空格 → 不算填了',
+    dirtyOf({ ...formBase, appId: '   ' }, formBase).length === 0,
+    JSON.stringify(dirtyOf({ ...formBase, appId: '   ' }, formBase)));
+
+  // 提示词
+  check('改了系统提示词 → 报出来',
+    dirtyOf({ ...formBase, system: 'new prompt' }, formBase).length === 1,
+    JSON.stringify(dirtyOf({ ...formBase, system: 'new prompt' }, formBase)));
+  check('提示词只多一个换行不算改动',
+    dirtyOf({ ...formBase, style: '\n' }, formBase).length === 0,
+    JSON.stringify(dirtyOf({ ...formBase, style: '\n' }, formBase)));
+  check('三个提示词都改 → 报三条',
+    dirtyOf({ ...formBase, system: 'a', character: 'b', style: 'c' }, formBase).length === 3,
+    JSON.stringify(dirtyOf({ ...formBase, system: 'a', character: 'b', style: 'c' }, formBase)));
+
+  // 多个字段一起改：每项都要点到名，用户才知道会丢什么
+  const many = dirtyOf(
+    { root: 'E:\\other', appId: 'abc', secret: '', system: 'x', character: '', style: '' },
+    formBase,
+  );
+  check('多字段改动逐项列出',
+    JSON.stringify(many) === JSON.stringify(['数据集目录', '百度 APP ID', '系统提示词']),
+    JSON.stringify(many));
+
+  // 翻译引擎刻意不在判据里：它 onchange 时已经落盘，算进来会每次改完都误报
+  check('读不懂引擎字段 → 不参与判断（它已立即落盘）',
+    dirtyOf({ ...formBase, translate_engine: 'local' }, formBase).length === 0,
+    JSON.stringify(dirtyOf({ ...formBase, translate_engine: 'local' }, formBase)));
+
+  // 缺字段/空对象不能抛异常（关窗路径上抛异常会卡住弹窗）
+  check('两边都是空对象不抛异常', Array.isArray(dirtyOf({}, {})));
+  check('current 为 null 不抛异常', Array.isArray(dirtyOf(null, formBase)));
+  check('saved 为 null 不抛异常', Array.isArray(dirtyOf(formBase, null)));
+
+  /* ------------------------------------------------------------------ */
   console.log('\n23. 改动记录的相对时间 shortAgo');
   /* ------------------------------------------------------------------ */
 

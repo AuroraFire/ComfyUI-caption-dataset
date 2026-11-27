@@ -429,3 +429,43 @@ function fmtBytes(n) {
 function hasTranslation(entry) {
   return !!(entry && typeof entry.text === 'string' && entry.text.trim());
 }
+
+/* ------------------------------------------------------------------ */
+/* 设置弹窗的未保存改动                                                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 哪些设置字段和打开弹窗时不一样了。返回给人看的字段名数组，空数组 = 没改动。
+ *
+ * 用来在关闭设置弹窗（点 X / 点窗口外 / 按 ESC）时提示「还有没保存的改动」。
+ * 这几个关闭路径走的是同一个 `hide.bs.modal` 事件，所以一处判断就能全覆盖。
+ *
+ * 三条设计约束：
+ *
+ * 1. **翻译引擎不在这个列表里**。它在 onchange 时已经立刻落盘了，
+ *    再算作"未保存"会让每次改完引擎关窗都弹一次无意义的警告。
+ *
+ * 2. **凭据字段按"有没有填"判断，不按和旧值比较**。界面从来不知道已存的
+ *    APP ID / 密钥是什么（后端只给长度），没法比。填了内容 = 有待保存的新值；
+ *    留空 = 不改。所以"打了字又删掉"不会误报。
+ *
+ * 3. **路径比较要归一化**。用户可能把 `E:\data` 打成 `E:/data` 或带尾斜杠，
+ *    那不叫改动。提示词比较先 trim，末尾多一个换行也不算。
+ */
+function settingsDirtyFields(current, saved) {
+  const cur = current || {};
+  const old = saved || {};
+  const text = (v) => String(v == null ? '' : v).trim();
+
+  // Windows 路径：统一分隔符、去尾斜杠、忽略大小写
+  const path = (v) => text(v).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+
+  const dirty = [];
+  if (path(cur.root) !== path(old.root)) dirty.push('数据集目录');
+  if (text(cur.appId)) dirty.push('百度 APP ID');
+  if (text(cur.secret)) dirty.push('百度密钥');
+  if (text(cur.system) !== text(old.system)) dirty.push('系统提示词');
+  if (text(cur.character) !== text(old.character)) dirty.push('人物版提示词');
+  if (text(cur.style) !== text(old.style)) dirty.push('画风版提示词');
+  return dirty;
+}

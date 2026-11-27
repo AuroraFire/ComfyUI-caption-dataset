@@ -684,10 +684,74 @@ async function cleanThumbCache() {
 /**
  * 百度凭据「明显异常」检查 —— 实现在 core.js（checkBaiduCredentials / BAIDU_MIN_LEN）。
  * 这里原本有一份拷贝，抽走是为了让「长度下限」只有一处定义；
- * 上面那段踩坑教训也一起挪到了 core.js。
+ * 上面那段踩坑教训也一起挪到 core.js。
  *
  * 长路径压缩（shortPath）同样在 core.js。
  */
+
+/* ------------------------------------------------------------------ */
+/* 设置弹窗的未保存改动                                                  */
+/* ------------------------------------------------------------------ */
+
+// 打开弹窗那一刻的字段值。关窗时和它比，有差异就提示。
+let settingsSnapshot = null;
+// 已确认放弃改动后置 true，让 hide 事件放行一次。
+let settingsDiscardOk = false;
+
+/** 读当前弹窗里的字段值，形状要和 settingsDirtyFields(current, saved) 对得上。 */
+function readSettingsFields() {
+  const val = (id) => {
+    const el = document.getElementById(id);
+    return el ? el.value : '';
+  };
+  return {
+    root: val('rootInput'),
+    appId: val('appIdInput'),
+    secret: val('secretInput'),
+    system: val('recaptionSystemInput'),
+    character: val('recaptionCharacterInput'),
+    style: val('recaptionStyleInput'),
+  };
+}
+
+/**
+ * 关窗前的拦截。点 X、点窗口外遮罩、按 ESC 走的是同一个 `hide.bs.modal`，
+ * 所以挂一处就全覆盖。
+ *
+ * 为什么要拦：数据集目录、凭据、三个重新描述提示词都只在这个弹窗里改，
+ * 改完直接点 X 会静默丢失——没有任何反馈，用户以为已经生效了。
+ * （翻译引擎不在拦截范围：它在 onchange 时已经落盘，见 persistEngine。）
+ */
+function installSettingsDiscardGuard(modalEl) {
+  if (!modalEl) return;
+  modalEl.addEventListener('hide.bs.modal', (ev) => {
+    if (settingsDiscardOk) return;         // 已经确认放弃，放行
+    if (!settingsSnapshot) return;         // 没拍过快照（不是从这个入口打开的）
+    const dirty = settingsDirtyFields(readSettingsFields(), settingsSnapshot);
+    if (!dirty.length) return;             // 没改动，正常关闭
+
+    const ok = confirm(
+      '设置里还有没保存的改动：\n\n  ' + dirty.join('\n  ')
+      + '\n\n关闭后这些改动会丢失。要放弃吗？\n（点「取消」回去点「保存设置」）');
+    if (!ok) {
+      // Bootstrap 的 Modal.hide() 正是检查 defaultPrevented 决定要不要继续关，
+      // 所以只 preventDefault 就够，不需要 stopImmediatePropagation
+      // （那个会影响同元素上的其它监听器，属于过度的副作用）。
+      ev.preventDefault();
+      const stateEl = document.getElementById('settingsState');
+      if (stateEl) {
+        stateEl.textContent = '有未保存的改动';
+        stateEl.className = 'small text-warning me-auto';
+      }
+      return;
+    }
+    settingsDiscardOk = true;              // 用户明确放弃，下次进来重新拍快照
+  });
+  // 弹窗真正关掉后复位状态，避免影响下一次打开
+  modalEl.addEventListener('hidden.bs.modal', () => {
+    settingsDiscardOk = false;
+  });
+}
 
 async function saveSettings() {
   const body = {
@@ -719,6 +783,11 @@ async function saveSettings() {
     // 否则刚补全的凭据还挂着上一轮的警告。
     if (out.config) applyCredentialFields(out.config);
     if (out.config) applyEngineFields(out.config);
+    // 保存成功 = 当前值就是已落盘的值，快照要跟着更新。
+    // 否则刚保存完关窗，拦截器还会拿旧快照比对，弹出「有未保存改动」。
+    // 注意凭据框已被清空，readSettingsFields 读到的 appId/secret 是 ''
+    // —— 而 settingsDirtyFields 把空串当成"没填"，所以不会误报。
+    if (settingsSnapshot) settingsSnapshot = readSettingsFields();
     toast('设置已保存', 'success');
     if (out.config && out.config.root) {
       await applyRoot(out.config.root);
@@ -4242,10 +4311,18 @@ function openFindDialog() {
 /* ------------------------------------------------------------------ */
 
 function bindEvents() {
-  document.getElementById('btnSettings').onclick = () => {
+  document.getElementById('btnSettings').onclick = async () => {
     document.getElementById('settingsState').textContent = '';
-    loadRecaptionPrompts();
+    // 先设个空快照：万一加载提示词失败，也不能让后面把"没加载出来"当成改动
+    settingsSnapshot = readSettingsFields();
     loadThumbCacheState();            // 打开设置就显示缓存占用，不额外点
+    try {
+      await loadRecaptionPrompts();
+    } finally {
+      // 必须在异步加载**之后**再拍快照：提示词是异步填进去的，
+      // 拍早了会把"还没加载完的空白"当成用户改动，一关窗就误报。
+      settingsSnapshot = readSettingsFields();
+    }
   };
   document.getElementById('btnSaveSettings').onclick = async () => {
     await saveSettings();
@@ -4283,6 +4360,8 @@ function bindEvents() {
   const settingsModalEl = document.getElementById('settingsModal');
   if (settingsModalEl) {
     settingsModalEl.addEventListener('shown.bs.modal', refreshLocalmtStatus);
+    // 点 X / 点窗口外遮罩 / 按 ESC 都会触发 hide.bs.modal，一处拦全覆盖
+    installSettingsDiscardGuard(settingsModalEl);
   }
 
   document.getElementById('btnBrowse').onclick = () => {

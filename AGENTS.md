@@ -469,6 +469,39 @@ Windows/WDDM 下 `nvidia-smi --query-compute-apps` 的 per-process 是 `[N/A]`�
 用 `CONFIG_FILE` 一并替换到临时目录的方式验证（只换 `RUNTIME_DIR` 不够，
 `CONFIG_FILE` 是模块级常量，仍会指向用户真实配置）。
 
+### 5.18 设置弹窗的未保存改动必须拦，引擎除外
+
+设置弹窗里能改六样东西：数据集目录、APP ID、密钥、三个重新描述提示词。
+它们**只在点「保存设置」时才落盘**。点 X、点窗口外遮罩、按 ESC 这三条关闭路径
+如果不拦，改动静默丢失且没有任何反馈——用户会以为已经生效了。
+
+三条路径都触发同一个 Bootstrap 事件 `hide.bs.modal`，所以挂在那一处就全覆盖。
+拦法是 `ev.preventDefault()`：Bootstrap 5 的 `Modal.hide()` 正是检查
+`defaultPrevented` 决定要不要继续关。**不要 `stopImmediatePropagation()`**——
+那会顺手废掉同元素上的其它监听器，属于过分的副作用。
+
+判据在 `core.js: settingsDirtyFields(current, saved)`，纯粹的字段比对。三条硬约束：
+
+- **翻译引擎不在判据里**。它在 `onchange` 时已经立刻落盘（见 §5.16），
+  再算作"未保存"会让每次改完引擎关窗都弹一次无意义的警告。
+  测试里有一条 `读不懂引擎字段 → 不参与判断` 专门守这个。
+- **凭据按"有没有填"判断，不和旧值比**。界面从来拿不到已存的 APP ID / 密钥
+  （后端只给布尔和长度），没法比。填了 = 有待保存的新值；留空 = 不改。
+  所以"打了字又删掉"不会误报。
+- **路径要归一化**。`E:\data`、`E:/data`、`E:\data\`、大小写不同，都是同一个目录。
+  提示词比较先 trim。这几种写法每样都有一条断言守着。
+
+**快照必须在异步加载之后拍**。`loadRecaptionPrompts()` 是异步的，拍早了会把
+"还没加载完的空白"当成用户改动，一关窗就误报。`btnSettings` 的 onclick
+是 `async`，`await` 完才赋值 `settingsSnapshot`。
+
+**保存成功后要更新快照**，否则刚保存完关窗仍会弹「有未保存改动」。
+保存时凭据框被清空，`readSettingsFields` 读到 `''`，而空串判据是"没填"，所以不误报。
+
+验证时注意：`confirm` 在本机 IAB 环境**可用**（实测 `getJsDialog()` 拿到
+`type: "confirm"`）。AGENTS.md §6.6 记的 `window.prompt()` 返回 null 是 prompt 的问题，
+不能推广到 confirm。但真实 Electron 客户端仍建议复测一次。
+
 ---
 
 ## 6. 前端陷阱（都实际踩过）
