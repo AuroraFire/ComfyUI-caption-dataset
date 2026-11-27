@@ -711,6 +711,9 @@ function readSettingsFields() {
     system: val('recaptionSystemInput'),
     character: val('recaptionCharacterInput'),
     style: val('recaptionStyleInput'),
+    // 引擎也要拍进快照：它改完立刻落盘，但关窗时仍要告诉用户"这次切换算数了"，
+    // 否则切完下拉框点 X 毫无反馈，看起来像改动被丢了（实际报上来的问题）。
+    translate_engine: val('engineSelect'),
   };
 }
 
@@ -720,19 +723,21 @@ function readSettingsFields() {
  *
  * 为什么要拦：数据集目录、凭据、三个重新描述提示词都只在这个弹窗里改，
  * 改完直接点 X 会静默丢失——没有任何反馈，用户以为已经生效了。
- * （翻译引擎不在拦截范围：它在 onchange 时已经落盘，见 persistEngine。）
+ *
+ * 翻译引擎也拦，但性质不同：它在 onchange 时已经落盘了，关窗不会丢。
+ * 所以提示文案把两类分开写（见 core.js: settingsDiscardMessage），
+ * 不能笼统说"改动会丢失"，那对已生效的引擎是在说谎。
  */
 function installSettingsDiscardGuard(modalEl) {
   if (!modalEl) return;
   modalEl.addEventListener('hide.bs.modal', (ev) => {
     if (settingsDiscardOk) return;         // 已经确认放弃，放行
-    if (!settingsSnapshot) return;         // 没拍过快照（不是从这个入口打开的）
+    if (!settingsSnapshot) return;         // 没拍过快照（不是从这个入口打开的)
     const dirty = settingsDirtyFields(readSettingsFields(), settingsSnapshot);
-    if (!dirty.length) return;             // 没改动，正常关闭
+    const msg = settingsDiscardMessage(dirty);
+    if (!msg) return;                      // 没改动，正常关闭
 
-    const ok = confirm(
-      '设置里还有没保存的改动：\n\n  ' + dirty.join('\n  ')
-      + '\n\n关闭后这些改动会丢失。要放弃吗？\n（点「取消」回去点「保存设置」）');
+    const ok = confirm(msg);
     if (!ok) {
       // Bootstrap 的 Modal.hide() 正是检查 defaultPrevented 决定要不要继续关，
       // 所以只 preventDefault 就够，不需要 stopImmediatePropagation
@@ -740,8 +745,12 @@ function installSettingsDiscardGuard(modalEl) {
       ev.preventDefault();
       const stateEl = document.getElementById('settingsState');
       if (stateEl) {
-        stateEl.textContent = '有未保存的改动';
-        stateEl.className = 'small text-warning me-auto';
+        // 只有"会丢失"才算警告；纯"已生效"不该染成黄色吓人
+        const lost = (dirty.pending || []).length > 0;
+        stateEl.textContent = lost ? '有未保存的改动' : '引擎切换已生效';
+        stateEl.className = lost
+          ? 'small text-warning me-auto'
+          : 'small text-success me-auto';
       }
       return;
     }

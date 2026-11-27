@@ -23,15 +23,19 @@
 - [x] 4.2 打开弹窗时在提示词异步加载**之后**拍快照
 - [x] 4.3 `installSettingsDiscardGuard()` 挂 `hide.bs.modal`，覆盖 X / 遮罩 / ESC
 - [x] 4.4 保存成功后更新快照，避免保存完关窗仍报警
-- [x] 4.5 引擎字段不进判据（它已立即落盘）
+- [x] 4.5 **修正**：引擎不再排除在判据外，改为归入 `applied` 一类
+- [x] 4.6 `settingsDiscardMessage()` 按两类分开写文案，不说"会丢失"已是生效项
+- [x] 4.7 底部状态栏按类别变色：只有 pending 用黄色警告
+- [x] 4.8 `persistEngine` 成功后**不**更新快照，让关窗能提示一次
 
 ## 5. 测试
 
 - [x] 5.1 前端：`hasTranslation` 六种取值 + 过滤队列行为（9 条断言）
-- [x] 5.2 前端：`settingsDirtyFields` 19 条断言，含 5 类误报保护
+- [x] 5.2 前端：`settingsDirtyFields` + `settingsDiscardMessage`（30 条断言）
 - [x] 5.3 后端：单独提交 `translate_engine` 只改引擎、不动其它字段（7 条断言）
-- [x] 5.4 注入式验证：改坏路径归一化 → 3 条 FAIL；加入引擎字段 → 1 条 FAIL
-- [x] 5.5 九套测试全绿
+- [x] 5.4 注入式验证：改坏路径归一化 → 3 条 FAIL
+- [x] 5.5 注入式验证：把引擎排除掉 → 5 条 FAIL（正好守住第 4.5 条的错误）
+- [x] 5.6 九套测试全绿
 
 ## 6. 真机验证（真浏览器，不用 TestClient）
 
@@ -40,13 +44,15 @@
 - [x] 6.3 端到端：三句带错误的状态下点「翻译本图」，请求真的发出、红字清除
 - [x] 6.4 确认 `persistEngine` 请求体只有 `translate_engine`
 - [x] 6.5 确认 tag 查询失败返回 `null` 且不写缓存，重试能拿到译文
-- [x] 6.6 点 X 被拦住：弹窗保持打开、点名「系统提示词」、底部提示有未保存改动
-- [x] 6.7 按 ESC 被拦住（`hideFired: 1` 证明确实走到了关闭流程）
-- [x] 6.8 答"取消"拦住、答"放弃"放行
-- [x] 6.9 无改动时零误报；打了凭据又删掉不误报；只改引擎不误报
-- [x] 6.10 实测原生 `confirm` 在本机可用（`getJsDialog()` 返回 `type: confirm`）
+- [x] 6.6 点 X 被拦住：弹窗保持打开、点名具体字段
+- [x] 6.7 按 ESC 被拦住（`hideFired: 1` 证明走到关闭流程）
+- [x] 6.8 点窗口外空白区被拦住（`cua.click` 到 dialog 外，`hideFired: 2`）
+- [x] 6.9 答"取消"拦住、答"放弃"放行
+- [x] 6.10 切换引擎后点 X → 提示"已生效：翻译引擎"，不说会丢失
+- [x] 6.11 无改动时零误报；凭据打了又删不误报
+- [x] 6.12 实测原生 `confirm` 可用（`getJsDialog()` 返回 `type: confirm`）
 
 ## 7. 文档
 
-- [x] 7.1 AGENTS.md 新增 §5.16（译文三态）、§5.17（单字段配置契约）、§5.18（关窗拦截）
+- [x] 7.1 AGENTS.md §5.16（译文三态）、§5.17（单字段配置）、§5.18（关窗拦截）
 - [x] 7.2 规格 delta：`local-mt-translation` / `tag-review` / `editor-navigation`

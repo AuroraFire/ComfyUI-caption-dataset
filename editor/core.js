@@ -435,22 +435,32 @@ function hasTranslation(entry) {
 /* ------------------------------------------------------------------ */
 
 /**
- * 哪些设置字段和打开弹窗时不一样了。返回给人看的字段名数组，空数组 = 没改动。
+ * 设置弹窗里和打开时不一样的字段，分成两类。
  *
- * 用来在关闭设置弹窗（点 X / 点窗口外 / 按 ESC）时提示「还有没保存的改动」。
- * 这几个关闭路径走的是同一个 `hide.bs.modal` 事件，所以一处判断就能全覆盖。
+ * 用来在关闭设置弹窗（点 X / 点窗口外 / 按 ESC）时提示。这几个关闭路径走的是
+ * 同一个 `hide.bs.modal` 事件，所以一处判断就能全覆盖。
+ *
+ * 返回 `{ pending, applied }`：
+ *
+ * - `pending`：**还没落盘、关窗就丢**的改动（目录、凭据、三个提示词）
+ * - `applied`：改了、但**已经立刻生效**的（翻译引擎）
+ *
+ * 为什么要分成两类：翻译引擎在 onchange 时就已经写进配置了，关窗不会丢。
+ * 但用户切了下拉框就想关窗时，如果什么提示都没有，他会以为改动没保存
+ * （这是实际报上来的问题）。所以引擎也要提示，只是文案不能说"会丢失"——
+ * 那是在说谎。两类分开，提示才能各说各的真话。
  *
  * 三条设计约束：
  *
- * 1. **翻译引擎不在这个列表里**。它在 onchange 时已经立刻落盘了，
- *    再算作"未保存"会让每次改完引擎关窗都弹一次无意义的警告。
- *
- * 2. **凭据字段按"有没有填"判断，不按和旧值比较**。界面从来不知道已存的
+ * 1. **凭据按"有没有填"判断，不按和旧值比较**。界面从来不知道已存的
  *    APP ID / 密钥是什么（后端只给长度），没法比。填了内容 = 有待保存的新值；
  *    留空 = 不改。所以"打了字又删掉"不会误报。
  *
- * 3. **路径比较要归一化**。用户可能把 `E:\data` 打成 `E:/data` 或带尾斜杠，
+ * 2. **路径比较要归一化**。用户可能把 `E:\data` 打成 `E:/data` 或带尾斜杠，
  *    那不叫改动。提示词比较先 trim，末尾多一个换行也不算。
+ *
+ * 3. **引擎只在值真的变了时才算**。打开时就记下当时的值，没动过就不报——
+ *    否则每次打开设置什么都没改，关窗都弹一次。
  */
 function settingsDirtyFields(current, saved) {
   const cur = current || {};
@@ -460,12 +470,44 @@ function settingsDirtyFields(current, saved) {
   // Windows 路径：统一分隔符、去尾斜杠、忽略大小写
   const path = (v) => text(v).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
 
-  const dirty = [];
-  if (path(cur.root) !== path(old.root)) dirty.push('数据集目录');
-  if (text(cur.appId)) dirty.push('百度 APP ID');
-  if (text(cur.secret)) dirty.push('百度密钥');
-  if (text(cur.system) !== text(old.system)) dirty.push('系统提示词');
-  if (text(cur.character) !== text(old.character)) dirty.push('人物版提示词');
-  if (text(cur.style) !== text(old.style)) dirty.push('画风版提示词');
-  return dirty;
+  const pending = [];
+  if (path(cur.root) !== path(old.root)) pending.push('数据集目录');
+  if (text(cur.appId)) pending.push('百度 APP ID');
+  if (text(cur.secret)) pending.push('百度密钥');
+  if (text(cur.system) !== text(old.system)) pending.push('系统提示词');
+  if (text(cur.character) !== text(old.character)) pending.push('人物版提示词');
+  if (text(cur.style) !== text(old.style)) pending.push('画风版提示词');
+
+  const applied = [];
+  if (text(cur.translate_engine) && text(cur.translate_engine) !== text(old.translate_engine)) {
+    applied.push('翻译引擎');
+  }
+
+  return { pending, applied };
+}
+
+/**
+ * 把 `settingsDirtyFields` 的结果拼成给人看的提示，没有任何改动时返回空串。
+ *
+ * 两类分开说，因为它们的后果不同：pending 会丢、applied 不会。
+ * 混在一句"改动会丢失"里会让用户为一件已经完成的事紧张。
+ */
+function settingsDiscardMessage(dirty) {
+  const pending = (dirty && dirty.pending) || [];
+  const applied = (dirty && dirty.applied) || [];
+  if (!pending.length && !applied.length) return '';
+
+  const lines = ['设置里有改动还没点「保存设置」：', ''];
+  if (pending.length) lines.push('  会丢失：' + pending.join('、'));
+  if (applied.length) lines.push('  已生效：' + applied.join('、'));
+  lines.push('');
+  if (pending.length && applied.length) {
+    lines.push('「已生效」的那些不用管；上面的会丢失，确定关窗吗？');
+  } else if (pending.length) {
+    lines.push('关闭后这些改动会丢失。要放弃吗？');
+    lines.push('（点「取消」回去点「保存设置」）');
+  } else {
+    lines.push('这些已经生效了，可以直接关窗。');
+  }
+  return lines.join('\n');
 }

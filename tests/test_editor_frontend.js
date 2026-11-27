@@ -843,88 +843,135 @@ setImmediate(() => {
   console.log('\n22.6 设置弹窗的未保存改动（关窗前拦截）');
   /* ------------------------------------------------------------------ */
 
-  // 用户实测：切了翻译引擎、没点保存、直接点 X / 点窗口外 / 按 ESC，
-  // 改动静默丢失且没有任何提示。引擎那条已改成 onchange 立刻落盘，
-  // 但目录、凭据、三个重新描述提示词仍然只靠「保存设置」。
+  // 用户实测两轮：
+  //   ① 目录/凭据/提示词改了没保存就关窗 → 静默丢失，无提示
+  //   ② 切换翻译引擎后关窗 → 引擎确实已落盘，但同样毫无反馈，
+  //      用户以为改动丢了
   //
-  // 判据抽在 core.js:settingsDirtyFields，因为它有大量"不该算改动"的边界，
-  // 用纯函数测比驱动 DOM 划算。
+  // 所以判据分两类：pending（会丢）和 applied（已生效）。
+  // 提示文案按两类分开写，不能笼统说"改动会丢失"——对已生效的引擎那是说谎。
+  //
+  // 判据抽在 core.js，因为它有大量"不该算改动"的边界，纯函数测比驱动 DOM 划算。
   const dirtyOf = (cur, saved) =>
     vm.runInContext(`settingsDirtyFields(${JSON.stringify(cur)}, ${JSON.stringify(saved)})`,
+      sandbox);
+  const msgOf = (cur, saved) =>
+    vm.runInContext(
+      `settingsDiscardMessage(settingsDirtyFields(${JSON.stringify(cur)}, ${JSON.stringify(saved)}))`,
       sandbox);
 
   const formBase = {
     root: 'E:\\data\\set_a', appId: '', secret: '',
-    system: '', character: '', style: '',
+    system: '', character: '', style: '', translate_engine: 'baidu',
   };
+  const pend = (d) => d.pending;
+  const appl = (d) => d.applied;
 
-  check('完全没动 → 不算改动', dirtyOf(formBase, formBase).length === 0,
-    JSON.stringify(dirtyOf(formBase, formBase)));
+  const clean = dirtyOf(formBase, formBase);
+  check('完全没动 → 两类都空',
+    pend(clean).length === 0 && appl(clean).length === 0, JSON.stringify(clean));
 
-  // 路径归一化：这三种写法是同一个目录，不该报"有未保存改动"
-  check('路径分隔符不同不算改动',
-    dirtyOf({ ...formBase, root: 'E:/data/set_a' }, formBase).length === 0,
-    JSON.stringify(dirtyOf({ ...formBase, root: 'E:/data/set_a' }, formBase)));
-  check('尾斜杠不同不算改动',
-    dirtyOf({ ...formBase, root: 'E:\\data\\set_a\\' }, formBase).length === 0,
-    JSON.stringify(dirtyOf({ ...formBase, root: 'E:\\data\\set_a\\' }, formBase)));
-  check('首尾空格不算改动',
-    dirtyOf({ ...formBase, root: '  E:\\data\\set_a  ' }, formBase).length === 0,
-    JSON.stringify(dirtyOf({ ...formBase, root: '  E:\\data\\set_a  ' }, formBase)));
-  check('大小写不同不算改动（Windows 路径）',
-    dirtyOf({ ...formBase, root: 'e:\\DATA\\set_a' }, formBase).length === 0,
-    JSON.stringify(dirtyOf({ ...formBase, root: 'e:\\DATA\\set_a' }, formBase)));
+  // 路径归一化：这几种写法是同一个目录，不该报
+  const normCases = [
+    ['路径分隔符不同不算改动', 'E:/data/set_a'],
+    ['尾斜杠不同不算改动', 'E:\\data\\set_a\\'],
+    ['首尾空格不算改动', '  E:\\data\\set_a  '],
+    ['大小写不同不算改动（Windows 路径）', 'e:\\DATA\\set_a'],
+  ];
+  for (const [name, root] of normCases) {
+    const d = dirtyOf({ ...formBase, root }, formBase);
+    check(name, pend(d).length === 0, JSON.stringify(d));
+  }
 
-  // 真的换了目录要报
+  // 真的换了目录 → pending
   const changedRoot = dirtyOf({ ...formBase, root: 'E:\\data\\set_b' }, formBase);
-  check('真的换了目录 → 报出来', changedRoot.length === 1, JSON.stringify(changedRoot));
-  check('提示里点名是数据集目录', changedRoot[0] === '数据集目录', JSON.stringify(changedRoot));
+  check('真的换了目录 → 进 pending', pend(changedRoot).length === 1,
+    JSON.stringify(changedRoot));
+  check('提示里点名是数据集目录', pend(changedRoot)[0] === '数据集目录',
+    JSON.stringify(changedRoot));
+  check('换目录不进 applied', appl(changedRoot).length === 0, JSON.stringify(changedRoot));
 
-  // 凭据按"有没有填"判断：界面从不知道已存的值，没法比
-  check('填了 APP ID → 报出来',
-    dirtyOf({ ...formBase, appId: '12345678901234567' }, formBase).length === 1,
+  // 凭据按"有没有填"判断
+  check('填了 APP ID → 进 pending',
+    pend(dirtyOf({ ...formBase, appId: '12345678901234567' }, formBase)).length === 1,
     JSON.stringify(dirtyOf({ ...formBase, appId: '1' }, formBase)));
-  check('填了密钥 → 报出来',
-    dirtyOf({ ...formBase, secret: 'secret-value' }, formBase).length === 1,
+  check('填了密钥 → 进 pending',
+    pend(dirtyOf({ ...formBase, secret: 'fake-secret-value' }, formBase)).length === 1,
     JSON.stringify(dirtyOf({ ...formBase, secret: 's' }, formBase)));
-  check('凭据留空 = 不改 → 不报',
-    dirtyOf({ ...formBase, appId: '', secret: '' }, formBase).length === 0,
+  check('凭据留空 = 不改 → 两类都空',
+    pend(dirtyOf({ ...formBase, appId: '', secret: '' }, formBase)).length === 0,
     JSON.stringify(dirtyOf({ ...formBase, appId: '', secret: '' }, formBase)));
   check('只打了空格 → 不算填了',
-    dirtyOf({ ...formBase, appId: '   ' }, formBase).length === 0,
+    pend(dirtyOf({ ...formBase, appId: '   ' }, formBase)).length === 0,
     JSON.stringify(dirtyOf({ ...formBase, appId: '   ' }, formBase)));
 
   // 提示词
-  check('改了系统提示词 → 报出来',
-    dirtyOf({ ...formBase, system: 'new prompt' }, formBase).length === 1,
+  check('改了系统提示词 → 进 pending',
+    pend(dirtyOf({ ...formBase, system: 'new prompt' }, formBase)).length === 1,
     JSON.stringify(dirtyOf({ ...formBase, system: 'new prompt' }, formBase)));
   check('提示词只多一个换行不算改动',
-    dirtyOf({ ...formBase, style: '\n' }, formBase).length === 0,
+    pend(dirtyOf({ ...formBase, style: '\n' }, formBase)).length === 0,
     JSON.stringify(dirtyOf({ ...formBase, style: '\n' }, formBase)));
-  check('三个提示词都改 → 报三条',
-    dirtyOf({ ...formBase, system: 'a', character: 'b', style: 'c' }, formBase).length === 3,
+  check('三个提示词都改 → pending 三条',
+    pend(dirtyOf({ ...formBase, system: 'a', character: 'b', style: 'c' }, formBase)).length === 3,
     JSON.stringify(dirtyOf({ ...formBase, system: 'a', character: 'b', style: 'c' }, formBase)));
 
-  // 多个字段一起改：每项都要点到名，用户才知道会丢什么
+  // 多字段：逐项点名，用户才知道会丢什么
   const many = dirtyOf(
-    { root: 'E:\\other', appId: 'abc', secret: '', system: 'x', character: '', style: '' },
+    { root: 'E:\\other', appId: 'abc', secret: '', system: 'x', character: '', style: '',
+      translate_engine: 'local' },
     formBase,
   );
   check('多字段改动逐项列出',
-    JSON.stringify(many) === JSON.stringify(['数据集目录', '百度 APP ID', '系统提示词']),
+    JSON.stringify(pend(many)) === JSON.stringify(['数据集目录', '百度 APP ID', '系统提示词']),
     JSON.stringify(many));
 
-  // 翻译引擎刻意不在判据里：它 onchange 时已经落盘，算进来会每次改完都误报
-  check('读不懂引擎字段 → 不参与判断（它已立即落盘）',
-    dirtyOf({ ...formBase, translate_engine: 'local' }, formBase).length === 0,
-    JSON.stringify(dirtyOf({ ...formBase, translate_engine: 'local' }, formBase)));
+  // 引擎：单独一类。改了要报（否则用户以为丢了），但归 applied
+  const engineOnly = dirtyOf({ ...formBase, translate_engine: 'local' }, formBase);
+  check('切换引擎 → 要报出来（这就是用户报的 bug）',
+    appl(engineOnly).length === 1, JSON.stringify(engineOnly));
+  check('引擎归 applied，不归 pending',
+    pend(engineOnly).length === 0, JSON.stringify(engineOnly));
+  check('引擎的字段名是「翻译引擎」', appl(engineOnly)[0] === '翻译引擎',
+    JSON.stringify(engineOnly));
+  check('引擎没变过 → 不报', appl(clean).length === 0, JSON.stringify(clean));
 
-  // 缺字段/空对象不能抛异常（关窗路径上抛异常会卡住弹窗）
-  check('两边都是空对象不抛异常', Array.isArray(dirtyOf({}, {})));
-  check('current 为 null 不抛异常', Array.isArray(dirtyOf(null, formBase)));
-  check('saved 为 null 不抛异常', Array.isArray(dirtyOf(formBase, null)));
+  // 两类同时存在
+  const both = dirtyOf({ ...formBase, system: 'x', translate_engine: 'local' }, formBase);
+  check('同时改提示词和引擎 → 两类各一条',
+    pend(both).length === 1 && appl(both).length === 1, JSON.stringify(both));
+
+  // 提示文案：三种组合说法必须不同，且不能说谎
+  check('没改动 → 无提示文案', msgOf(formBase, formBase) === '',
+    JSON.stringify(msgOf(formBase, formBase)));
+  const msgOnlyEngine = msgOf({ ...formBase, translate_engine: 'local' }, formBase);
+  check('只有引擎改 → 文案说「已生效」，不说会丢失',
+    msgOnlyEngine.indexOf('已生效') !== -1 && msgOnlyEngine.indexOf('会丢失') === -1,
+    msgOnlyEngine);
+  const msgOnlyPending = msgOf({ ...formBase, system: 'x' }, formBase);
+  check('只有待保存 → 文案说「会丢失」',
+    msgOnlyPending.indexOf('会丢失') !== -1, msgOnlyPending);
+  check('只有待保存 → 提醒回去点保存',
+    msgOnlyPending.indexOf('保存设置') !== -1, msgOnlyPending);
+  const msgBoth = msgOf({ ...formBase, system: 'x', translate_engine: 'local' }, formBase);
+  check('两者都有 → 两类分开写',
+    msgBoth.indexOf('会丢失') !== -1 && msgBoth.indexOf('已生效') !== -1, msgBoth);
+
+  // 缺字段/空对象不能抛（关窗路径抛异常会把弹窗卡死）
+  const safe = (cur, saved) => {
+    try {
+      const d = vm.runInContext(
+        `settingsDirtyFields(${JSON.stringify(cur)}, ${JSON.stringify(saved)})`, sandbox);
+      return d && Array.isArray(d.pending) && Array.isArray(d.applied);
+    } catch { return false; }
+  };
+  check('两侧都是空对象不抛异常', safe({}, {}));
+  check('current 为 null 不抛异常', safe(null, formBase));
+  check('saved 为 null 不抛异常', safe(formBase, null));
+  check('缺 translate_engine 字段不抛异常', safe({ system: 'x' }, { system: '' }));
 
   /* ------------------------------------------------------------------ */
+
   console.log('\n23. 改动记录的相对时间 shortAgo');
   /* ------------------------------------------------------------------ */
 
