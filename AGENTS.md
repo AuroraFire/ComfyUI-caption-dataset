@@ -584,6 +584,24 @@ md5 对不上任何现存图的行，宁可不动也不猜。创建索引只有�
 所以「自动编号」是常驻控件（`index.html` 里的 `#uploadAutoName`）而不是每次问一句，
 勾选状态存 `localStorage`。
 
+### 5.21 全局快捷键已占用的组合（加新键前先看这里）
+
+单一入口是 `app.js` 里 `document.addEventListener('keydown')` 的那个 handler，
+新键加在 `if (!mod) return` 之后、与现有分支同级。
+
+| 组合 | 动作 |
+|---|---|
+| `Ctrl+S` | 保存 |
+| `Ctrl+Z` | 撤销 |
+| `Ctrl+Shift+Z` / `Ctrl+Y` | 重做 |
+| `Ctrl+H` | 当前文件内查找替换 |
+| `Ctrl+L` | 定位到列表（把左栏滚到当前图那一条） |
+| `Ctrl+Alt+D` | 切换深色/浅色 |
+| `Esc` | 嵌在浮层里时关闭浮层 |
+
+`Ctrl+L` 在浏览器里是聚焦地址栏，但这是 Electron 全屏浮层、没有地址栏，
+且页面内输入框不抢这个组合（handler 挂 `document` 且 `preventDefault()`）。
+
 ---
 
 ## 6. 前端陷阱（都实际踩过）
