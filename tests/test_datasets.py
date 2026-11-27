@@ -113,6 +113,24 @@ for raw, err in cases:
 
 check("非法字符剥除后可用", ds.sanitize_stem("a<b>") == "ab")
 
+# ComfyUI 的临时导出名以 COM 开头，但完全合法。曾经用 startswith("COM")
+# 一律当保留名拒绝，整批上传全失败（用户实测报"文件名是系统保留名"）。
+for name in ("ComfyUI_temp_agbyi_00005_", "ComfyUI_temp_x_00001_", "COMIC_01", "LPTrack"):
+    why = expect_error(lambda n=name: ds.sanitize_stem(n), "")
+    check(f"COM 开头非保留名放行 {name}", why is None, why or "")
+
+# 真正的保留名仍要拒
+for name in ("COM1", "COM9", "LPT1", "com1", "COM", "nul", "AUX"):
+    why = expect_error(lambda n=name: ds.sanitize_stem(n), "保留名")
+    check(f"真保留名仍拒绝 {name}", why is None, why or "")
+check("COM0 不是保留名", ds.is_reserved_name("COM0") is False)
+check("COM10 不是保留名", ds.is_reserved_name("COM10") is False)
+
+# history 的消毒兜底也要认同一套判据（那边是改名而不是报错）
+check("history 对 ComfyUI 临时名不兜底", hist._safe_stem("ComfyUI_temp_agbyi_00005_")
+      == "ComfyUI_temp_agbyi_00005_")
+check("history 对真保留名兜底", hist._safe_stem("COM1") == "caption")
+
 print("=" * 68)
 print("2. 自动命名")
 

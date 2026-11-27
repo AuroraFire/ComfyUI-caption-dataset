@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -62,12 +63,29 @@ def history_path(root: str, stem: str) -> str:
     return os.path.join(history_dir(root), safe + ".jsonl")
 
 
+# Windows 保留设备名。COM1–COM9 / LPT1–LPT9 才算保留，裸 COM/LPT 也算。
+# 判据放在这里（低层、不依赖别的模块），datasets.py 反过来引用它。
+_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL", "COM", "LPT"}
+_RESERVED_PREFIXED = re.compile(r"^(COM|LPT)[1-9]$", re.IGNORECASE)
+
+
+def is_reserved_name(stem: str) -> bool:
+    """stem 是否是 Windows 保留设备名。
+
+    只认精确的 COM/CON/NUL… 与 COM1–COM9/LPT1–LPT9。**不要**写成
+    startswith("COM")——`ComfyUI_temp_ab12_00001_` 这种 ComfyUI 临时导出名
+    会被整批误判成保留名（实测踩过：一上传就报"系统保留名"）。
+    """
+    up = str(stem or "").strip(" .").upper()
+    return up in _RESERVED_NAMES or bool(_RESERVED_PREFIXED.match(up))
+
+
 def _safe_stem(stem: str) -> str:
     # os.path.basename 挡掉路径分隔符；剩下的再挡 Windows 保留字符和保留名。
     base = os.path.basename(str(stem or ""))
     out = "".join(ch for ch in base if ch not in '\\/:*?"<>|' and ord(ch) >= 32)
     out = out.strip(" .")
-    if not out or out in {"CON", "PRN", "AUX", "NUL"} or out.upper().startswith("COM"):
+    if not out or is_reserved_name(out):
         out = "caption"
     return out
 

@@ -49,8 +49,10 @@ INDEX_FILENAME = "index.tsv"
 # _pair() 与训练脚本的 *.txt 通配都看不见它。
 RENAMING_PREFIX = ".renaming-"
 
-# Windows 保留设备名（不含带扩展名的形式，那个由扩展名检查兜住）。
-_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL"}
+# Windows 保留设备名的判据放在 history.py（低层、无依赖），这里借过来用。
+# 那边注释记着踩过的坑：`startswith("COM")` 会把 ComfyUI 的临时导出名
+# （ComfyUI_temp_ab12_00001_）整批误判成保留名。
+is_reserved_name = hist.is_reserved_name
 
 
 class DatasetError(Exception):
@@ -78,7 +80,7 @@ def sanitize_stem(name: str) -> str:
     if not cleaned:
         raise DatasetError(f"文件名含非法字符: {name!r}")
     stem_part = cleaned
-    if stem_part.upper() in _RESERVED_NAMES or stem_part.upper().startswith("COM"):
+    if is_reserved_name(stem_part):
         raise DatasetError(f"文件名是系统保留名: {stem_part}")
     return stem_part
 
