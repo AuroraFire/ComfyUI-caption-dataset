@@ -754,6 +754,30 @@ function applyEngineFields(cfg) {
   if (eng === 'local') refreshLocalmtStatus();
 }
 
+/**
+ * 把引擎选择立刻写到后端。
+ *
+ * 为什么不复用 saveSettings()：那个函数会连带提交数据集目录和凭据，
+ * 还会在 root 非空时关闭弹窗、重新加载整个数据集。改一个下拉框不该有这些副作用。
+ * 这里只提交 translate_engine 一个字段 —— 后端是"字段是否出现"判断的，
+ * 单独发它不会碰别的配置。
+ */
+async function persistEngine(engine) {
+  try {
+    await api('/config', { method: 'POST', body: JSON.stringify({ translate_engine: engine }) });
+  } catch (e) {
+    toast('切换引擎失败：' + e.message, 'danger');
+    // 落盘失败就让界面回到后端的真实状态，别让下拉框继续骗人
+    try {
+      const cfg = await api('/config');
+      state.config = cfg;
+      applyEngineFields(cfg);
+    } catch {
+      // 连读都失败，只能保留当前显示
+    }
+  }
+}
+
 /** 本地模型状态 -> 一行可读文本。单进程显存读不到时用整机已用兜底。 */
 function localmtUsageText(st) {
   if (!st || !st.loaded) return '未加载';
@@ -1499,7 +1523,11 @@ function renderEditor() {
 /* ------------------------------------------------------------------ */
 
 // tag → 中文释义。一处查过就记住：65 个 tag 的卡片反复重绘时不重复打后端。
-// 值可能是 '' (查过但没有)，所以判断用 has() 不能用真值。
+// 值可能是 '' (词库确实没有这个 tag)，所以判断用 has() 不能用真值。
+//
+// 但**查询失败不能写成 ''**：'' 的含义是"查过了、确实没有"，缓存了就不会再查。
+// 机翻失败（显存不足、没凭据）也写成 '' 的话，用户改用引擎后重试永远拿不到结果。
+// 失败一律不写缓存，返回 null 让调用方知道"这次不算数"。
 const tagGlossCache = new Map();
 
 /** 在后台把这一行缺中文的 tag 都查一遍，查到一个就补进对应的 chip。 */
@@ -1511,7 +1539,8 @@ function hydrateTagGlosses(tags, index) {
       return;
     }
     resolveTagGloss(tag).then((zh) => {
-      tagGlossCache.set(key, zh);
+      // null = 这次没查成（网络/引擎报错），不写缓存，下次重绘会再试
+      if (zh !== null) tagGlossCache.set(key, zh);
       if (zh) applyTagGloss(index, pos, tag, zh);
     });
   });
@@ -1522,6 +1551,12 @@ function hydrateTagGlosses(tags, index) {
  *
  * 为什么不默认机翻：一行几十个 tag，全送百度是几十次请求、按字数计费，
  * 而且画师名和组合词翻出来没有意义。词库覆盖 84%，剩下 16% 基本是这类词。
+ *
+ * 返回值三态，调用方必须区分：
+ *   '中文'  → 查到了
+ *   ''      → 词库确实没有，且机翻没开（本次会话的确定结论，可以缓存）
+ *   null    → 这次没查成（网络错、引擎报错、机翻返回空）。**不能缓存**，
+ *             否则用户改用百度后重试也永远拿不到结果。
  */
 async function resolveTagGloss(tag) {
   const keys = tagLookupKeys(tag);
@@ -1530,7 +1565,23 @@ async function resolveTagGloss(tag) {
     if (hit && hit.zh) return hit.zh;
   }
   if (!state.tagGlossTranslate) return '';
-  const mt = await translateOne(tag, 'en', 'zh').catch(() => '');
+
+  // 不走 translateOne：它把「调用失败」和「译文为空」都压成 ''，
+  // 这里正需要分清这两件事，所以直接看结果里的 error 字段。
+  let r;
+  try {
+    const out = await api('/translate', {
+      method: 'POST',
+      body: JSON.stringify({ sentences: [tag], from: 'en', to: 'zh' }),
+    });
+    r = (out.results || [])[0];
+  } catch {
+    return null;
+  }
+  if (!r) return null;
+  if (r.error) return null;           // 引擎不可用：这次不算数，下次再试
+
+  const mt = r.translated || '';
   // 机翻把专有名词原样吐回来（如 `word → word`）等于没翻。当成没查到，
   // 否则 chip 上会出现「word word」这种比没有更让人困惑的显示。
   if (isSameAsSource(mt, tag)) return '';
@@ -3210,6 +3261,7 @@ async function translateTagGlosses(force) {
     // 机翻打开时会慢，但那是用户主动选的。
     let done = 0;
     let withZh = 0;
+    let failed = 0;
     const CONCURRENCY = 8;
     let cursor = 0;
 
@@ -3219,6 +3271,7 @@ async function translateTagGlosses(force) {
         cursor += 1;
         const zh = await resolveTagGlossAndCache(tag);
         if (zh) withZh += 1;
+        else if (zh === null) failed += 1;   // 查询失败，不算"确实没有"
         done += 1;
         btn.textContent = `查中文 ${done}/${todo.length}…`;
       }
@@ -3229,12 +3282,22 @@ async function translateTagGlosses(force) {
     // 补进芯片：重绘整屏比逐个定位更简单，而且缓存已经热了
     renderEditor();
 
-    const missing = todo.length - withZh;
+    // 失败单独的提示：那批没有进缓存，换好引擎再点一次就会重试。
+    // 混进"没查到"里会让人以为这些 tag 本来就无解。
+    if (failed) {
+      toast(`${failed} 个 tag 查询失败（引擎不可用），换好引擎后再点一次即可重试`,
+        'warning');
+    }
+
+    const missing = todo.length - withZh - failed;
     if (missing) {
       toast(`完成：${withZh} 个有中文，${missing} 个没查到`
         + (state.tagGlossTranslate ? '' : '（可开「机翻补全」再试）'), 'info');
-    } else {
+    } else if (withZh) {
       toast(`完成：${withZh} 个 tag 都有中文了`, 'success');
+    } else if (!failed) {
+      // 全都没有中文、也没有失败：词库确实没收录，别报"都有中文了"
+      toast('这些 tag 词库里没有中文', 'info');
     }
   } catch (e) {
     toast('查中文失败：' + e.message, 'danger');
@@ -3249,16 +3312,26 @@ async function resolveTagGlossAndCache(tag) {
   const key = tag.toLowerCase();
   if (tagGlossCache.has(key)) return tagGlossCache.get(key);
   const zh = await resolveTagGloss(tag);
-  tagGlossCache.set(key, zh);
+  // null = 这次没查成，不写缓存，下次还会重试（见 resolveTagGloss 的三态说明）
+  if (zh !== null) tagGlossCache.set(key, zh);
   return zh;
 }
 
 async function translateRange(indices, force) {
   if (!indices.length) return;
-  const todo = force ? indices : indices.filter((i) => !state.translations[i]);
+  // 判据是 hasTranslation（core.js），不是 `!state.translations[i]`：
+  // 翻失败的条目是 `{error}`，非空，旧写法会把它们当成"已翻译"永久跳过，
+  // 于是红字留在屏幕上怎么点「翻译本图」都不消失。详见 hasTranslation 的注释。
+  const todo = force ? indices : indices.filter((i) => !hasTranslation(state.translations[i]));
   if (!todo.length) {
     toast('这些句子已经翻译过了', 'info');
     return;
+  }
+
+  // 重翻时先把旧结果清空。否则这批里失败的句子会留着上一轮的 error 条目，
+  // 而成功的句子又会被重新赋值 —— 界面上分不清哪条是这一次的结果。
+  if (force) {
+    todo.forEach((i) => { state.translations[i] = null; });
   }
 
   const btn = document.getElementById('btnTranslate');
@@ -4187,16 +4260,24 @@ function bindEvents() {
   document.getElementById('btnBarLocalmtLoad').onclick = loadLocalmt;
   document.getElementById('btnBarLocalmtUnload').onclick = unloadLocalmt;
   // 切到本地时才显示模型面板；切回百度就藏起来，避免看不懂的面板一直在那
-  document.getElementById('engineSelect').onchange = (ev) => {
+  document.getElementById('engineSelect').onchange = async (ev) => {
     const panel = document.getElementById('localmtPanel');
     const bar = document.getElementById('localmtBar');
     const isLocal = ev.target.value === 'local';
     if (panel) panel.hidden = !isLocal;
     if (bar) bar.hidden = !isLocal;
-    // 立刻反映到 state.engine，轮询靠它判断要不要跑（保存前就先生效，
-    // 否则选完本地要等到点保存才停止空转/开始刷新）
+    // 立刻反映到 state.engine，轮询靠它判断要不要跑
     state.engine = isLocal ? 'local' : 'baidu';
     if (isLocal) refreshLocalmtStatus();
+
+    // 立刻落盘，不等人点「保存设置」。
+    //
+    // 踩过的坑：原来只改 state.engine，后端配置要等「保存设置」才更新。
+    // 用户把下拉框切到百度、直接点「翻译本图」，后端仍在用本地引擎 →
+    // 报「显存不足…请改用百度引擎」，而屏幕上那个框明明写着百度。
+    // 自相矛盾的提示，排查成本极高。
+    // 引擎是个独立开关，不涉及凭据，没有理由要求额外一次保存动作。
+    await persistEngine(ev.target.value === 'local' ? 'local' : 'baidu');
   };
   // 弹窗打开时也刷新一次，保证两处显示同步
   const settingsModalEl = document.getElementById('settingsModal');

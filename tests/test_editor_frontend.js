@@ -803,6 +803,43 @@ setImmediate(() => {
     barText({ loaded: true, unload_in_seconds: -5 }));
 
   /* ------------------------------------------------------------------ */
+  console.log('\n22.5 回归：翻失败的条目不能被当成已翻译');
+  /* ------------------------------------------------------------------ */
+
+  // 用户实测的复现路径：
+  //   1. 引擎还在 local，点「翻译本图」→ 每句写下 {error: "显存不足…"}
+  //   2. 切回百度、再点「翻译本图」→ 旧写法 `!state.translations[i]` 是 false，
+  //      这些句子被当成"已经有译文了"全部跳过，红字原样留在屏幕上
+  //   3. 点「重翻这句」（force=true 绕过过滤器）却能正常翻译
+  // 判据必须是「有非空 text」，不是「对象存在」。
+  const hasTr = get('hasTranslation');
+
+  check('null 算没翻', hasTr(null) === false);
+  check('undefined 算没翻', hasTr(undefined) === false);
+  check('{text: 中文} 算已翻译', hasTr({ text: '一个女孩' }) === true);
+  check('{error} 不算已翻译 —— 这就是红字不消失的根因',
+    hasTr({ error: '显存不足：当前空闲 5.6 GB' }) === false,
+    JSON.stringify(hasTr({ error: 'x' })));
+  check('空 text 不算已翻译（本地引擎偶尔返回空串）',
+    hasTr({ text: '' }) === false);
+  check('纯空白 text 不算已翻译', hasTr({ text: '   ' }) === false);
+  check('缺 text 字段不算已翻译', hasTr({ cached: true }) === false);
+
+  // 过滤器行为：模拟切回百度后重进这一屏的状态
+  const pickTodo = (trs) => {
+    vm.runInContext(`state.translations = ${JSON.stringify(trs)};`, sandbox);
+    return vm.runInContext(
+      `[0,1,2].filter((i) => !hasTranslation(state.translations[i]))`, sandbox);
+  };
+  const afterFailure = pickTodo([{ error: '显存不足' }, { error: '显存不足' }, null]);
+  check('失败条目会重新进入待翻译队列',
+    JSON.stringify(afterFailure) === JSON.stringify([0, 1, 2]),
+    JSON.stringify(afterFailure));
+  const mixed = pickTodo([{ text: '好的译文' }, { error: '显存不足' }, null]);
+  check('已有译文的不重翻，失败的才重翻',
+    JSON.stringify(mixed) === JSON.stringify([1, 2]), JSON.stringify(mixed));
+
+  /* ------------------------------------------------------------------ */
   console.log('\n23. 改动记录的相对时间 shortAgo');
   /* ------------------------------------------------------------------ */
 

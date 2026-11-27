@@ -677,6 +677,55 @@ try:
     finally:
         routes.RUNTIME_DIR = plugin_backup
 
+    print("   回归：单独提交 translate_engine 只改引擎")
+    # 前端的引擎下拉现在改完立刻落盘（不再等「保存设置」）。
+    # 它只发 {translate_engine} 一个字段，所以这个接口必须做到：
+    #   1) 能把 local 切成 baidu —— 这正是用户踩到的场景
+    #   2) 不碰 root / recent_roots / 其它配置
+    #
+    # CONFIG_FILE 是模块级常量，只换 RUNTIME_DIR 不够（它仍指向真文件），
+    # 必须一并替换，否则测试会写进用户真实的 runtime/。
+    cfg_dir = os.path.join(tmp, "cfgtest")
+    os.makedirs(cfg_dir, exist_ok=True)
+    fake_cfg_file = os.path.join(cfg_dir, "editor_config.json")
+    cfg_backup = (routes.RUNTIME_DIR, routes.CONFIG_FILE)
+    try:
+        routes.RUNTIME_DIR = cfg_dir
+        routes.CONFIG_FILE = fake_cfg_file
+        fake_root = os.path.join(tmp, "cfgdataroot")
+        os.makedirs(fake_root, exist_ok=True)
+        with open(fake_cfg_file, "w", encoding="utf-8") as f:
+            json.dump({"root": fake_root, "recent_roots": [fake_root],
+                       "translate_engine": "local", "localmt_idle_timeout": 90}, f)
+
+        status, body, err = call(routes.api_save_config,
+                                 FakeRequest(body={"translate_engine": "baidu"}))
+        check("切回百度返回 200", status == 200, f"{status} {err}")
+        check("返回的引擎已是 baidu",
+              body.get("config", {}).get("translate_engine") == "baidu",
+              str(body.get("config")))
+        with open(fake_cfg_file, encoding="utf-8") as f:
+            saved = json.load(f)
+        check("磁盘上的引擎也变成 baidu", saved.get("translate_engine") == "baidu",
+              str(saved.get("translate_engine")))
+        check("单独提交引擎不动 root", saved.get("root") == fake_root,
+              str(saved.get("root")))
+        check("单独提交引擎不动 recent_roots",
+              saved.get("recent_roots") == [fake_root],
+              str(saved.get("recent_roots")))
+        check("单独提交引擎不动其它配置项",
+              saved.get("localmt_idle_timeout") == 90,
+              str(saved.get("localmt_idle_timeout")))
+
+        # 非法值不落盘、回退默认
+        status, body, err = call(routes.api_save_config,
+                                 FakeRequest(body={"translate_engine": "nonsense"}))
+        check("非法引擎值不改变已存配置",
+              body.get("config", {}).get("translate_engine") == "baidu",
+              str(body.get("config")))
+    finally:
+        routes.RUNTIME_DIR, routes.CONFIG_FILE = cfg_backup
+
     print("\n10. 以文搜图")
 
     # 词首匹配：tail 命中 tails / tail_raised，不命中 retail / detail；
