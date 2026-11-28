@@ -170,10 +170,10 @@ vm.createContext(sandbox);
 
 // 顺序必须和 index.html 一致：core.js 先，app.js 后。两者共享同一个沙箱，
 // 所以 app.js 调 core.js 的函数是走全局查找——和浏览器里完全一样的行为。
-const SCRIPTS = [
-  { file: 'editor/core.js', label: 'core.js' },
-  { file: 'editor/app.js', label: 'app.js' },
-];
+// 顺序来自 tests/script_order.js（check_globals.js 也用它），
+// 三处（index.html / 本文件 / check_globals）不再各抄一份。
+const { SCRIPTS: SCRIPT_FILES } = require('./script_order');
+const SCRIPTS = SCRIPT_FILES.map((f) => ({ file: `editor/${f}`, label: f }));
 
 for (const { file, label } of SCRIPTS) {
   const src = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');

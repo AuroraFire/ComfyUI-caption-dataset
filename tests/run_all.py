@@ -51,12 +51,17 @@ def _discover() -> list[tuple[str, list[str]]]:
             jobs.append((name[:-3], [py, "-X", "utf8", "-I", os.path.join(HERE, name)]))
     if os.path.isfile(os.path.join(HERE, "test_editor_frontend.js")):
         jobs.append(("test_editor_frontend", ["node", os.path.join(HERE, "test_editor_frontend.js")]))
+    # 跨文件全局符号检查：拆成多个普通 <script> 之后，函数调用是隐式的，
+    # 写错名字或漏搬只有运行时才 undefined。这个脚本用 vm 真跑一遍各文件，
+    # 抓「同名重复声明」与「加载即报错」。
+    if os.path.isfile(os.path.join(HERE, "check_globals.js")):
+        jobs.append(("check_globals", ["node", os.path.join(HERE, "check_globals.js")]))
     return jobs
 
 
 # 测试自己的通过标志。test_editor / test_routes 等打「全部通过」，
-# test_datasets / test_reviewed 打「all passed」。
-_PASS = re.compile(r"全部通过|all passed")
+# test_datasets / test_reviewed 打「all passed」，check_globals 打「检查通过」。
+_PASS = re.compile(r"全部通过|all passed|检查通过")
 _FAIL_LINE = re.compile(r"FAIL |失败 \d+|FAILED \d+|Traceback|Error:", re.M)
 
 
