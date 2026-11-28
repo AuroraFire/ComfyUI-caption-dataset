@@ -48,10 +48,11 @@ ComfyUI-caption-dataset/
 | 文件 | 行数 | 职责 | 改动风险 |
 |---|---|---|---|
 | `nodes.py` | 305 | 三个节点 | 低，但改了要跑 `test_nodes.py`（自己生成测试图，无外部依赖） |
-| `routes.py` | 1878 | 全部 HTTP 接口 + 缩略图缓存清理 | **高**：所有路径安全都在这里 |
+| `routes.py` | 2240 | 全部 HTTP 接口 + 缩略图缓存清理 | **高**：所有路径安全都在这里 |
 | `recaption.py` | 534 | 子进程：ToriiGate 重新描述单张图 + CaptionClean 清洗链 + 提示词覆盖 | 中：唯一新推理代码，改提示词/清洗要同步测试 |
 | `translate.py` | 425 | 百度翻译 + 切句 + 磁盘缓存 + 本地引擎批处理入口 | 中：切句影响保存 |
 | `localmt.py` | 330 | 本地翻译引擎生命周期：惰性启动、空闲卸载、显存测量 | 中：子进程管理 + Windows PDH |
+| `openai_client.py` | 221 | OpenAI Chat Completions 兼容客户端：`chat()` 是唯一出口（翻译引擎「API」与重新描述后端「API」共用）+ API Key 存取 | 中：**真实计费**，测试必须整段打桩；见 §5.23 |
 | `localmt_worker.py` | 250 | 子进程：llama.cpp 加载 GGUF，stdin/stdout 行协议 | 中：**协议通道隔离见 §5.10** |
 | `history.py` | 300 | 版本历史存取 + 跨文件改动总览扫描 | 中：uid 语义见 §5.3；`scan_overview` 只读勿建目录 |
 | `difftext.py` | 225 | 行级 + 词级 diff | 中：只此一份实现 |
@@ -179,7 +180,7 @@ node custom_nodes/ComfyUI-caption-dataset/tests/test_editor_frontend.js
 
 - **`-I` 是必须的**：隔离模式，避免 `sys.path` 里混进别的东西。
 - **必须用 ComfyUI 的 `.venv`**，不是系统 Python。`nodes.py` / `routes.py` 依赖 `torch`。
-- **十一套全绿才算改完**（10 套 Python + 1 套前端）。其中 8 套不需要 torch，
+- **十三套全绿才算改完**（11 套 Python + 1 套前端 + 1 套全局符号检查）。其中 9 套不需要 torch，
   系统 Python 也能跑——`docs/RELEASING.md` 的 CI 示例靠这个。
 - 每个测试里 `HERE` 是 `tests/`（临时文件写这里），`PKG` 是包根（源码在这里）。
   新增测试要照抄这两行，别把源码路径写成 `HERE/xxx.py`。
@@ -673,6 +674,63 @@ const editing = /^(INPUT|TEXTAREA|SELECT)$/.test((t && t.tagName) || '')
 
 ---
 
+### 5.23 API 引擎与 API 重新描述：协议调用只有一个出口
+
+实现在 `openai_client.py`，行为契约见 `openspec/specs/openai-compatible-backend/`。
+直连 OpenAI 与兼容网关是同一件事，只差接口地址。
+
+**① 真实请求是真实计费，`openai_client.chat()` 是唯一的出口。** 翻译（`translate()`
+→ `chat()`）、重新描述（`vision_message()` + `chat()`）都经过它。测试一律把它换成
+假函数，并**断言假函数的调用次数**——只断言「返回值对」抓不到某条路径绕过打桩
+真的发了请求。`test_openai_client.py` 用本地假 HTTP 服务测协议本身，不打外网。
+
+**② API Key 与百度凭据同等对待（§5.2），但存在另一个文件。** `runtime/openai_config.json`
+只有 `api_key` 一个键；`editor_config.json` 里只放非敏感的接口地址与两个模型名。
+理由：`editor_config.json` 被设置弹窗整份读写、被测试用临时文件替换，Key 混进去
+后任何一处 `json.dump(cfg)` 都可能把它带进日志或测试产物。读写只有
+`openai_client.load_api_key` / `save_api_key` 两个函数。
+
+**Key 的路径不要设模块级常量。** `routes` 里每次从 `RUNTIME_DIR` 现算
+（`oa.load_api_key(RUNTIME_DIR)`）：测试会把 `RUNTIME_DIR` 换到临时目录，
+模块级常量会继续指向真实目录（`CONFIG_FILE` 就得靠测试手工替换才不出事）。
+
+**③ 给重新描述子进程传连接走环境变量，不走命令行参数。** 命令行在任务管理器 /
+`ps` 里对同用户可见，Key 不该出现在那里；也不让子进程自己读 `runtime/` 下的文件
+——路径知识留在 `routes` 一处。变量名定义在 `openai_client`（`ENV_API_*`），
+`recaption.py` 是 `python -I` 子进程，靠把自身目录加进 `sys.path` 来 import 它。
+
+**④ 错误文本绝不能带 Key。** `httpx` 的异常字符串可能含请求头，所以 `chat()`
+捕获后只输出「类型名 + 归一化后的 URL」，**不输出异常原文**；响应体截断前先把
+Key 替换成 `***`。超时提示不用 `int()`——小于 1 秒会显示成「超过 0 秒」。
+
+**⑤ 接口地址不自动补 `/v1`。** 只做「去尾斜杠 + `/chat/completions`」。有的网关
+自己把 `/chat/completions` 路由在根下，补了会 404；填错时错误说明带最终 URL，一眼能看出。
+
+**⑥ 翻译逐句一个请求，不整批发。** 与本地引擎同构（`translate._translate_batch`
+两者共用）：缓存查询在整批开头做，**同批里的重复句仍各发一次**——三个引擎一直
+如此，不是 bug。整批发会让一句出错整批重来，守不住「单句失败不中断整批」。
+
+**⑦ 清洗链只作用于重新描述，不作用于翻译。** `recaption.process()` 是为「描述图像
+的散文」写的（去开场套话、改写角色名、补主语），用在逐句译文上会把正常中文改坏。
+API 重新描述过完整清洗链，保证三个来源的描述风格一致。
+
+**⑧ API 后端不卸载本地翻译模型。** `_release_localmt_for_recaption()` 只在
+`recaption_backend == "local"` 时调用：API 推理在服务端，没有理由腾本机显存（§5.13
+的互斥只针对两个本地模型）。
+
+**⑨ 前端引擎是三态，别写「非 local 即 baidu」。** `wireEngineSeg` / `applyEngineFields`
+/ `engineSelect.onchange` / `persistEngine` 原来各有一处 `=== 'local' ? 'local' : 'baidu'`，
+加第三个值时四处都要改，漏一处就是「选了 API 却被存成百度」。现在统一走
+`core.js: normalizeEngine()`，非法值由它和后端 `VALID_ENGINES` 两头兜底。
+
+**⑩ 就绪徽标按当前引擎判断。** `translateReadiness()`（core.js）：百度看凭据、
+本地不看、API 看接口地址 / Key / 模型名。原来只看百度凭据，选了 API 且已配好的
+用户会看到「翻译未配置，请填写百度凭据」。
+
+**范围外的两条，是有意的**：流式输出、自动重试、「测试连接」按钮都没做；
+**tag 释义与收藏词补全的机翻兜底仍走百度**（`routes._favorite_zh`）——那是词级别的
+短文本，选了 API 引擎又没配百度凭据时这两处拿不到中文。
+
 ## 6. 前端陷阱（都实际踩过）
 
 ### 6.1 `WEB_DIRECTORY` 必须是 `./js`
@@ -822,7 +880,7 @@ openspec archive <名字> -y                 # 归档，spec delta 合并进 ope
 2. 读 openspec/specs/ 里对应能力的规格，确认你要改的行为是怎么被承诺的
 3. 改代码
 4. for f in editor/*.js; do node --check "$f"; done   （改了前端时）
-5. 跑 tests/run_all.py（自动发现全部十一套）
+5. 跑 tests/run_all.py（自动发现全部测试）
 6. 需要真机验证的，提醒用户重启 ComfyUI，然后自己用 curl / 浏览器验
 7. 清理测试产物（数据集里的临时 .txt/.png/.bak/.caption_history）
 8. 行为变了就改规格（见 §7.0），然后一起提交
@@ -861,7 +919,7 @@ git ls-files | grep -Ei 'baidu_config|editor_config|translation_cache|thumb_cach
 # ④ 密钥从未进过历史
 git log --all --oneline -- baidu_config.json    # 空
 
-# ⑤ 十一套测试全绿（一条命令，自动发现）
+# ⑤ 全部测试全绿（一条命令，自动发现）
 .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/run_all.py
 ```
 

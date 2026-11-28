@@ -462,6 +462,45 @@ function hasTranslation(entry) {
  * 3. **引擎只在值真的变了时才算**。打开时就记下当时的值，没动过就不报——
  *    否则每次打开设置什么都没改，关窗都弹一次。
  */
+const TRANSLATE_ENGINES = ['baidu', 'local', 'api'];
+const RECAPTION_BACKENDS = ['local', 'api'];
+
+/** 引擎取值归一：认识的原样返回，否则回退默认。后端 VALID_ENGINES 兜底同一份集合。 */
+function normalizeEngine(value) {
+  return TRANSLATE_ENGINES.indexOf(value) >= 0 ? value : 'baidu';
+}
+
+function normalizeRecaptionBackend(value) {
+  return RECAPTION_BACKENDS.indexOf(value) >= 0 ? value : 'local';
+}
+
+/**
+ * 翻译就绪徽标。按当前引擎看各自的必要条件：
+ * 百度看凭据；本地不看（模型随时能加载）；API 看接口地址 / Key / 模型名齐不齐。
+ * 这里只判断"配没配齐"，不判断配得对不对——对不对只有真调一次才知道。
+ */
+function translateReadiness(cfg) {
+  const c = cfg || {};
+  const engine = normalizeEngine(c.translate_engine);
+  if (engine === 'local') {
+    return { ready: true, label: '翻译已就绪', title: '使用本地翻译模型' };
+  }
+  if (engine === 'api') {
+    const ok = !!(c.openai_base_url && c.openai_has_key && c.openai_model);
+    return {
+      ready: ok,
+      label: ok ? '翻译已就绪' : 'API 未配置',
+      title: ok ? 'API 引擎已配置' : 'API 引擎缺少接口地址 / API Key / 模型名，请到设置里填写',
+    };
+  }
+  const ok = !!c.baidu_configured;
+  return {
+    ready: ok,
+    label: ok ? '翻译已就绪' : '翻译未配置',
+    title: ok ? '百度翻译凭据已配置' : '百度翻译凭据未配置，请到设置里填写',
+  };
+}
+
 function settingsDirtyFields(current, saved) {
   const cur = current || {};
   const old = saved || {};
@@ -477,6 +516,13 @@ function settingsDirtyFields(current, saved) {
   if (text(cur.system) !== text(old.system)) pending.push('系统提示词');
   if (text(cur.character) !== text(old.character)) pending.push('人物版提示词');
   if (text(cur.style) !== text(old.style)) pending.push('画风版提示词');
+  // API 连接与重新描述后端：随「保存设置」走，关窗会丢，全部算 pending。
+  // API Key 按"有没有填"判断，不和旧值比——界面从来拿不到已存的 Key。
+  if (text(cur.openaiBaseUrl) !== text(old.openaiBaseUrl)) pending.push('API 接口地址');
+  if (text(cur.openaiKey)) pending.push('API Key');
+  if (text(cur.openaiModel) !== text(old.openaiModel)) pending.push('API 翻译模型名');
+  if (text(cur.recaptionBackend) !== text(old.recaptionBackend)) pending.push('重新描述后端');
+  if (text(cur.recaptionModel) !== text(old.recaptionModel)) pending.push('重新描述模型名');
 
   const applied = [];
   if (text(cur.translate_engine) && text(cur.translate_engine) !== text(old.translate_engine)) {

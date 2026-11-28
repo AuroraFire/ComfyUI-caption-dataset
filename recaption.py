@@ -1,4 +1,4 @@
-"""Standalone subprocess entry point: re-caption one image with ToriiGate.
+"""Standalone subprocess entry point: re-caption one image with ToriiGate or an API.
 
 Invoked by routes.py as a one-shot child process:
 
@@ -648,25 +648,8 @@ def _models_dir() -> str:
     )
 
 
-def run_recaption(image_path: str, mode: str, out_path: str, dry_run: bool = False) -> None:
-    """Re-caption one image in the given mode, writing prose to out_path.
-
-    dry_run (or env RECAPTION_DRY_RUN=1) short-circuits: no model loading, a fixed
-    string is written to out_path. Otherwise loads llama_cpp lazily (it prints 4
-    banner lines to stdout) and runs one completion. Any model/inference error is
-    printed to stderr and the process exits non-zero.
-    """
-    prompt = load_prompts().get(mode)
-    if not prompt:
-        raise ValueError(
-            f"未知重写模式: {mode!r}（可选: {', '.join(sorted(MODE_PROMPTS))}）"
-        )
-
-    if dry_run or os.environ.get("RECAPTION_DRY_RUN") == "1":
-        with open(out_path, "w", encoding="utf-8") as f:
-            f.write(DRY_RUN_TEXT)
-        return
-
+def _caption_local(prompt: str, image_path: str) -> str:
+    """本地 ToriiGate：惰性加载 llama_cpp（import 时打 4 行横幅），跑一次补全。"""
     # Imported lazily: llama_cpp prints 4 banner lines to stdout on import, and the
     # module must stay importable by tests without that noise or the heavy load.
     from llama_cpp import Llama
@@ -689,10 +672,72 @@ def run_recaption(image_path: str, mode: str, out_path: str, dry_run: bool = Fal
             seed=1234,
             max_tokens=1536,
         )
-        text = result["choices"][0]["message"]["content"]
+        return result["choices"][0]["message"]["content"]
     except Exception as e:
         print(f"recaption failed: {e}", file=sys.stderr)
         sys.exit(1)
+
+
+def _caption_api(prompt: str, image_path: str) -> str:
+    """OpenAI 兼容接口：同一套 system / 提示词、同一套图片缩放，只换消息格式。"""
+    # `python -I` 不把脚本所在目录放进 sys.path，手动加进来才能 import 同目录模块。
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import openai_client as oa
+
+    api_key = os.environ.get(oa.ENV_API_KEY, "").strip()
+    base_url = os.environ.get(oa.ENV_API_BASE_URL, "").strip()
+    model = os.environ.get(oa.ENV_API_MODEL, "").strip()
+    missing = [n for n, v in (("接口地址", base_url), ("API Key", api_key),
+                              ("重新描述模型名", model)) if not v]
+    # noqa: E501（下面三个 getenv 的变量名定义在 openai_client，两边共用一份）
+    if missing:
+        print("recaption failed: API 重新描述未配置，缺少" + "、".join(missing),
+              file=sys.stderr)
+        sys.exit(1)
+    try:
+        timeout = float(os.environ.get(oa.ENV_API_TIMEOUT, "") or oa.DEFAULT_TIMEOUT)
+    except ValueError:
+        timeout = oa.DEFAULT_TIMEOUT
+
+    try:
+        return oa.chat(
+            oa.vision_message(prompt, load_prompts()["system"],
+                              load_and_resize(image_path)),
+            base_url=base_url, api_key=api_key, model=model, timeout=timeout)
+    except oa.OpenAIError as e:
+        print(f"recaption failed: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+def run_recaption(image_path: str, mode: str, out_path: str, dry_run: bool = False,
+                  backend: str = "local") -> None:
+    """Re-caption one image in the given mode, writing prose to out_path.
+
+    backend="local" loads ToriiGate in this process; backend="api" calls an
+    OpenAI-compatible endpoint. 后处理（剥开场冒号、去思考段、清洗链）两种后端
+    共用，保证不同来源的描述风格一致、角色名不泄漏。
+
+    dry_run (or env RECAPTION_DRY_RUN=1) short-circuits: no model loading, a fixed
+    string is written to out_path. Any model/inference error is printed to stderr
+    and the process exits non-zero.
+    """
+    prompt = load_prompts().get(mode)
+    if not prompt:
+        raise ValueError(
+            f"未知重写模式: {mode!r}（可选: {', '.join(sorted(MODE_PROMPTS))}）"
+        )
+
+    if dry_run or os.environ.get("RECAPTION_DRY_RUN") == "1":
+        with open(out_path, "w", encoding="utf-8") as f:
+            f.write(DRY_RUN_TEXT)
+        return
+
+    if backend == "api":
+        text = _caption_api(prompt, image_path)
+    else:
+        text = _caption_local(prompt, image_path)
 
     if text.startswith(": "):
         text = text[2:]
@@ -719,10 +764,14 @@ def main(argv=None) -> None:
                         help="Prompt mode: character or style.")
     parser.add_argument("--out", required=True,
                         help="File to write the prose into (UTF-8).")
+    parser.add_argument("--backend", choices=("local", "api"), default="local",
+                        help="local: ToriiGate in this process; api: OpenAI-compatible "
+                             "endpoint (connection passed via environment).")
     parser.add_argument("--dry-run", action="store_true",
                         help="Write a fixed string without loading the model.")
     args = parser.parse_args(argv)
-    run_recaption(args.image, args.mode, args.out, dry_run=args.dry_run)
+    run_recaption(args.image, args.mode, args.out, dry_run=args.dry_run,
+                  backend=args.backend)
 
 
 if __name__ == "__main__":

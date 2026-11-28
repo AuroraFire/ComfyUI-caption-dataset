@@ -2127,6 +2127,11 @@ textarea.zh-hit {
 }
 
 /* 三列提示词 */
+/* API 连接三栏（接口地址 / Key / 模型名）：Key 框等宽字体但别让浏览器图标撑高 */
+#openaiPanel .settings-cols3 { margin-top: .7rem; }
+
+#openaiPanel .settings-row-desc { margin-top: .55rem; }
+
 .settings-cols3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

@@ -366,6 +366,114 @@ try:
     finally:
         rec.PROMPTS_FILE = prompts_backup
 
+    print("\n8. API 后端（--backend api）")
+
+    # recaption.py 是 `python -I` 子进程，靠把自身目录加进 sys.path 来 import
+    # openai_client。这里模拟同一路径；真实请求是真实计费，chat() 整段换掉。
+    here_dir = os.path.dirname(os.path.abspath(rec.__file__))
+    if here_dir not in sys.path:
+        sys.path.insert(0, here_dir)
+    import openai_client as oa
+
+    big = os.path.join(tmp, "big_api.png")
+    small = os.path.join(tmp, "small_api.png")
+    Image.new("RGB", (3000, 2000), (120, 80, 60)).save(big)
+    Image.new("RGB", (640, 480), (10, 200, 30)).save(small)
+
+    chat_backup = oa.chat
+    calls = []
+
+    def fake_chat(messages, *, base_url, api_key, model, timeout=300):
+        calls.append({"messages": messages, "base_url": base_url,
+                      "model": model, "timeout": timeout,
+                      "has_key": api_key == "sk-rec-test"})
+        return "The image features a cat girl standing in a corridor.\n\nShe smiles."
+
+    env_backup = {k: os.environ.get(k) for k in
+                  (oa.ENV_API_KEY, oa.ENV_API_BASE_URL, oa.ENV_API_MODEL,
+                   oa.ENV_API_TIMEOUT)}
+    try:
+        oa.chat = fake_chat
+        os.environ[oa.ENV_API_KEY] = "sk-rec-test"
+        os.environ[oa.ENV_API_BASE_URL] = "https://gw.example/v1/"
+        os.environ[oa.ENV_API_MODEL] = "vision-model"
+        os.environ[oa.ENV_API_TIMEOUT] = "77"
+
+        # ① 大图按长边上限缩放，与本地后端同一套
+        calls.clear()
+        out = os.path.join(tmp, "api_out.txt")
+        rec.run_recaption(big, "style", out, backend="api")
+        check("API 重写调了一次", len(calls) == 1, str(len(calls)))
+        m = calls[0]["messages"]
+        check("消息是 system + user", [x["role"] for x in m] == ["system", "user"])
+        check("system 用的是有效提示词", m[0]["content"] == rec.load_prompts()["system"])
+        check("模式提示词原样送入",
+              m[1]["content"][0] == {"type": "text", "text": rec.STYLE_PROMPT})
+        check("连接参数来自环境变量", calls[0]["model"] == "vision-model" and
+              calls[0]["has_key"] and calls[0]["timeout"] == 77.0, str(calls[0]["model"]))
+        url = m[1]["content"][1]["image_url"]["url"]
+        check("图片是 jpeg data URL", url.startswith("data:image/jpeg;base64,"))
+        import base64
+        with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as im:
+            check("大图长边压到 1536", max(im.size) == 1536, str(im.size))
+            check("宽高比保持", im.size == (1536, 1024), str(im.size))
+
+        # ② 小图不放大
+        calls.clear()
+        rec.run_recaption(small, "character", out, backend="api")
+        url = calls[0]["messages"][1]["content"][1]["image_url"]["url"]
+        with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as im:
+            check("小图保持原尺寸", im.size == (640, 480), str(im.size))
+        check("人物模式提示词送入",
+              calls[0]["messages"][1]["content"][0]["text"] == rec.CHARACTER_PROMPT)
+
+        # ③ 输出过清洗链：开场套话与角色名都要被处理
+        with open(out, encoding="utf-8") as f:
+            text = f.read()
+        check("结果非空", bool(text.strip()), repr(text))
+        check("开场套话被去掉", not text.startswith("The image features"), repr(text[:60]))
+        check("角色名被改写", "cat girl" not in text.lower(), repr(text))
+
+        # ④ 缺配置：非零退出、不发请求
+        calls.clear()
+        saved_model = os.environ.pop(oa.ENV_API_MODEL)
+        try:
+            try:
+                rec.run_recaption(small, "style", out, backend="api")
+                check("缺模型名时退出非零", False, "没退出")
+            except SystemExit as e:
+                check("缺模型名时退出非零", e.code == 1, str(e.code))
+            check("缺配置时不发请求", calls == [], str(len(calls)))
+        finally:
+            os.environ[oa.ENV_API_MODEL] = saved_model
+
+        # ⑤ 服务端报错：非零退出
+        def boom(*a, **kw):
+            raise oa.OpenAIError("API 返回 HTTP 401：鉴权失败，请检查 API Key")
+        oa.chat = boom
+        try:
+            rec.run_recaption(small, "style", out, backend="api")
+            check("API 报错时退出非零", False, "没退出")
+        except SystemExit as e:
+            check("API 报错时退出非零", e.code == 1, str(e.code))
+
+        # ⑥ dry-run 在 API 后端下照样不碰网络
+        oa.chat = fake_chat
+        calls.clear()
+        dry = os.path.join(tmp, "api_dry.txt")
+        rec.run_recaption(small, "style", dry, dry_run=True, backend="api")
+        with open(dry, encoding="utf-8") as f:
+            check("dry-run 写入固定文本", f.read() == rec.DRY_RUN_TEXT)
+        check("dry-run 不发请求", calls == [], str(len(calls)))
+    finally:
+        oa.chat = chat_backup
+        for k, v in env_backup.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

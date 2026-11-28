@@ -1142,7 +1142,7 @@ try:
     orig_recaption = routes._run_recaption_subprocess
     try:
         # 成功：假子进程返回散文，正文不得含子进程 stdout 日志
-        def fake_ok(image_path, mode):
+        def fake_ok(image_path, mode, *a, **kw):
             return "A goat woman stands...\n\nShe wears a cloak."
 
         routes._run_recaption_subprocess = fake_ok
@@ -1174,7 +1174,7 @@ try:
         check("不存在 stem 404", st == 404, f"{st} {body}")
 
         # 子进程非零退出（错误路径）→ 500 + 错误文本
-        def fake_fail(image_path, mode):
+        def fake_fail(image_path, mode, *a, **kw):
             raise routes.web.HTTPInternalServerError(text="重新描述失败：显存不足")
 
         routes._run_recaption_subprocess = fake_fail
@@ -1248,7 +1248,7 @@ try:
             fake_lm3 = _FakeLM(loaded=True, fail=True,
                                on_unload=lambda: order.append("unload"))
 
-            def fake_ok_tracked(image_path, mode):
+            def fake_ok_tracked(image_path, mode, *a, **kw):
                 order.append("recaption")
                 return "Rest after failure."
 
@@ -1452,6 +1452,205 @@ try:
                          FakeRequest(query={}, body={"root": nope, "stem": "001",
                                                      "marked": True}))
     check("白名单外 403", st == 403, f"{st} {body}")
+
+    print("\n18. OpenAI 兼容引擎（API）")
+
+    # 真实请求是真实计费：chat() 是唯一出口，这里整段换掉，并断言调用次数，
+    # 防止某条路径绕过打桩。
+    oa = routes.oa
+    orig_recaption_run = routes._run_recaption_subprocess
+    lm_getter_backup = routes._get_localmt
+    REAL_KEY = "sk-test-" + "z" * 20
+    api_dir = os.path.join(tmp, "api_runtime")
+    os.makedirs(api_dir, exist_ok=True)
+    api_cfg = os.path.join(api_dir, "editor_config.json")
+    chat_calls = []
+
+    def fake_chat(messages, *, base_url, api_key, model, timeout=300):
+        user = messages[-1]["content"]
+        chat_calls.append({"user": user, "base_url": base_url,
+                           "model": model, "has_key": api_key == REAL_KEY})
+        if user == "BOOM":
+            raise oa.OpenAIError("API 返回 HTTP 500：服务端出错")
+        # 真 chat() 已经去过思考段，桩函数保持同一契约
+        return "【译】" + (user if isinstance(user, str) else "image")
+
+    api_backup = (routes.RUNTIME_DIR, routes.CONFIG_FILE, routes.CACHE_FILE,
+                  oa.chat)
+    try:
+        routes.RUNTIME_DIR = api_dir
+        routes.CONFIG_FILE = api_cfg
+        routes.CACHE_FILE = os.path.join(tmp, "api_cache.jsonl")
+        routes._cache = None
+        oa.chat = fake_chat
+        with open(api_cfg, "w", encoding="utf-8") as f:
+            json.dump({"root": dataset, "recent_roots": [dataset]}, f)
+
+        # ① 未配置时：只有布尔与长度，默认后端 local
+        st, body, err = call(routes.api_config, FakeRequest())
+        check("GET config 200", st == 200, f"{st} {err}")
+        check("未配置时无 Key", body.get("openai_has_key") is False, str(body))
+        check("Key 位数为 0", body.get("openai_key_len") == 0, str(body))
+        check("重新描述默认本地", body.get("recaption_backend") == "local", str(body))
+
+        # ② 保存连接配置
+        st, body, err = call(routes.api_save_config, FakeRequest(body={
+            "translate_engine": "api", "openai_base_url": " https://gw.example/v1/ ",
+            "openai_model": "gpt-x", "recaption_model": "gpt-vision",
+            "recaption_backend": "api", "openai_api_key": REAL_KEY}))
+        check("保存 API 配置 200", st == 200, f"{st} {err}")
+        cfg = body.get("config", {})
+        check("引擎为 api", cfg.get("translate_engine") == "api", str(cfg))
+        check("接口地址已去空白", cfg.get("openai_base_url") == "https://gw.example/v1",
+              str(cfg.get("openai_base_url")))
+        check("翻译模型名回传", cfg.get("openai_model") == "gpt-x", str(cfg))
+        check("重写模型名回传", cfg.get("recaption_model") == "gpt-vision", str(cfg))
+        check("重写后端为 api", cfg.get("recaption_backend") == "api", str(cfg))
+        check("已配置 Key", cfg.get("openai_has_key") is True and
+              cfg.get("openai_key_len") == len(REAL_KEY), str(cfg))
+        check("保存响应不含 Key 原文", REAL_KEY not in json.dumps(body, ensure_ascii=False))
+        check("Key 落在单独文件", oa.load_api_key(api_dir) == REAL_KEY)
+        with open(api_cfg, encoding="utf-8") as f:
+            check("Key 不进 editor_config.json",
+                  REAL_KEY not in f.read(), api_cfg)
+
+        st, body, err = call(routes.api_config, FakeRequest())
+        check("GET config 不含 Key 原文",
+              REAL_KEY not in json.dumps(body, ensure_ascii=False), str(body)[:80])
+
+        # ③ 遮罩值 / 空值不覆盖
+        call(routes.api_save_config, FakeRequest(body={"openai_api_key": "sk-ab***"}))
+        check("带 * 的 Key 不覆盖", oa.load_api_key(api_dir) == REAL_KEY)
+        call(routes.api_save_config, FakeRequest(body={"openai_api_key": ""}))
+        check("空 Key 不覆盖", oa.load_api_key(api_dir) == REAL_KEY)
+
+        # ④ 非法后端值不落盘
+        st, body, err = call(routes.api_save_config,
+                             FakeRequest(body={"recaption_backend": "nonsense"}))
+        check("非法重写后端不落盘", body.get("config", {}).get("recaption_backend") == "api",
+              str(body.get("config")))
+
+        # ⑤ 单独提交一个字段不动其它
+        call(routes.api_save_config, FakeRequest(body={"openai_model": "gpt-y"}))
+        with open(api_cfg, encoding="utf-8") as f:
+            saved = json.load(f)
+        check("模型名已更新", saved.get("openai_model") == "gpt-y", str(saved))
+        check("单独提交模型名不动 root", saved.get("root") == dataset, str(saved))
+        check("单独提交模型名不动引擎", saved.get("translate_engine") == "api",
+              str(saved))
+        check("单独提交模型名不动接口地址",
+              saved.get("openai_base_url") == "https://gw.example/v1", str(saved))
+
+        # ⑥ 翻译：连接配全 → 逐句调用，共享缓存，<think> 被去掉
+        chat_calls.clear()
+        st, body, err = call(routes.api_translate, FakeRequest(
+            body={"sentences": ["Long hair.", "BOOM", "Long hair."]}))
+        check("API 翻译 200", st == 200, f"{st} {err}")
+        check("响应标明引擎 api", body.get("engine") == "api", str(body))
+        res = body.get("results") or []
+        check("结果长度等于输入", len(res) == 3, str(len(res)))
+        check("译文原样返回", res[0].get("translated") == "【译】Long hair.",
+              str(res[0]))
+        check("单句失败不中断整批", "HTTP 500" in (res[1].get("error") or "") and
+              res[2].get("error") is None, str(res))
+        # 缓存查询在整批开头做，所以同批里的重复句仍然各发一次（三个引擎一致）
+        check("未命中缓存每句一次请求", len(chat_calls) == 3, str(len(chat_calls)))
+        check("请求带对了模型", chat_calls[0]["model"] == "gpt-y", str(chat_calls[0]))
+        check("请求带对了 Key", all(c["has_key"] for c in chat_calls))
+        check("失败计数", body.get("errors") == 1, str(body))
+
+        # 再翻一次：全部命中缓存，一次请求都不发
+        chat_calls.clear()
+        st, body, err = call(routes.api_translate, FakeRequest(
+            body={"sentences": ["Long hair."]}))
+        check("已译句子不再发请求", chat_calls == [], str(chat_calls))
+        check("缓存命中标记", body["results"][0].get("cached") is True, str(body))
+
+        # ⑦ 连接未配全：逐句给出缺项，绝不发请求
+        chat_calls.clear()
+        call(routes.api_save_config, FakeRequest(body={"openai_base_url": "",
+                                                       "openai_model": ""}))
+        st, body, err = call(routes.api_translate, FakeRequest(
+            body={"sentences": ["A.", "B."]}))
+        res = body.get("results") or []
+        check("未配全时仍 200 且逐句报错", st == 200 and len(res) == 2 and
+              all(r.get("error") for r in res), f"{st} {str(res)[:120]}")
+        check("错误指明缺接口地址", "接口地址" in (res[0].get("error") or ""), str(res))
+        check("错误指明缺模型名", "翻译模型名" in (res[0].get("error") or ""), str(res))
+        check("未配全时零请求", chat_calls == [], str(chat_calls))
+
+        # ⑧ 重新描述走 API：不卸载本地模型，子进程收到 backend=api
+        call(routes.api_save_config, FakeRequest(body={
+            "openai_base_url": "https://gw.example/v1", "openai_model": "gpt-y"}))
+        fake_lm_api = _FakeLM(loaded=True)
+        routes._get_localmt = lambda: fake_lm_api
+        seen = []
+
+        def fake_run(image_path, mode, backend="local", cfg=None):
+            seen.append(backend)
+            return "A goat woman stands via API.\n\nShe wears a cloak."
+        routes._run_recaption_subprocess = fake_run
+        st, body, err = call(routes.api_recaption, FakeRequest(
+            body={"root": dataset, "stem": "001", "mode": "style"}))
+        check("API 重写 200", st == 200 and body.get("ok") is True, f"{st} {err}")
+        check("子进程收到 backend=api", seen == ["api"], str(seen))
+        check("API 重写不卸载本地模型", fake_lm_api.unload_calls == 0,
+              str(fake_lm_api.unload_calls))
+        check("released_localmt 为假", body.get("released_localmt") is False, str(body))
+
+        # 缺重新描述模型名：500 + 指明缺项，不起子进程
+        call(routes.api_save_config, FakeRequest(body={"recaption_model": ""}))
+        seen.clear()
+        st, body, err = call(routes.api_recaption, FakeRequest(
+            body={"root": dataset, "stem": "001", "mode": "style"}))
+        check("缺重写模型名 500", st == 500, f"{st}")
+        check("错误指明缺重新描述模型名", "重新描述模型名" in (body or ""),
+              f"{body} {err}")
+        check("缺配置时不起子进程", seen == [], str(seen))
+
+        # 非法后端值回退 local，且本地后端照旧卸载
+        with open(api_cfg, encoding="utf-8") as f:
+            raw = json.load(f)
+        raw["recaption_backend"] = "whatever"
+        with open(api_cfg, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        fake_lm_local = _FakeLM(loaded=True)
+        routes._get_localmt = lambda: fake_lm_local
+        seen.clear()
+        st, body, err = call(routes.api_recaption, FakeRequest(
+            body={"root": dataset, "stem": "001", "mode": "style"}))
+        check("非法后端值回退 local", st == 200 and seen == ["local"], f"{st} {seen}")
+        check("本地后端照旧卸载", fake_lm_local.unload_calls == 1,
+              str(fake_lm_local.unload_calls))
+
+        # 真实子进程 argv 契约（API 后端 + dry-run 不发请求）
+        image_path = os.path.join(dataset, "001.png")
+        prev_dry = os.environ.get("RECAPTION_DRY_RUN")
+        os.environ["RECAPTION_DRY_RUN"] = "1"
+        try:
+            text = orig_recaption_run(image_path, "style", "api", raw)
+            check("真实子进程 argv 契约成立（api, dry-run）",
+                  "A goat woman" in (text or ""), repr(text)[:80])
+        finally:
+            if prev_dry is None:
+                os.environ.pop("RECAPTION_DRY_RUN", None)
+            else:
+                os.environ["RECAPTION_DRY_RUN"] = prev_dry
+
+        # child_env：四个变量齐、不改动原环境
+        env = oa.child_env(api_dir, {"openai_base_url": "https://gw.example/v1",
+                                     "recaption_model": "gpt-vision"}, timeout=300)
+        check("子进程环境带 Key", env[oa.ENV_API_KEY] == REAL_KEY)
+        check("子进程环境带模型名", env[oa.ENV_API_MODEL] == "gpt-vision")
+        check("子进程环境带超时", env[oa.ENV_API_TIMEOUT] == "300")
+        check("子进程环境保留原 PATH", env.get("PATH") == os.environ.get("PATH"))
+    finally:
+        routes.RUNTIME_DIR, routes.CONFIG_FILE, routes.CACHE_FILE = api_backup[:3]
+        routes._cache = None
+        oa.chat = api_backup[3]
+        routes._run_recaption_subprocess = orig_recaption
+        routes._get_localmt = lm_getter_backup
+
 
 finally:
     shutil.rmtree(tmp, ignore_errors=True)

@@ -460,6 +460,7 @@ async function loadConfig() {
   state.config = cfg;
   document.getElementById('rootInput').value = cfg.root || '';
   applyCredentialFields(cfg);
+  applyOpenaiFields(cfg);
   applyEngineFields(cfg);
   refreshLocalmtStatus();
 
@@ -495,20 +496,7 @@ async function loadConfig() {
     });
   }
 
-  const badge = document.getElementById('statBadge');
-  // 只有两种状态：配好了 / 没配。
-  // 曾经加过第三种「凭据格式异常」，判据是长度——那是错的：一个真正可用的
-  // 凭据是 17+20 位，被误报成异常。长度不是可靠判据，凭据是否有效只有
-  // 真正调用接口才知道（失败会直接报 52003 在翻译面板上）。
-  if (cfg.baidu_configured) {
-    badge.textContent = '翻译已就绪';
-    badge.className = 'badge text-bg-success';
-    badge.title = '百度翻译凭据已配置';
-  } else {
-    badge.textContent = '翻译未配置';
-    badge.className = 'badge text-bg-warning';
-    badge.title = '百度翻译凭据未配置，请到设置里填写';
-  }
+  applyTranslateBadge(cfg);
 
   // 保存的凭据位数为 0 或明显过短时，在设置弹窗里提一句（仅此而已，不影响就绪判断）
   const hint = document.getElementById('credHint');
@@ -541,6 +529,93 @@ async function loadConfig() {
  * baidu_config.json，真实凭据被静默覆盖——这个 bug 真出现过。
  * 和密钥框一致：留空 = 不改，用 placeholder 说明已配置多少位。
  */
+/**
+ * 翻译就绪徽标。判据按当前引擎走，见 core.js: translateReadiness。
+ *
+ * 为什么不只用百度凭据判断：加了本地与 API 引擎之后，选了 API 且已配好连接的
+ * 用户，还会看到「翻译未配置，请填写百度凭据」——那句提示是错的。
+ */
+function applyTranslateBadge(cfg) {
+  const badge = document.getElementById('statBadge');
+  if (!badge) return;
+  const r = translateReadiness(cfg);
+  badge.textContent = r.label;
+  badge.className = 'badge ' + (r.ready ? 'text-bg-success' : 'text-bg-warning');
+  badge.title = r.title;
+}
+
+/**
+ * 按 /config 的返回更新 API 连接与重新描述后端相关的界面。
+ *
+ * API Key 与百度凭据同一条规矩：**输入框永远不回填**，只用 placeholder 说明
+ * 已配置多少位。接口地址与两个模型名不是敏感信息，直接回填。
+ */
+function applyOpenaiFields(cfg) {
+  const base = document.getElementById('openaiBaseUrlInput');
+  if (base) base.value = cfg.openai_base_url || '';
+  const model = document.getElementById('openaiModelInput');
+  if (model) model.value = cfg.openai_model || '';
+  const rModel = document.getElementById('recaptionModelInput');
+  if (rModel) rModel.value = cfg.recaption_model || '';
+
+  const key = document.getElementById('openaiKeyInput');
+  if (key) {
+    key.value = '';
+    key.placeholder = cfg.openai_has_key
+      ? `已配置 ${cfg.openai_key_len || 0} 位（留空 = 不改）`
+      : 'API Key';
+  }
+  const hint = document.getElementById('openaiHint');
+  if (hint) {
+    const parts = [];
+    parts.push(cfg.openai_has_key
+      ? `API Key 已配置（${cfg.openai_key_len || 0} 位）。留空 = 不改。`
+      : '尚未配置 API Key。');
+    parts.push(cfg.openai_model ? '' : '翻译还缺模型名。');
+    hint.textContent = parts.filter(Boolean).join(' ');
+  }
+  applyTranslateBadge(cfg);
+  applyRecaptionBackendFields(cfg);
+}
+
+/** 重新描述后端分段按钮代理隐藏的 <select>（做法同 wireEngineSeg）。 */
+function wireRecaptionBackendSeg() {
+  const seg = document.getElementById('recaptionBackendSeg');
+  const sel = document.getElementById('recaptionBackendSelect');
+  if (!seg || !sel) return;
+  seg.querySelectorAll('button').forEach((btn) => {
+    btn.onclick = () => {
+      const next = normalizeRecaptionBackend(btn.dataset.backend);
+      if (sel.value === next) return;
+      sel.value = next;
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+  });
+  // 这一项随「保存设置」走，所以 onchange 只管界面显隐，不落盘。
+  sel.onchange = () => applyRecaptionBackendFields({ recaption_backend: sel.value });
+}
+
+/** 把重新描述后端反映到分段按钮与「重新描述模型名」行的显隐。 */
+function applyRecaptionBackendFields(cfg) {
+  const sel = document.getElementById('recaptionBackendSelect');
+  const backend = normalizeRecaptionBackend(cfg && cfg.recaption_backend);
+  if (sel) sel.value = backend;
+  const seg = document.getElementById('recaptionBackendSeg');
+  if (seg) {
+    seg.querySelectorAll('button').forEach((b) => {
+      b.setAttribute('aria-pressed', String(normalizeRecaptionBackend(b.dataset.backend) === backend));
+    });
+  }
+  const row = document.getElementById('recaptionModelRow');
+  if (row) row.hidden = backend !== 'api';
+  const desc = document.getElementById('recaptionBackendDesc');
+  if (desc) {
+    desc.textContent = backend === 'api'
+      ? '请求发往 OpenAI 兼容接口，在本机不占显存，也不会卸载本地翻译模型。'
+      : '本地模型在本机加载 ToriiGate，占用约 4.6 GB 显存，重写前会卸载本地翻译模型。';
+  }
+}
+
 function applyCredentialFields(cfg) {
   const appIdInput = document.getElementById('appIdInput');
   if (appIdInput) {
@@ -565,22 +640,10 @@ function applyCredentialFields(cfg) {
       : '尚未配置。与 APP ID 一起填。';
   }
 
-  const badge = document.getElementById('statBadge');
-  if (badge) {
-    // 只有两种状态：配好了 / 没配。
-    // 曾经加过第三种「凭据格式异常」，判据是长度——那是错的：一个真正可用的
-    // 凭据是 17+20 位，被误报成异常。长度不是可靠判据，凭据是否有效只有
-    // 真正调用接口才知道（失败会直接报 52003 在翻译面板上）。
-    if (cfg.baidu_configured) {
-      badge.textContent = '翻译已就绪';
-      badge.className = 'badge text-bg-success';
-      badge.title = '百度翻译凭据已配置';
-    } else {
-      badge.textContent = '翻译未配置';
-      badge.className = 'badge text-bg-warning';
-      badge.title = '百度翻译凭据未配置，请到设置里填写';
-    }
-  }
+  // 徽标按当前引擎判断，不再只看百度凭据（见 applyTranslateBadge）。
+  // 长度不是可靠判据——一个真正可用的百度凭据是 17+20 位，曾因长度被误报成异常；
+  // 凭据是否有效只有真正调用接口才知道（失败会直接报 52003 在翻译面板上）。
+  applyTranslateBadge(cfg);
 
   const hint = document.getElementById('credHint');
   if (hint) {
@@ -759,6 +822,11 @@ function readSettingsFields() {
     // 引擎也要拍进快照：它改完立刻落盘，但关窗时仍要告诉用户"这次切换算数了"，
     // 否则切完下拉框点 X 毫无反馈，看起来像改动被丢了（实际报上来的问题）。
     translate_engine: val('engineSelect'),
+    openaiBaseUrl: val('openaiBaseUrlInput'),
+    openaiKey: val('openaiKeyInput'),
+    openaiModel: val('openaiModelInput'),
+    recaptionBackend: val('recaptionBackendSelect'),
+    recaptionModel: val('recaptionModelInput'),
   };
 }
 
@@ -813,6 +881,12 @@ async function saveSettings() {
     app_id: document.getElementById('appIdInput').value.trim(),
     secret_key: document.getElementById('secretInput').value.trim(),
     translate_engine: document.getElementById('engineSelect').value,
+    // API 连接与重新描述后端。Key 留空 = 不改、带 * 的一律当没填，由后端再挡一次。
+    openai_base_url: document.getElementById('openaiBaseUrlInput').value.trim(),
+    openai_api_key: document.getElementById('openaiKeyInput').value.trim(),
+    openai_model: document.getElementById('openaiModelInput').value.trim(),
+    recaption_backend: document.getElementById('recaptionBackendSelect').value,
+    recaption_model: document.getElementById('recaptionModelInput').value.trim(),
   };
   const stateEl = document.getElementById('settingsState');
 
@@ -833,9 +907,12 @@ async function saveSettings() {
     stateEl.textContent = '已保存';
     document.getElementById('secretInput').value = '';
     document.getElementById('appIdInput').value = '';
+    // 保存后 Key 框同样清空：留空 = 不改，快照比对时不会误报
+    document.getElementById('openaiKeyInput').value = '';
     // 保存后凭据长度可能变了，placeholder 和「位数不足」提示都要跟着刷新，
     // 否则刚补全的凭据还挂着上一轮的警告。
     if (out.config) applyCredentialFields(out.config);
+    if (out.config) applyOpenaiFields(out.config);
     if (out.config) applyEngineFields(out.config);
     // 保存成功 = 当前值就是已落盘的值，快照要跟着更新。
     // 否则刚保存完关窗，拦截器还会拿旧快照比对，弹出「有未保存改动」。
@@ -907,7 +984,7 @@ function wireEngineSeg() {
   if (!seg || !sel) return;
   seg.querySelectorAll('button').forEach((btn) => {
     btn.onclick = () => {
-      const next = btn.dataset.engine === 'local' ? 'local' : 'baidu';
+      const next = normalizeEngine(btn.dataset.engine);
       if (sel.value === next) return;
       sel.value = next;
       // 派发 change 而不是直接调 persistEngine：面板显隐、state.engine、
@@ -922,7 +999,7 @@ function applyEngineFields(cfg) {
   const sel = document.getElementById('engineSelect');
   const panel = document.getElementById('localmtPanel');
   const bar = document.getElementById('localmtBar');
-  const eng = cfg && cfg.translate_engine === 'local' ? 'local' : 'baidu';
+  const eng = normalizeEngine(cfg && cfg.translate_engine);
   if (sel) sel.value = eng;
   // 分段按钮的按下态跟着 select 走——它是可见的那一份
   const seg = document.getElementById('engineSeg');
@@ -934,6 +1011,8 @@ function applyEngineFields(cfg) {
   // 只有选本地时才显示模型面板与一级工具栏开关——选百度时它们只是噪声
   if (panel) panel.hidden = eng !== 'local';
   if (bar) bar.hidden = eng !== 'local';
+  const oaPanel = document.getElementById('openaiPanel');
+  if (oaPanel) oaPanel.hidden = eng !== 'api';
   const modelEl = document.getElementById('localmtModel');
   if (modelEl && cfg && cfg.localmt_model) {
     modelEl.textContent = cfg.localmt_model;
@@ -1523,7 +1602,7 @@ function bindEvents() {
     // 报「显存不足…请改用百度引擎」，而屏幕上那个框明明写着百度。
     // 自相矛盾的提示，排查成本极高。
     // 引擎是个独立开关，不涉及凭据，没有理由要求额外一次保存动作。
-    await persistEngine(ev.target.value === 'local' ? 'local' : 'baidu');
+    await persistEngine(normalizeEngine(ev.target.value));
   };
   // 弹窗打开时也刷新一次，保证两处显示同步
   const settingsModalEl = document.getElementById('settingsModal');
@@ -1539,6 +1618,7 @@ function bindEvents() {
   }
   wireSettingsNav();
   wireEngineSeg();
+  wireRecaptionBackendSeg();
 
   document.getElementById('btnBrowse').onclick = () => {
     const start = document.getElementById('rootInput').value.trim();

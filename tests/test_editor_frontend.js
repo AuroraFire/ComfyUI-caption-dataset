@@ -1228,6 +1228,227 @@ setImmediate(() => {
   }
   check('step 不抛异常', stepThrew === null, stepThrew || '');
 
+
+
+/* ------------------------------------------------------------------ */
+/* 28. OpenAI 兼容引擎（API）：三态引擎 + 连接配置区                    */
+/* ------------------------------------------------------------------ */
+
+console.log('28. OpenAI 兼容引擎（API）');
+
+// 28.1 就绪判据按引擎走
+const readiness = get('translateReadiness');
+const rBaiduNone = readiness({ translate_engine: 'baidu', baidu_configured: false });
+check('百度无凭据 → 未就绪', rBaiduNone.ready === false && rBaiduNone.label === '翻译未配置',
+  JSON.stringify(rBaiduNone));
+const rBaiduOk = readiness({ translate_engine: 'baidu', baidu_configured: true });
+check('百度有凭据 → 就绪', rBaiduOk.ready === true, JSON.stringify(rBaiduOk));
+const rLocal = readiness({ translate_engine: 'local' });
+check('本地 → 就绪（不看凭据）', rLocal.ready === true, JSON.stringify(rLocal));
+const rApiOk = readiness({
+  translate_engine: 'api', openai_base_url: 'https://h/v1',
+  openai_has_key: true, openai_model: 'm',
+});
+check('API 配齐 → 就绪', rApiOk.ready === true && rApiOk.label === '翻译已就绪',
+  JSON.stringify(rApiOk));
+const rApiNoModel = readiness({
+  translate_engine: 'api', openai_base_url: 'https://h/v1', openai_has_key: true,
+});
+check('API 缺模型名 → 未就绪', rApiNoModel.ready === false && rApiNoModel.label === 'API 未配置',
+  JSON.stringify(rApiNoModel));
+const rApiNoKey = readiness({
+  translate_engine: 'api', openai_base_url: 'https://h/v1', openai_has_key: false,
+  openai_model: 'm',
+});
+check('API 缺 Key → 未就绪', rApiNoKey.ready === false, JSON.stringify(rApiNoKey));
+check('非法引擎 → 按百度判断', readiness({ translate_engine: 'zzz' }).label === '翻译未配置');
+check('空配置不炸', readiness(null).ready === false);
+
+// 28.2 归一化函数
+check('normalizeEngine 三个值原样', ['baidu', 'local', 'api'].every(
+  (e) => get('normalizeEngine')(e) === e));
+check('normalizeEngine 非法 → baidu', get('normalizeEngine')('nope') === 'baidu'
+  && get('normalizeEngine')(undefined) === 'baidu');
+check('normalizeRecaptionBackend 两个值原样', ['local', 'api'].every(
+  (e) => get('normalizeRecaptionBackend')(e) === e));
+check('normalizeRecaptionBackend 非法 → local', get('normalizeRecaptionBackend')('x') === 'local');
+
+// 沙箱原先没有 Event：以前没有测试走到「分段按钮派发 change」这一步。
+// 浏览器原生提供，这里补一个最小的。
+sandbox.Event = class Event {
+  constructor(type) { this.type = type; }
+};
+
+// 28.3 applyEngineFields 三态显隐：不能留任何一处「非 local 即 baidu」的二元判断
+const el = (id) => elementsById.get(id);
+function hiddenState() {
+  return {
+    localmtPanel: el('localmtPanel').hidden,
+    localmtBar: el('localmtBar').hidden,
+    openaiPanel: el('openaiPanel').hidden,
+  };
+}
+get('applyEngineFields')({ translate_engine: 'api' });
+check('选 api → select 是 api', el('engineSelect').value === 'api', el('engineSelect').value);
+check('选 api → state.engine 是 api', get('state').engine === 'api', get('state').engine);
+check('选 api → 显示 API 连接区', hiddenState().openaiPanel === false,
+  JSON.stringify(hiddenState()));
+check('选 api → 隐藏本地模型面板与工具栏',
+  hiddenState().localmtPanel === true && hiddenState().localmtBar === true,
+  JSON.stringify(hiddenState()));
+
+get('applyEngineFields')({ translate_engine: 'local' });
+check('选 local → 显示本地面板', hiddenState().localmtPanel === false
+  && hiddenState().localmtBar === false, JSON.stringify(hiddenState()));
+check('选 local → 隐藏 API 连接区', hiddenState().openaiPanel === true,
+  JSON.stringify(hiddenState()));
+
+get('applyEngineFields')({ translate_engine: 'baidu' });
+check('选 baidu → 两块都隐藏', hiddenState().localmtPanel === true
+  && hiddenState().openaiPanel === true, JSON.stringify(hiddenState()));
+
+get('applyEngineFields')({ translate_engine: 'zzz' });
+check('非法值 → 回退 baidu', el('engineSelect').value === 'baidu'
+  && get('state').engine === 'baidu', el('engineSelect').value);
+
+// 分段按钮的按下态：querySelectorAll 打桩成两个按钮
+const segBtns = [{ dataset: { engine: 'baidu' }, attributes: {} },
+                 { dataset: { engine: 'local' }, attributes: {} },
+                 { dataset: { engine: 'api' }, attributes: {} }];
+segBtns.forEach((b) => {
+  b.setAttribute = (k, v) => { b.attributes[k] = String(v); };
+  b.onclick = null;
+});
+el('engineSeg').querySelectorAll = () => segBtns;
+el('engineSelect').dispatchEvent = (ev) => { dispatched.push(ev.type); };
+const dispatched = [];
+get('applyEngineFields')({ translate_engine: 'api' });
+check('按下态只有 api 亮', segBtns.map((b) => b.attributes['aria-pressed']).join(',') === 'false,false,true',
+  segBtns.map((b) => b.attributes['aria-pressed']).join(','));
+// 点「API」按钮 → select 变 api 并派发 change
+get('wireEngineSeg')();
+el('engineSelect').value = 'baidu';
+segBtns[2].onclick();
+check('点 API 按钮 → select=api 且派发 change',
+  el('engineSelect').value === 'api' && dispatched.includes('change'),
+  `${el('engineSelect').value} ${dispatched}`);
+
+// 28.4 persistEngine 只提交 translate_engine 一个字段
+{
+  const realFetch = sandbox.fetch;
+  const calls = [];
+  sandbox.fetch = async (url, opts) => {
+    calls.push({ url: String(url), body: opts && opts.body ? JSON.parse(opts.body) : null });
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, config: {} }) };
+  };
+  vm.runInContext('persistEngine("api")', sandbox);
+  // persistEngine 是 async，但 fetch 在第一个 await 之前就已同步发出并被记录。
+  check('persistEngine 发了请求', calls.length === 1, calls.length);
+  check('提交的是 translate_engine=api', calls[0] && calls[0].body
+    && calls[0].body.translate_engine === 'api', JSON.stringify(calls[0] && calls[0].body));
+  check('只带这一个字段', calls[0] && calls[0].body
+    && Object.keys(calls[0].body).join(',') === 'translate_engine',
+    JSON.stringify(calls[0] && calls[0].body));
+  sandbox.fetch = realFetch;
+}
+
+// 28.5 applyOpenaiFields：Key 框永不回填
+get('applyOpenaiFields')({
+  openai_base_url: 'https://gw.example/v1', openai_has_key: true, openai_key_len: 28,
+  openai_model: 'gpt-x', recaption_model: 'gpt-v', recaption_backend: 'api',
+});
+check('接口地址回填', el('openaiBaseUrlInput').value === 'https://gw.example/v1',
+  el('openaiBaseUrlInput').value);
+check('翻译模型名回填', el('openaiModelInput').value === 'gpt-x', el('openaiModelInput').value);
+check('重新描述模型名回填', el('recaptionModelInput').value === 'gpt-v',
+  el('recaptionModelInput').value);
+check('API Key 输入框不回填', el('openaiKeyInput').value === '',
+  JSON.stringify(el('openaiKeyInput').value));
+check('Key placeholder 只说位数', /已配置 28 位/.test(el('openaiKeyInput').placeholder)
+  && el('openaiKeyInput').placeholder.indexOf('sk-') === -1, el('openaiKeyInput').placeholder);
+check('后端为 api 时显示重新描述模型名行', el('recaptionModelRow').hidden === false,
+  String(el('recaptionModelRow').hidden));
+
+get('applyOpenaiFields')({
+  openai_base_url: '', openai_has_key: false, openai_key_len: 0,
+  openai_model: '', recaption_model: '', recaption_backend: 'local',
+});
+check('未配置时 placeholder 是提示语', el('openaiKeyInput').placeholder === 'API Key',
+  el('openaiKeyInput').placeholder);
+check('后端为 local 时隐藏重新描述模型名行', el('recaptionModelRow').hidden === true,
+  String(el('recaptionModelRow').hidden));
+
+// 重新描述后端分段按钮
+const beBtns = [{ dataset: { backend: 'local' }, attributes: {} },
+                { dataset: { backend: 'api' }, attributes: {} }];
+beBtns.forEach((b) => {
+  b.setAttribute = (k, v) => { b.attributes[k] = String(v); };
+  b.onclick = null;
+});
+el('recaptionBackendSeg').querySelectorAll = () => beBtns;
+el('recaptionBackendSelect').dispatchEvent = () => { beChanges += 1; };
+let beChanges = 0;
+get('wireRecaptionBackendSeg')();
+el('recaptionBackendSelect').value = 'local';
+beBtns[1].onclick();
+check('点 API 后端按钮 → select=api 并派发 change',
+  el('recaptionBackendSelect').value === 'api' && beChanges === 1,
+  `${el('recaptionBackendSelect').value} ${beChanges}`);
+get('applyRecaptionBackendFields')({ recaption_backend: 'api' });
+check('后端按下态只有 api 亮',
+  beBtns.map((b) => b.attributes['aria-pressed']).join(',') === 'false,true',
+  beBtns.map((b) => b.attributes['aria-pressed']).join(','));
+check('后端非法值 → local', (get('applyRecaptionBackendFields')({ recaption_backend: 'zzz' }),
+  el('recaptionBackendSelect').value === 'local'), el('recaptionBackendSelect').value);
+
+// 28.6 判脏：API 连接与重写后端都是 pending
+const dirty = get('settingsDirtyFields');
+const saved = {
+  root: '', appId: '', secret: '', system: '', character: '', style: '',
+  translate_engine: 'baidu',
+  openaiBaseUrl: 'https://h/v1', openaiKey: '', openaiModel: 'm',
+  recaptionBackend: 'local', recaptionModel: '',
+};
+const same = dirty({ ...saved }, saved);
+check('什么都没改 → 不脏', same.pending.length === 0 && same.applied.length === 0,
+  JSON.stringify(same));
+
+const dUrl = dirty({ ...saved, openaiBaseUrl: 'https://other/v1' }, saved);
+check('改接口地址 → pending', dUrl.pending.indexOf('API 接口地址') !== -1, JSON.stringify(dUrl));
+const dModel = dirty({ ...saved, openaiModel: 'm2' }, saved);
+check('改翻译模型名 → pending', dModel.pending.indexOf('API 翻译模型名') !== -1,
+  JSON.stringify(dModel));
+const dKey = dirty({ ...saved, openaiKey: 'sk-new' }, saved);
+check('填了 API Key → pending', dKey.pending.indexOf('API Key') !== -1, JSON.stringify(dKey));
+const dBe = dirty({ ...saved, recaptionBackend: 'api' }, saved);
+check('改重新描述后端 → pending（不在 applied）',
+  dBe.pending.indexOf('重新描述后端') !== -1 && dBe.applied.length === 0, JSON.stringify(dBe));
+const dRm = dirty({ ...saved, recaptionModel: 'v' }, saved);
+check('改重新描述模型名 → pending', dRm.pending.indexOf('重新描述模型名') !== -1,
+  JSON.stringify(dRm));
+const dEng = dirty({ ...saved, translate_engine: 'api' }, saved);
+check('切引擎 → 只算 applied', dEng.applied.indexOf('翻译引擎') !== -1
+  && dEng.pending.length === 0, JSON.stringify(dEng));
+
+const msgApi = get('settingsDiscardMessage')(dUrl);
+check('改了 API 配置关窗 → 文案说会丢失',
+  msgApi.indexOf('会丢失') !== -1 && msgApi.indexOf('API 接口地址') !== -1, msgApi);
+
+// 28.7 readSettingsFields 读得到新字段
+vm.runInContext(`
+  document.getElementById('openaiBaseUrlInput').value = 'https://h/v1';
+  document.getElementById('openaiModelInput').value = 'm';
+  document.getElementById('recaptionModelInput').value = 'v';
+  document.getElementById('recaptionBackendSelect').value = 'api';
+  document.getElementById('openaiKeyInput').value = '';
+`, sandbox);
+const fields = get('readSettingsFields')();
+check('readSettingsFields 含接口地址', fields.openaiBaseUrl === 'https://h/v1',
+  JSON.stringify(fields.openaiBaseUrl));
+check('readSettingsFields 含重新描述后端', fields.recaptionBackend === 'api',
+  JSON.stringify(fields.recaptionBackend));
+check('readSettingsFields 含重新描述模型名', fields.recaptionModel === 'v',
+  JSON.stringify(fields.recaptionModel));
   console.log('\n' + '='.repeat(68));
   if (failures.length) {
     console.log(`失败 ${failures.length} 项: ${failures.join(', ')}`);

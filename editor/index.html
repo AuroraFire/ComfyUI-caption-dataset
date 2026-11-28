@@ -332,7 +332,7 @@
           <div class="settings-panel" role="tabpanel" data-panel="engine" hidden>
             <div class="settings-group-head">
               <h6>翻译引擎</h6>
-              <p>两个引擎共用同一份句级缓存——切过去已译过的句子不会重翻，也不会重复计费。</p>
+              <p>三个引擎共用同一份句级缓存——切过去已译过的句子不会重翻，也不会重复计费。</p>
             </div>
 
             <!-- 引擎项不随「保存设置」走，切了就落盘。这行提示必须说清，
@@ -348,7 +348,7 @@
             <div class="settings-row">
               <div class="settings-row-main">
                 <p class="settings-row-title">当前引擎</p>
-                <p class="settings-row-desc">选「本地模型」需要先加载模型，会占用约 5.6 GB 显存。</p>
+                <p class="settings-row-desc">「本地模型」需要先加载，占用约 5.6 GB 显存；「API」走 OpenAI 兼容接口（直连或中转网关），连接填在下方。</p>
               </div>
               <div class="settings-row-ctl">
                 <!-- 真正的状态载体：隐藏的 <select>，app-core.js 里的 .value /
@@ -357,10 +357,12 @@
                         aria-hidden="true">
                   <option value="baidu">百度翻译（在线，按字数计费）</option>
                   <option value="local">本地模型（离线，占显存）</option>
+                  <option value="api">API（OpenAI 兼容接口）</option>
                 </select>
                 <div class="settings-seg" id="engineSeg" role="group" aria-label="翻译引擎">
                   <button type="button" data-engine="baidu" aria-pressed="true">百度（在线）</button>
                   <button type="button" data-engine="local" aria-pressed="false">本地模型</button>
+                  <button type="button" data-engine="api" aria-pressed="false">API</button>
                 </div>
               </div>
             </div>
@@ -384,6 +386,36 @@
                         id="btnLocalmtLoad">加载</button>
                 <button type="button" class="btn btn-sm btn-outline-secondary"
                         id="btnLocalmtUnload">卸载</button>
+              </div>
+            </div>
+
+            <!-- 只有选 API 时才显示（applyEngineFields 控 hidden）。
+                 三项都随「保存设置」走。API Key 的输入框永远不回填——和百度凭据
+                 同一条规矩（AGENTS.md §5.2）：一旦回填，保存时就会把界面上的
+                 假值写回磁盘。 -->
+            <div class="settings-row" id="openaiPanel" hidden>
+              <div class="settings-row-main">
+                <p class="settings-row-title">API 连接</p>
+                <p class="settings-row-desc">翻译与重新描述共用这一套连接；两个用途各填各的模型名。直连 OpenAI 与各类兼容网关只差接口地址。</p>
+                <div class="settings-cols3">
+                  <div>
+                    <label class="settings-mini-label" for="openaiBaseUrlInput">接口地址</label>
+                    <input type="text" class="form-control form-control-sm mono" id="openaiBaseUrlInput"
+                           placeholder="https://api.openai.com/v1" autocomplete="off"
+                           spellcheck="false">
+                  </div>
+                  <div>
+                    <label class="settings-mini-label" for="openaiKeyInput">API Key</label>
+                    <input type="password" class="form-control form-control-sm mono" id="openaiKeyInput"
+                           placeholder="API Key" autocomplete="new-password">
+                  </div>
+                  <div>
+                    <label class="settings-mini-label" for="openaiModelInput">翻译模型名</label>
+                    <input type="text" class="form-control form-control-sm mono" id="openaiModelInput"
+                           placeholder="如 gpt-4o-mini" autocomplete="off" spellcheck="false">
+                  </div>
+                </div>
+                <p class="settings-row-desc" id="openaiHint"></p>
               </div>
             </div>
           </div>
@@ -421,11 +453,47 @@
             <div class="cred-hint" id="credHint" hidden></div>
           </div>
 
-          <!-- 重新描述提示词 -->
+          <!-- 重新描述：后端 + 提示词 -->
           <div class="settings-panel" role="tabpanel" data-panel="prompts" hidden>
             <div class="settings-group-head">
+              <h6>重新描述</h6>
+              <p>后端与模型名随「保存设置」生效；提示词留空 = 用默认。改完下次点「重新描述」即生效，无需重启 ComfyUI。</p>
+            </div>
+
+            <!-- 后端分段按钮代理隐藏的 <select>，与翻译引擎同一套做法。
+                 这一项随「保存设置」走（不像引擎那样切了就落盘）。 -->
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">生成后端</p>
+                <p class="settings-row-desc" id="recaptionBackendDesc">本地模型在本机加载 ToriiGate，占用约 4.6 GB 显存，重写前会卸载本地翻译模型。</p>
+              </div>
+              <div class="settings-row-ctl">
+                <select class="settings-sr-only" id="recaptionBackendSelect" tabindex="-1"
+                        aria-hidden="true">
+                  <option value="local">本地模型（本机 ToriiGate）</option>
+                  <option value="api">API（OpenAI 兼容接口）</option>
+                </select>
+                <div class="settings-seg" id="recaptionBackendSeg" role="group" aria-label="重新描述后端">
+                  <button type="button" data-backend="local" aria-pressed="true">本地模型</button>
+                  <button type="button" data-backend="api" aria-pressed="false">API</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 只有后端选 API 时才显示（applyRecaptionBackendFields 控 hidden） -->
+            <div class="settings-row" id="recaptionModelRow" hidden>
+              <div class="settings-row-main">
+                <p class="settings-row-title">重新描述模型名</p>
+                <p class="settings-row-desc">需要能看图的模型。接口地址与 API Key 用「翻译」组里 API 连接那一套，不用重填。</p>
+              </div>
+              <div class="settings-row-ctl settings-cred-ctl">
+                <input type="text" class="form-control form-control-sm mono" id="recaptionModelInput"
+                       placeholder="如 gpt-4o" autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+
+            <div class="settings-group-head">
               <h6>重新描述提示词</h6>
-              <p>留空 = 用默认。改完下次点「重新描述」即生效，无需重启 ComfyUI。</p>
             </div>
 
             <div class="settings-row">

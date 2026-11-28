@@ -437,13 +437,14 @@ def split_sentences(text: str) -> list[str]:
 # 以及本地引擎有一份进程生命周期（见 localmt.py）。
 # --------------------------------------------------------------------------- #
 
-async def translate_sentences_local(sentences: list[str], engine,
-                                    cache: TranslationCache, from_lang: str = "en",
-                                    to_lang: str = "zh", force: bool = False) -> list[dict]:
-    """Translate a batch with the local model, reusing the same cache as Baidu.
+async def _translate_batch(sentences: list[str], call, cache: TranslationCache,
+                           from_lang: str = "en", to_lang: str = "zh",
+                           force: bool = False) -> list[dict]:
+    """先查共享缓存，再把未命中的句子逐句交给 ``call(text, to_lang)``。
 
-    `engine` is a localmt.LocalMT (or any object with .translate(text, to_lang)).
-    The blocking model call runs in a thread so aiohttp keeps serving other requests.
+    本地引擎与 API 引擎共用这一段：两者只在「怎么拿到译文」上不同。逐句调而不是
+    整批一个请求，是为了守「单句失败不中断整批」——整批发时一句出错整批重来。
+    阻塞的调用放在线程里，aiohttp 期间继续响应别的请求。
     """
     if not sentences:
         return []
@@ -464,7 +465,7 @@ async def translate_sentences_local(sentences: list[str], engine,
     for i in pending:
         sentence = sentences[i]
         try:
-            translated = await asyncio.to_thread(engine.translate, sentence, to_lang)
+            translated = await asyncio.to_thread(call, sentence, to_lang)
         except Exception as e:  # noqa: BLE001 - 单句失败不中断整批
             out[i] = {"text": sentence, "translated": "", "cached": False,
                       "error": str(e) or type(e).__name__}
@@ -475,3 +476,25 @@ async def translate_sentences_local(sentences: list[str], engine,
                       "cached": False, "error": None}
 
     return out
+
+
+async def translate_sentences_local(sentences: list[str], engine,
+                                    cache: TranslationCache, from_lang: str = "en",
+                                    to_lang: str = "zh", force: bool = False) -> list[dict]:
+    """Translate a batch with the local model, reusing the same cache as Baidu.
+
+    `engine` is a localmt.LocalMT (or any object with .translate(text, to_lang)).
+    """
+    return await _translate_batch(sentences, engine.translate, cache,
+                                  from_lang, to_lang, force)
+
+
+async def translate_sentences_api(sentences: list[str], call, cache: TranslationCache,
+                                  from_lang: str = "en", to_lang: str = "zh",
+                                  force: bool = False) -> list[dict]:
+    """Translate a batch through the OpenAI-compatible engine, same cache as Baidu.
+
+    `call` is ``openai_client.translate`` already bound to the configured connection:
+    ``call(text, to_lang) -> str``, raising on failure. See openai_client.py.
+    """
+    return await _translate_batch(sentences, call, cache, from_lang, to_lang, force)

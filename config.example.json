@@ -3,6 +3,11 @@
   "root": "D:/datasets/my_lora",
   "recent_roots": [],
   "translate_engine": "baidu",
+  "_engines": "translate_engine: baidu | local | api。api 走 OpenAI Chat Completions 兼容接口；API Key 单独存 runtime/openai_config.json，不在这个文件里。",
+  "openai_base_url": "",
+  "openai_model": "",
+  "recaption_backend": "local",
+  "recaption_model": "",
   "localmt_model": "",
   "localmt_idle_timeout": 120
 }

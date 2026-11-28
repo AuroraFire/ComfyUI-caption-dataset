@@ -33,6 +33,7 @@ from . import difftext as dt
 from . import favorites as fav
 from . import datasets as ds
 from . import reviewed as rv
+from . import openai_client as oa
 from .nodes import IMAGE_EXTS
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -57,6 +58,7 @@ _LEGACY_STATE_FILES = (
     "favorites.json",
     "recaption_prompts.json",
     "baidu_config.json",      # 凭据；由 translate.config_path 定位
+    "openai_config.json",     # API Key；由 openai_client.key_path 定位
 )
 _LEGACY_STATE_DIRS = ("thumb_cache",)
 
@@ -101,7 +103,7 @@ def _get_cache() -> tr.TranslationCache:
 # --------------------------------------------------------------------------- #
 # 翻译引擎选择
 #
-# 两个引擎共用 TranslationCache（键是 (from, to, text)，不含引擎），所以切引擎时
+# 三个引擎共用 TranslationCache（键是 (from, to, text)，不含引擎），所以切引擎时
 # 已经译过的句子不会重做。选择存在 editor_config.json 里，每次请求现读 ——
 # 改完不需要重启 ComfyUI，和 recaption 提示词覆盖同一套思路。
 # --------------------------------------------------------------------------- #
@@ -111,7 +113,16 @@ def _get_cache() -> tr.TranslationCache:
 DEFAULT_LOCALMT_MODEL = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     "models", "LLM", "Hy-MT3-7B-Q4_K_M.gguf")
-VALID_ENGINES = ("baidu", "local")
+VALID_ENGINES = ("baidu", "local", "api")
+# 重新描述的后端：本地 ToriiGate 子进程，或 OpenAI 兼容接口。
+VALID_RECAPTION_BACKENDS = ("local", "api")
+DEFAULT_RECAPTION_TIMEOUT = 300
+
+
+def _recaption_backend(cfg: dict) -> str:
+    """重新描述后端。非法或缺省值一律回退 local（v1.2 及之前的唯一路径）。"""
+    val = str(cfg.get("recaption_backend") or "").strip().lower()
+    return val if val in VALID_RECAPTION_BACKENDS else "local"
 
 _localmt: object | None = None
 
@@ -124,6 +135,52 @@ def _translate_engine(cfg: dict) -> str:
 
 def _localmt_model(cfg: dict) -> str:
     return str(cfg.get("localmt_model") or "").strip() or DEFAULT_LOCALMT_MODEL
+
+
+def _openai_settings(cfg: dict) -> dict:
+    """API 连接配置的全貌：接口地址 / Key / 两个模型名 / 缺了哪几项。
+
+    Key 的路径每次从 RUNTIME_DIR 现算，不设模块级常量：测试会把 RUNTIME_DIR 换到
+    临时目录，常量会继续指向真实目录（CONFIG_FILE 就得靠测试手工替换才不出事）。
+    """
+    base_url = str(cfg.get("openai_base_url") or "").strip()
+    model = str(cfg.get("openai_model") or "").strip()
+    recaption_model = str(cfg.get("recaption_model") or "").strip()
+    api_key = oa.load_api_key(RUNTIME_DIR)
+    return {
+        "base_url": base_url, "api_key": api_key,
+        "model": model, "recaption_model": recaption_model,
+        # 缺项给用户看的名字。连接本身缺了两种后端都用不了。
+        "missing_common": [n for n, v in (("接口地址", base_url),
+                                          ("API Key", api_key)) if not v],
+        "missing_translate": [] if model else ["翻译模型名"],
+        "missing_recaption": [] if recaption_model else ["重新描述模型名"],
+    }
+
+
+def _openai_caller(cfg: dict):
+    """翻译引擎用的调用函数；连接没配全时返回 None（由调用方给出可读错误）。"""
+    st = _openai_settings(cfg)
+    if st["missing_common"] or st["missing_translate"]:
+        return None
+
+    def call(text: str, to_lang: str) -> str:
+        return oa.translate(text, to_lang, base_url=st["base_url"],
+                            api_key=st["api_key"], model=st["model"])
+    return call
+
+
+def _openai_public(cfg: dict) -> dict:
+    """配置接口里的 API 字段。绝不返回 Key 的任何片段，只给布尔和长度。"""
+    st = _openai_settings(cfg)
+    return {
+        "openai_base_url": st["base_url"],
+        "openai_model": st["model"],
+        "recaption_model": st["recaption_model"],
+        "recaption_backend": _recaption_backend(cfg),
+        "openai_has_key": bool(st["api_key"]),
+        "openai_key_len": len(st["api_key"]),
+    }
 
 
 def _get_localmt():
@@ -320,10 +377,11 @@ async def api_config(request):
         "baidu_app_id_len": len(app_id),
         "has_secret": bool(secret),
         "cache_entries": len(_get_cache()._data),
-        # 翻译引擎：baidu | local。缺省 baidu —— 它是既有路径，
+        # 翻译引擎：baidu | local | api。缺省 baidu —— 它是既有路径，
         # 不会因为模型文件丢了就完全没有中文可看。
         "translate_engine": _translate_engine(cfg),
         "localmt_enabled": bool(_localmt_model(cfg)),
+        **_openai_public(cfg),
     })
 
 
@@ -542,6 +600,30 @@ async def api_save_config(request):
             cfg["localmt_idle_timeout"] = timeout
             _save_config(cfg)
 
+    # API 连接配置。四个非敏感字段按「字段是否出现」处理（出现即写，空串 = 清空），
+    # 与 translate_engine 同一条契约；单独提交其中一个不碰其它字段。
+    # recaption_backend 非法值不落盘，沿用原值。
+    # 接口地址保存时就归一化（去尾斜杠），界面回显的与实际请求的一致。
+    if "openai_base_url" in body:
+        cfg["openai_base_url"] = oa.normalize_base_url(body.get("openai_base_url"))
+        _save_config(cfg)
+    for field in ("openai_model", "recaption_model"):
+        if field in body:
+            cfg[field] = str(body.get(field) or "").strip()
+            _save_config(cfg)
+    if "recaption_backend" in body:
+        want = str(body.get("recaption_backend") or "").strip().lower()
+        if want in VALID_RECAPTION_BACKENDS:
+            cfg["recaption_backend"] = want
+            _save_config(cfg)
+    # API Key 与百度凭据同等对待：留空 = 不改，带 '*' 的值一律当没填。
+    if "openai_api_key" in body:
+        api_key = str(body.get("openai_api_key") or "").strip()
+        if "*" in api_key:
+            api_key = ""
+        if api_key:
+            oa.save_api_key(RUNTIME_DIR, api_key)
+
     app_id = str(body.get("app_id") or "").strip()
     secret = str(body.get("secret_key") or "").strip()
     # 遮罩值绝不能落盘。前端曾经把 "1234***" 填进输入框并回传，真实凭据被
@@ -570,6 +652,7 @@ async def api_save_config(request):
         "has_secret": bool(secret),
         "translate_engine": _translate_engine(cfg),
         "localmt_model": _localmt_model(cfg),
+        **_openai_public(cfg),
     }})
 
 
@@ -1338,8 +1421,22 @@ async def api_translate(request):
     # 「重翻」按钮传 force=true：跳过缓存，并把新结果写回去
     force = bool(body.get("force"))
 
-    if engine == "local":
-        # 不静默回落百度：两个引擎输出风格不同，隐式切换会让人分不清译文来自哪里。
+    if engine == "api":
+        # 同样不静默回落。连接没配全时逐句给出缺项说明，且绝不发请求。
+        call = _openai_caller(cfg)
+        if call is None:
+            st = _openai_settings(cfg)
+            missing = "、".join(st["missing_common"] + st["missing_translate"])
+            results = [{"text": s_, "translated": "", "cached": False,
+                        "error": f"API 引擎未配置：缺少{missing}（在设置里填写）"}
+                       for s_ in sentences]
+        else:
+            results = await tr.translate_sentences_api(
+                sentences, call, _get_cache(),
+                from_lang=from_lang, to_lang=to_lang, force=force,
+            )
+    elif engine == "local":
+        # 不静默回落百度：各引擎输出风格不同，隐式切换会让人分不清译文来自哪里。
         # 本地不可用时给出可读错误 + 切换指引，由用户决定。
         lm = _get_localmt()
         results = await tr.translate_sentences_local(
@@ -1356,7 +1453,7 @@ async def api_translate(request):
         if not app_id or not secret:
             for r in results:
                 if r and r.get("error"):
-                    r["error"] = ("百度引擎未配置凭据；可在设置里改用本地模型引擎，"
+                    r["error"] = ("百度引擎未配置凭据；可在设置里改用本地模型或 API 引擎，"
                                   "或填入 app_id / secret_key")
 
     errors = [r for r in results if r and r.get("error")]
@@ -1662,7 +1759,7 @@ async def api_reveal(request):
     return web.json_response({"ok": True, "path": target, "selected": bool(stem)})
 
 
-RECAPTION_TIMEOUT = 300
+RECAPTION_TIMEOUT = DEFAULT_RECAPTION_TIMEOUT
 _recaption_lock = asyncio.Lock()
 
 
@@ -1691,13 +1788,16 @@ async def _release_localmt_for_recaption() -> bool:
         return False
 
 
-def _run_recaption_subprocess(image_path, mode):
+def _run_recaption_subprocess(image_path, mode, backend="local", cfg=None):
     """Run recaption.py as a one-shot child process, returning the prose it wrote.
 
     The prose comes back ONLY from the ``--out`` temp file: ``import llama_cpp``
     prints 4 banner lines to stdout, so stdout is never read as the result. The
     temp file is unlinked on every exit path (success, non-zero exit, timeout,
     read error).
+
+    ``backend`` 选择子进程走本地模型还是 API；两者的串行锁、409、临时文件、硬超时
+    都是同一套，换后端不该复制一份。
     """
     # 用 __file__ 定位，而不是 PLUGIN_DIR：后者是模块级变量，测试会为了把
     # 缩略图缓存重定向到临时区而临时改写它（且不恢复）。script 必须始终指向
@@ -1709,8 +1809,10 @@ def _run_recaption_subprocess(image_path, mode):
         try:
             proc = subprocess.run(
                 [sys.executable, "-I", script, "--image", image_path,
-                 "--mode", mode, "--out", out_path],
-                capture_output=True, text=True, timeout=RECAPTION_TIMEOUT)
+                 "--mode", mode, "--out", out_path, "--backend", backend],
+                capture_output=True, text=True, timeout=RECAPTION_TIMEOUT,
+                env=(oa.child_env(RUNTIME_DIR, cfg, timeout=RECAPTION_TIMEOUT)
+                     if backend == "api" else None))
         except subprocess.TimeoutExpired:
             raise web.HTTPInternalServerError(text="重新描述超时（超过 300 秒）")
         if proc.returncode != 0:
@@ -1730,7 +1832,7 @@ def _run_recaption_subprocess(image_path, mode):
 
 
 async def api_recaption(request):
-    """一键重新描述当前图：起子进程跑 ToriiGate，散文当草稿回给前端。
+    """一键重新描述当前图：起子进程跑本地模型或调 API，散文当草稿回给前端。
 
     不接任意路径 —— root 校验目录、stem 从 _pair 查回真实文件名、再走
     _safe_join 拼绝对路径。子进程跑在线程执行器里（不阻塞事件循环），
@@ -1768,8 +1870,19 @@ async def api_recaption(request):
         #
         # 卸载放在锁内：并发到达的第二个重写请求已被上面的 409 拦下，
         # 这里不会出现两次卸载。
-        freed = await _release_localmt_for_recaption()
-        text = await asyncio.to_thread(_run_recaption_subprocess, image_path, mode)
+        backend = _recaption_backend(_load_config())
+        if backend == "api":
+            # API 推理在服务端，不占本机显存：没有理由卸载用户的本地翻译模型。
+            st = _openai_settings(_load_config())
+            missing = "、".join(st["missing_common"] + st["missing_recaption"])
+            if missing:
+                raise web.HTTPInternalServerError(
+                    text=f"API 重新描述未配置：缺少{missing}（在设置里填写）")
+            freed = False
+        else:
+            freed = await _release_localmt_for_recaption()
+        text = await asyncio.to_thread(_run_recaption_subprocess, image_path, mode,
+                                       backend, _load_config())
 
     return web.json_response({"ok": True, "text": text,
                               "released_localmt": freed})

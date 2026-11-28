@@ -31,7 +31,7 @@
 
 ## 翻译
 
-两种引擎可选，设置页切换，**共用同一份句级缓存**。
+三种引擎可选（百度 / 本地模型 / API），设置页切换，**共用同一份句级缓存**。
 
 ### 百度翻译
 
@@ -42,6 +42,21 @@
   - 改了英文词，哈希变了，旧中文自动失效（不会误配）
   - `force=true`（「重翻」）跳过缓存并把新结果写回
 - 译文**不写回 `.txt`**，字幕文件只存英文，中文纯粹是校对辅助
+
+### API（OpenAI 兼容接口）
+
+走 OpenAI **Chat Completions** 兼容协议：直连 OpenAI，或任何兼容的中转网关，
+两者只差接口地址。
+
+- 设置 → 「翻译」组选 **API**，填**接口地址**、**API Key**、**翻译模型名**
+  - 接口地址填到 `/v1` 为止（`https://api.openai.com/v1`），不带 `/v1` 的网关也可以
+  - 翻译是逐句一个请求，单句失败不中断整批，失败原因直接显示在该句下面
+- API Key 只存在服务端 `runtime/openai_config.json`（已 gitignore），界面**永远看不到明文**——
+  只显示「存了没有、几位」。留空 = 不改
+- 与另两个引擎共用缓存、**不自动互切**：连接没配全时报错并指明缺哪一项，不会偷偷改用百度
+- 译文只取回复正文，不做任何后处理
+
+这一套连接**翻译与重新描述共用**，两个用途各填各的模型名（重新描述需要能看图的模型）。
 
 ### 本地模型（Hy-MT3-7B）
 
@@ -189,7 +204,15 @@ tag 堆砌的 caption 不符合 Krea 练 LoRA 的散文式要求。编辑器工�
 - **人物**：禁止点名物种/角色，只描述特征（让触发词去学身份）
 - **画风**：必须点名物种/生物类型（把画风从题材里剥出来，保留内容词）
 
-每次点击都起一个**一次性子进程**：加载 ToriiGate（约 20–40s）+ 推理，跑完
+**生成后端**在 设置 → 「生成」组里选（改完点「保存设置」生效）：
+
+- **本地模型**（默认）：本机加载 ToriiGate，占约 4.6 GB 显存
+- **API**：请求发往 OpenAI 兼容接口，本机不占显存，也不会卸载本地翻译模型；
+  模型名填在同一个组里，接口地址与 API Key 用「翻译」组里 API 连接那一套
+
+两种后端用同一套提示词、同一套图片缩放、同一条输出清洗链，只是谁来生成不同。
+
+本地后端每次点击都起一个**一次性子进程**：加载 ToriiGate（约 20–40s）+ 推理，跑完
 进程退出、显存全部归还——所以「跑完释放显存」是天然的，代价是每张都要重新
 加载。加载期间按钮会转圈、同一时刻只允许一次重写。
 
@@ -404,8 +427,8 @@ GET /caption-editor/api/history/overview?root=<dir>   body: {unsaved: ["001", ..
 node custom_nodes/ComfyUI-caption-dataset/tests/test_editor_frontend.js
 ```
 
-其中 editor / tagdict / history / favorites / recaption / localmt 这 6 套不依赖
-torch，系统 Python 加 `pip install pillow httpx` 就能跑，适合在 CI 上用。
+其中 editor / tagdict / history / favorites / recaption / localmt / openai_client
+这 7 套不依赖 torch，系统 Python 加 `pip install pillow httpx` 就能跑，适合在 CI 上用。
 
 `test_editor.py` 覆盖切句、**分隔符保真**、缓存、百度签名、HTTP 错误路径、缓存管理；
 `test_routes.py` 覆盖路径越界防护、字幕读写、`seps` 往返、`.bak` 语义与还原、
@@ -420,6 +443,9 @@ torch，系统 Python 加 `pip install pillow httpx` 就能跑，适合在 CI �
 `test_recaption.py` 覆盖提示词覆盖回退、泄露名改写、清洗链与 caption-clean 逐字一致；
 `test_localmt.py` 覆盖模型缺失报错、假 worker 的生命周期协议、空闲/崩溃自愈、
 两引擎共用缓存；
+`test_openai_client.py` 起本地假 HTTP 服务，覆盖 Chat Completions 协议路径、
+各类状态码的可读说明、错误文本不含 Key、超时/连不上、API Key 存取；
+`test_routes.py` / `test_recaption.py` 另有 API 引擎与 API 重新描述后端各一节（全部打桩，不发真实请求）；
 `test_editor_frontend.js` 覆盖词干归一、搜索过滤、状态灯、XSS 回归、`joinSentences`、
 跨句选词清理、收藏列表的中文显示与中文搜索、独立收藏夹面板、
 Tag 切分与拼回（含转义括号）、tag 模式自动识别、tag 重排边界。
@@ -443,7 +469,8 @@ ComfyUI-caption-dataset/
 ├── nodes.py             # 三个节点
 ├── routes.py            # 全部 HTTP 接口
 ├── recaption.py         # 子进程：ToriiGate 重新描述
-├── translate.py         # 百度翻译 + 切句 + 缓存
+├── translate.py         # 百度翻译 + 切句 + 缓存 + 三个引擎共用的批处理
+├── openai_client.py     # OpenAI 兼容接口客户端（翻译引擎「API」+ 重新描述后端「API」）
 ├── localmt.py           # 本地翻译引擎生命周期
 ├── localmt_worker.py    # 子进程：加载 GGUF
 ├── history.py  difftext.py  tagdict.py  favorites.py
