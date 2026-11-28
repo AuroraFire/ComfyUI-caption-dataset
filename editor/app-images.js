@@ -426,7 +426,16 @@ async function computeTriggerPreview() {
 }
 
 async function applyTriggers() {
-  if (!triggerPlan) return;
+  // 防抖窗口内点击（或输入法上屏又触发了 input）：triggerPlan 可能只剩计时器、
+  // 触发词还没带回来，但旧预览还挂在屏上——现场重算一次再执行，
+  // 绝不把 undefined 的 triggers 发给服务端（实测会得到 400 缺少触发词）。
+  if (!triggerPlan || !Array.isArray(triggerPlan.triggers) || !triggerPlan.triggers.length) {
+    await computeTriggerPreview();
+    if (!triggerPlan || !Array.isArray(triggerPlan.triggers) || !triggerPlan.triggers.length) {
+      toast('预览还没算出来：请确认触发词已填写', 'warning');
+      return;
+    }
+  }
   // 未保存草稿保护：执行成功后会重载当前文件，草稿会被磁盘内容覆盖
   if (state.unsaved && state.unsaved.size) {
     toast('当前文件有未保存的改动：请先保存或撤销，再执行批量前置', 'warning');
@@ -631,6 +640,9 @@ function wireImageManagement() {
   };
   document.getElementById('triggerInput').addEventListener('input', () => {
     clearTimeout(triggerPlan && triggerPlan.__t);
+    // 输入一变，旧预览立即作废：按钮禁用，等新预览落地再亮。
+    // 不做这一步的话，350ms 窗口内点应用会拿丢掉的 triggers 去 400（实测踩过）。
+    document.getElementById('btnTriggerApply').disabled = true;
     const t = setTimeout(computeTriggerPreview, 350);
     triggerPlan = { __t: t };
   });
