@@ -618,11 +618,16 @@ function wireImageManagement() {
   // 预览带 350ms 输入防抖——每敲一个字都扫一遍 177 个字幕太浪费。
   const triggerModalEl = document.getElementById('triggerModal');
   document.getElementById('btnTriggers').onclick = () => {
+    if (!state.root) {
+      toast('请先在「设置」里选择数据集目录', 'warning');
+      return;
+    }
     document.getElementById('triggerInput').value = '';
     document.getElementById('triggerPlanHint').textContent = '';
     document.getElementById('triggerPlanBox').hidden = true;
     document.getElementById('btnTriggerApply').disabled = true;
     triggerPlan = null;
+    bootstrap.Modal.getOrCreateInstance(triggerModalEl).show();
   };
   document.getElementById('triggerInput').addEventListener('input', () => {
     clearTimeout(triggerPlan && triggerPlan.__t);
