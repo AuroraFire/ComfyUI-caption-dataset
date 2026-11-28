@@ -550,6 +550,21 @@ function applyCredentialFields(cfg) {
       : 'APP ID';
   }
 
+  // 分段说明行也跟着刷新。凭据状态是「有几项」而不是「一行字」，
+  // 左右分栏后每项各有一行说明，不共用同一个 placeholder 来源。
+  const idHint = document.getElementById('appIdHint');
+  if (idHint) {
+    idHint.textContent = cfg.baidu_has_app_id
+      ? `已配置 ${cfg.baidu_app_id_len || 0} 位。留空 = 不改。`
+      : '尚未配置。填入后点「保存设置」。';
+  }
+  const secHint = document.getElementById('secretHint');
+  if (secHint) {
+    secHint.textContent = cfg.has_secret
+      ? '已配置。留空 = 不改。'
+      : '尚未配置。与 APP ID 一起填。';
+  }
+
   const badge = document.getElementById('statBadge');
   if (badge) {
     // 只有两种状态：配好了 / 没配。
@@ -583,6 +598,19 @@ function applyCredentialFields(cfg) {
 async function applyRoot(root) {
   state.root = root;
   await loadList();
+  syncSettingsSub();
+}
+
+/** 设置弹窗表头那行小字：当前数据集名 + 条目数。
+ *
+ * 分栏改版后表头空着，顺手放一条最常用的上下文——用户在「目录」组改路径时，
+ * 抬头就能看到现在实际生效的是哪个数据集，不用回忆。 */
+function syncSettingsSub() {
+  const el = document.getElementById('settingsSub');
+  if (!el) return;
+  const name = state.root ? state.root.split(/[\\/]/).filter(Boolean).pop() : '';
+  const n = Array.isArray(state.items) ? state.items.length : 0;
+  el.textContent = name ? `${name} · ${n} 个文件` : '未选择数据集';
 }
 
 /**
@@ -765,9 +793,9 @@ function installSettingsDiscardGuard(modalEl) {
         // 只有"会丢失"才算警告；纯"已生效"不该染成黄色吓人
         const lost = (dirty.pending || []).length > 0;
         stateEl.textContent = lost ? '有未保存的改动' : '引擎切换已生效';
-        stateEl.className = lost
-          ? 'small text-warning me-auto'
-          : 'small text-success me-auto';
+        // 基类必须留着：右侧「取消 / 保存设置」是靠 .settings-foot-actions 的
+        // margin-left:auto 顶到边上的，把基类冲掉会让两个按钮贴到中间。
+        stateEl.className = 'settings-foot-state ' + (lost ? 'text-warning' : 'text-success');
       }
       return;
     }
@@ -795,7 +823,7 @@ async function saveSettings() {
       + '\n\n可能是粘贴时漏了。仍要保存吗？';
     if (!confirm(msg)) {
       stateEl.textContent = '已取消保存';
-      stateEl.className = 'small text-warning me-auto';
+      stateEl.className = 'settings-foot-state text-warning';
       return;
     }
   }
@@ -817,7 +845,10 @@ async function saveSettings() {
     toast('设置已保存', 'success');
     if (out.config && out.config.root) {
       await applyRoot(out.config.root);
-      document.getElementById('settingsModal').querySelector('.btn-close').click();
+      // 走显式 id 而不是 querySelector('.btn-close')：分栏版里关闭按钮
+      // 挪到了自定义表头，且将来可能再加别的 .btn-close（比如分组内联的）。
+      const closeBtn = document.getElementById('btnSettingsClose');
+      if (closeBtn) closeBtn.click();
     }
   } catch (e) {
     stateEl.textContent = '';
@@ -830,6 +861,62 @@ async function saveSettings() {
 /* 翻译引擎                                                            */
 /* ------------------------------------------------------------------ */
 
+/** 设置弹窗的左栏分组切换。
+ *
+ * `data-tab` / `data-panel` 配对，切换只改 hidden 与 aria-selected。
+ * 不用 Bootstrap 的 tab 组件：它需要 data-bs-toggle 与特定 DOM 结构，
+ * 而这里的左右分栏是自己排的，多引一套机制只会多一处要理解的东西。
+ */
+function selectSettingsTab(name) {
+  const nav = document.getElementById('settingsNav');
+  if (!nav) return;
+  const items = nav.querySelectorAll('.settings-nav-item');
+  let matched = false;
+  items.forEach((btn) => {
+    const on = btn.dataset.tab === name;
+    if (on) matched = true;
+    btn.setAttribute('aria-selected', String(on));
+  });
+  // 名字不认识就回退到第一组，别让右栏空着
+  if (!matched && items.length) {
+    items[0].setAttribute('aria-selected', 'true');
+    name = items[0].dataset.tab;
+  }
+  document.querySelectorAll('.settings-panel').forEach((p) => {
+    p.hidden = p.dataset.panel !== name;
+  });
+}
+
+function wireSettingsNav() {
+  const nav = document.getElementById('settingsNav');
+  if (!nav) return;
+  nav.querySelectorAll('.settings-nav-item').forEach((btn) => {
+    btn.onclick = () => selectSettingsTab(btn.dataset.tab);
+  });
+}
+
+/** 引擎分段按钮代理隐藏的 <select>。
+ *
+ * 为什么不直接删掉 select：app-core.js 里十几处按 `.value` 读引擎、
+ * `.onchange` 处理切换。保留一个 visually-hidden 的 select 作状态载体，
+ * 按钮改它的值再派发 change，既有逻辑一行不用改、也不会出现"两处真相"。
+ */
+function wireEngineSeg() {
+  const seg = document.getElementById('engineSeg');
+  const sel = document.getElementById('engineSelect');
+  if (!seg || !sel) return;
+  seg.querySelectorAll('button').forEach((btn) => {
+    btn.onclick = () => {
+      const next = btn.dataset.engine === 'local' ? 'local' : 'baidu';
+      if (sel.value === next) return;
+      sel.value = next;
+      // 派发 change 而不是直接调 persistEngine：面板显隐、state.engine、
+      // 落盘三件事都挂在既有的 onchange 里，走同一条路才不会分叉。
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+  });
+}
+
 /** 把配置里的引擎选择反映到设置弹窗与一级工具栏。 */
 function applyEngineFields(cfg) {
   const sel = document.getElementById('engineSelect');
@@ -837,6 +924,13 @@ function applyEngineFields(cfg) {
   const bar = document.getElementById('localmtBar');
   const eng = cfg && cfg.translate_engine === 'local' ? 'local' : 'baidu';
   if (sel) sel.value = eng;
+  // 分段按钮的按下态跟着 select 走——它是可见的那一份
+  const seg = document.getElementById('engineSeg');
+  if (seg) {
+    seg.querySelectorAll('button').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.engine === eng));
+    });
+  }
   // 只有选本地时才显示模型面板与一级工具栏开关——选百度时它们只是噪声
   if (panel) panel.hidden = eng !== 'local';
   if (bar) bar.hidden = eng !== 'local';
@@ -861,6 +955,14 @@ function applyEngineFields(cfg) {
 async function persistEngine(engine) {
   try {
     await api('/config', { method: 'POST', body: JSON.stringify({ translate_engine: engine }) });
+    // 成功后显示「已生效」提示条。这是分栏版特意做的：§5.18 的教训是
+    // 「不需要保存」和「不需要任何反馈」是两件事——切完引擎点 X 什么都没发生，
+    // 用户会以为改动丢了。
+    const note = document.getElementById('engineAppliedNote');
+    if (note) note.hidden = false;
+    // 左栏「引擎」项上的小圆点也点亮，其他分组不会
+    const dot = document.getElementById('navDotEngine');
+    if (dot) dot.hidden = false;
   } catch (e) {
     toast('切换引擎失败：' + e.message, 'danger');
     // 落盘失败就让界面回到后端的真实状态，别让下拉框继续骗人
@@ -868,6 +970,8 @@ async function persistEngine(engine) {
       const cfg = await api('/config');
       state.config = cfg;
       applyEngineFields(cfg);
+      const note = document.getElementById('engineAppliedNote');
+      if (note) note.hidden = true;
     } catch {
       // 连读都失败，只能保留当前显示
     }
@@ -1406,14 +1510,11 @@ function bindEvents() {
   document.getElementById('btnBarLocalmtUnload').onclick = unloadLocalmt;
   // 切到本地时才显示模型面板；切回百度就藏起来，避免看不懂的面板一直在那
   document.getElementById('engineSelect').onchange = async (ev) => {
-    const panel = document.getElementById('localmtPanel');
-    const bar = document.getElementById('localmtBar');
-    const isLocal = ev.target.value === 'local';
-    if (panel) panel.hidden = !isLocal;
-    if (bar) bar.hidden = !isLocal;
-    // 立刻反映到 state.engine，轮询靠它判断要不要跑
-    state.engine = isLocal ? 'local' : 'baidu';
-    if (isLocal) refreshLocalmtStatus();
+    // 立刻反映到 state.engine 与各处显隐。**必须走 applyEngineFields**：
+    // 分段按钮的按下态只在它里面更新，onchange 自己维护一份显隐的话
+    // 会出现"select 是 local、按钮还亮着百度"的两处真相（实测踩过）。
+    applyEngineFields({ translate_engine: ev.target.value });
+    if (ev.target.value === 'local') refreshLocalmtStatus();
 
     // 立刻落盘，不等人点「保存设置」。
     //
@@ -1427,10 +1528,17 @@ function bindEvents() {
   // 弹窗打开时也刷新一次，保证两处显示同步
   const settingsModalEl = document.getElementById('settingsModal');
   if (settingsModalEl) {
-    settingsModalEl.addEventListener('shown.bs.modal', refreshLocalmtStatus);
+    settingsModalEl.addEventListener('shown.bs.modal', () => {
+      // 每次打开都回到第一组：上次停在「缓存」而这次想改目录，还得先找回去
+      selectSettingsTab('dataset');
+      syncSettingsSub();
+      refreshLocalmtStatus();
+    });
     // 点 X / 点窗口外遮罩 / 按 ESC 都会触发 hide.bs.modal，一处拦全覆盖
     installSettingsDiscardGuard(settingsModalEl);
   }
+  wireSettingsNav();
+  wireEngineSeg();
 
   document.getElementById('btnBrowse').onclick = () => {
     const start = document.getElementById('rootInput').value.trim();

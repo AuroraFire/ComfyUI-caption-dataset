@@ -226,130 +226,269 @@
   </div>
 </div>
 
-<!-- 设置 -->
+<!-- 设置（左右分栏）
+     改版说明见 原型/设置面板改版.html 与 commit message。
+     结构中所有 input/select/textarea 的 id 与原版完全一致——app-core.js 里
+     几十处 getElementById 不需要改一行。两个例外：
+       1. engineSelect 换成隐藏的 <select>（状态载体）+ 可见的分段按钮，
+          按钮改 value 后派发 change，沿用既有 onchange 逻辑。
+       2. 弹窗外壳不再用 Bootstrap 的 modal-lg 布局，但仍是 .modal.fade，
+          所以 Modal.getOrCreateInstance / hide.bs.modal 拦截照旧生效。 -->
 <div class="modal fade" id="settingsModal" tabindex="-1">
-  <div class="modal-dialog modal-lg">
-    <div class="modal-content">
-      <div class="modal-header py-2">
-        <h6 class="modal-title">设置</h6>
-        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+  <div class="modal-dialog settings-dialog">
+    <div class="modal-content settings-content">
+
+      <div class="settings-head">
+        <h6 class="settings-title">设置</h6>
+        <small class="settings-sub" id="settingsSub"></small>
+        <button type="button" class="btn-close ms-auto" data-bs-dismiss="modal"
+                id="btnSettingsClose"></button>
       </div>
-      <div class="modal-body">
-        <div class="mb-3">
-          <label class="form-label small fw-bold">数据集目录</label>
-          <div class="input-group input-group-sm">
-            <input type="text" class="form-control" id="rootInput" placeholder="例如 D:\datasets\my_lora">
-            <button class="btn btn-outline-secondary" id="btnBrowse">浏览</button>
-            <!-- 打开系统资源管理器。后端限制只能打开配置里的目录，
-                 不接受的请求里带来的任意路径。 -->
-            <button class="btn btn-outline-secondary" id="btnReveal" title="在资源管理器里打开">📂</button>
+
+      <div class="settings-body">
+        <!-- 左栏分组 -->
+        <nav class="settings-nav" id="settingsNav" role="tablist" aria-label="设置分组">
+          <div class="settings-nav-label">数据集</div>
+          <button type="button" class="settings-nav-item" role="tab"
+                  aria-selected="true" data-tab="dataset">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>
+            </svg>
+            目录
+          </button>
+
+          <div class="settings-nav-label">翻译</div>
+          <button type="button" class="settings-nav-item" role="tab"
+                  aria-selected="false" data-tab="engine">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 5h9M8.5 5v2c0 3-2 6-4.5 7"/><path d="M6 9c1 2.5 3 4.5 6 5"/>
+              <path d="M14 19l3.5-8 3.5 8M15.5 16h4"/>
+            </svg>
+            引擎
+            <span class="settings-nav-dot" id="navDotEngine" hidden></span>
+          </button>
+          <button type="button" class="settings-nav-item" role="tab"
+                  aria-selected="false" data-tab="cred">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12h4M15 12h2"/>
+            </svg>
+            百度凭据
+          </button>
+
+          <div class="settings-nav-label">生成</div>
+          <button type="button" class="settings-nav-item" role="tab"
+                  aria-selected="false" data-tab="prompts">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 5h16M4 10h16M4 15h10M4 20h7"/>
+            </svg>
+            重新描述提示词
+          </button>
+
+          <div class="settings-nav-label">存储</div>
+          <button type="button" class="settings-nav-item" role="tab"
+                  aria-selected="false" data-tab="cache">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <ellipse cx="12" cy="6" rx="8" ry="3"/>
+              <path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/>
+              <path d="M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>
+            </svg>
+            缓存
+          </button>
+        </nav>
+
+        <!-- 右栏内容 -->
+        <div class="settings-panels">
+
+          <!-- 目录 -->
+          <div class="settings-panel" role="tabpanel" data-panel="dataset">
+            <div class="settings-group-head">
+              <h6>数据集</h6>
+              <p>图片与同名 <code>.txt</code> 放在同一目录。切换后左侧列表会重新加载。</p>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">当前目录</p>
+                <p class="settings-row-desc">所有增删改名都只能作用于配置里的目录。</p>
+                <div class="input-group input-group-sm settings-dir-group">
+                  <input type="text" class="form-control" id="rootInput"
+                         placeholder="例如 D:\datasets\my_lora">
+                  <button class="btn btn-outline-secondary" id="btnBrowse">浏览</button>
+                  <!-- 打开系统资源管理器。后端限制只能打开配置里的目录，
+                       不接受请求里带来的任意路径。 -->
+                  <button class="btn btn-outline-secondary" id="btnReveal"
+                          title="在资源管理器里打开">📂</button>
+                </div>
+                <div id="recentRoots"></div>
+              </div>
+            </div>
           </div>
-          <div class="form-text">图片与同名 .txt 放在一起，或字幕放在这个目录里。</div>
-          <div class="mt-1" id="recentRoots"></div>
-        </div>
 
-        <hr>
-
-        <div class="mb-2">
-          <label class="form-label small fw-bold">百度翻译 API</label>
-          <div class="row g-2">
-            <div class="col-md-6">
-              <input type="text" class="form-control form-control-sm" id="appIdInput"
-                     placeholder="APP ID">
+          <!-- 引擎 -->
+          <div class="settings-panel" role="tabpanel" data-panel="engine" hidden>
+            <div class="settings-group-head">
+              <h6>翻译引擎</h6>
+              <p>两个引擎共用同一份句级缓存——切过去已译过的句子不会重翻，也不会重复计费。</p>
             </div>
-            <div class="col-md-6">
-              <input type="password" class="form-control form-control-sm" id="secretInput"
-                     placeholder="密钥（留空 = 不改）">
-            </div>
-          </div>
-          <!-- 凭据长度不对时在这里点明，而不是让人对着 52003 猜 -->
-          <div class="cred-hint" id="credHint" hidden></div>
-          <div class="form-text">凭据存在服务端 <code>baidu_config.json</code>，不会发送到浏览器。</div>
-        </div>
 
-        <hr>
-
-        <div class="mb-2">
-          <label class="form-label small fw-bold">翻译引擎</label>
-          <div class="row g-2 align-items-center">
-            <div class="col-md-5">
-              <select class="form-select form-select-sm" id="engineSelect">
-                <option value="baidu">百度翻译（在线，按字数计费）</option>
-                <option value="local">本地模型（离线，占显存）</option>
-              </select>
+            <!-- 引擎项不随「保存设置」走，切了就落盘。这行提示必须说清，
+                 否则用户切完点 X 以为改动丢了（AGENTS.md §5.18 的教训）。 -->
+            <div class="settings-note" id="engineAppliedNote" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/>
+              </svg>
+              <span>引擎切换已生效，关闭窗口不会丢失。这一项不随「保存设置」走。</span>
             </div>
-            <div class="col-md-7">
-              <div class="small text-muted" id="localmtState">本地模型未加载</div>
-            </div>
-          </div>
-          <!-- 两个引擎共用同一份句级缓存：切过去已翻过的句子不会重翻，
-               也不会重复计费。 -->
-          <div class="form-text">两个引擎共用译文缓存，切换后已译过的句子直接复用。</div>
 
-          <div id="localmtPanel" class="mt-2 p-2 rounded border" hidden>
-            <div class="d-flex align-items-center gap-2 mb-1">
-              <span class="small fw-bold">本地模型</span>
-              <span class="badge text-bg-secondary" id="localmtBadge">未加载</span>
-              <div class="ms-auto d-flex gap-1">
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">当前引擎</p>
+                <p class="settings-row-desc">选「本地模型」需要先加载模型，会占用约 5.6 GB 显存。</p>
+              </div>
+              <div class="settings-row-ctl">
+                <!-- 真正的状态载体：隐藏的 <select>，app-core.js 里的 .value /
+                     .onchange 逻辑全部照旧。可见的分段按钮只代理它。 -->
+                <select class="settings-sr-only" id="engineSelect" tabindex="-1"
+                        aria-hidden="true">
+                  <option value="baidu">百度翻译（在线，按字数计费）</option>
+                  <option value="local">本地模型（离线，占显存）</option>
+                </select>
+                <div class="settings-seg" id="engineSeg" role="group" aria-label="翻译引擎">
+                  <button type="button" data-engine="baidu" aria-pressed="true">百度（在线）</button>
+                  <button type="button" data-engine="local" aria-pressed="false">本地模型</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 只有选本地时才显示（applyEngineFields 控 hidden） -->
+            <div class="settings-row" id="localmtPanel" hidden>
+              <div class="settings-row-main">
+                <p class="settings-row-title">
+                  本地模型
+                  <span class="settings-pill" id="localmtBadgeWrap">
+                    <span class="dot"></span><span id="localmtBadge">未加载</span>
+                  </span>
+                </p>
+                <div class="settings-model mono text-truncate" id="localmtModel" title=""></div>
+                <!-- 占用数字每秒刷新。单进程显存读不到时显示整机已用，不编造 0。 -->
+                <div class="settings-row-desc" id="localmtUsage"></div>
+                <div class="settings-row-desc" id="localmtState"></div>
+              </div>
+              <div class="settings-row-ctl">
                 <button type="button" class="btn btn-sm btn-outline-secondary"
                         id="btnLocalmtLoad">加载</button>
                 <button type="button" class="btn btn-sm btn-outline-secondary"
                         id="btnLocalmtUnload">卸载</button>
               </div>
             </div>
-            <!-- 占用数字每秒刷新。单进程显存读不到时显示整机已用，不编造 0。 -->
-            <div class="small text-muted" id="localmtUsage"></div>
-            <div class="small text-muted mono text-truncate" id="localmtModel"
-                 title=""></div>
           </div>
-        </div>
 
-        <hr>
-
-        <div class="mb-2">
-          <div class="d-flex align-items-center mb-1">
-            <label class="form-label small fw-bold mb-0">重新描述提示词（个性化）</label>
-            <button type="button" class="btn btn-sm btn-outline-secondary ms-auto"
-                    id="btnRecaptionPromptsReset">恢复默认</button>
-          </div>
-          <div class="form-text mb-2">留空 = 用默认。改完下次点「重新描述」即生效，无需重启。</div>
-          <div class="row g-2">
-            <div class="col-md-4">
-              <label class="form-label small text-muted mb-1">系统提示词</label>
-              <textarea class="form-control form-control-sm mono" id="recaptionSystemInput"
-                        rows="4" placeholder="（默认）"></textarea>
+          <!-- 百度凭据 -->
+          <div class="settings-panel" role="tabpanel" data-panel="cred" hidden>
+            <div class="settings-group-head">
+              <h6>百度翻译凭据</h6>
+              <p>凭据只存在服务端 <code>baidu_config.json</code>，界面永远看不到明文——只显示「存了没有、几位」。</p>
             </div>
-            <div class="col-md-4">
-              <label class="form-label small text-muted mb-1">人物版提示词</label>
-              <textarea class="form-control form-control-sm mono" id="recaptionCharacterInput"
-                        rows="4" placeholder="（默认）"></textarea>
+
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">APP ID</p>
+                <p class="settings-row-desc" id="appIdHint">留空 = 不改。</p>
+              </div>
+              <div class="settings-row-ctl settings-cred-ctl">
+                <input type="text" class="form-control form-control-sm" id="appIdInput"
+                       placeholder="APP ID">
+              </div>
             </div>
-            <div class="col-md-4">
-              <label class="form-label small text-muted mb-1">画风版提示词</label>
-              <textarea class="form-control form-control-sm mono" id="recaptionStyleInput"
-                        rows="4" placeholder="（默认）"></textarea>
+
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">密钥</p>
+                <p class="settings-row-desc" id="secretHint">留空 = 不改。</p>
+              </div>
+              <div class="settings-row-ctl settings-cred-ctl">
+                <input type="password" class="form-control form-control-sm" id="secretInput"
+                       placeholder="密钥（留空 = 不改）">
+              </div>
+            </div>
+
+            <!-- 凭据长度不对时在这里点明，而不是让人对着 52003 猜 -->
+            <div class="cred-hint" id="credHint" hidden></div>
+          </div>
+
+          <!-- 重新描述提示词 -->
+          <div class="settings-panel" role="tabpanel" data-panel="prompts" hidden>
+            <div class="settings-group-head">
+              <h6>重新描述提示词</h6>
+              <p>留空 = 用默认。改完下次点「重新描述」即生效，无需重启 ComfyUI。</p>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">三份提示词</p>
+                <p class="settings-row-desc">系统决定整体口径；人物版禁止点名物种、只描述特征；画风版必须点名物种。</p>
+                <div class="settings-cols3">
+                  <div>
+                    <label class="settings-mini-label" for="recaptionSystemInput">系统</label>
+                    <textarea class="form-control form-control-sm mono" id="recaptionSystemInput"
+                              rows="5" placeholder="（默认）"></textarea>
+                  </div>
+                  <div>
+                    <label class="settings-mini-label" for="recaptionCharacterInput">人物版</label>
+                    <textarea class="form-control form-control-sm mono" id="recaptionCharacterInput"
+                              rows="5" placeholder="（默认）"></textarea>
+                  </div>
+                  <div>
+                    <label class="settings-mini-label" for="recaptionStyleInput">画风版</label>
+                    <textarea class="form-control form-control-sm mono" id="recaptionStyleInput"
+                              rows="5" placeholder="（默认）"></textarea>
+                  </div>
+                </div>
+                <div class="settings-row-desc" id="recaptionPromptsState"></div>
+              </div>
+              <div class="settings-row-ctl">
+                <button type="button" class="btn btn-sm btn-outline-secondary"
+                        id="btnRecaptionPromptsReset">恢复默认</button>
+              </div>
             </div>
           </div>
-          <div class="small text-muted" id="recaptionPromptsState"></div>
-        </div>
 
-        <hr>
+          <!-- 缓存 -->
+          <div class="settings-panel" role="tabpanel" data-panel="cache" hidden>
+            <div class="settings-group-head">
+              <h6>缓存</h6>
+              <p>缩略图按「源图 + mtime + 尺寸」做键，源图一改旧缓存就永久留下。清理只删源图已不存在的项。</p>
+            </div>
 
-        <!-- 缩略图缓存：源图改了 mtime 或图被删后，旧缩略图会永久留下。
-             清理按「可达集合」判断，只删源图已不存在的那些，在用的一个不动。 -->
-        <div class="mb-2">
-          <div class="d-flex align-items-center mb-1">
-            <label class="form-label small fw-bold mb-0">缩略图缓存</label>
-            <button type="button" class="btn btn-sm btn-outline-secondary ms-auto"
-                    id="btnThumbClean">清理可回收项</button>
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">缩略图缓存</p>
+                <div class="settings-row-desc" id="thumbCacheState">读取中…</div>
+              </div>
+              <div class="settings-row-ctl">
+                <button type="button" class="btn btn-sm btn-outline-secondary"
+                        id="btnThumbClean">清理可回收项</button>
+              </div>
+            </div>
           </div>
-          <div class="small text-muted" id="thumbCacheState">读取中…</div>
+
         </div>
       </div>
-      <div class="modal-footer py-1">
-        <span class="small text-muted me-auto" id="settingsState"></span>
-        <button type="button" class="btn btn-sm btn-primary" id="btnSaveSettings">保存设置</button>
+
+      <div class="settings-foot">
+        <span class="settings-foot-state" id="settingsState"></span>
+        <div class="settings-foot-actions">
+          <button type="button" class="btn btn-sm btn-outline-secondary"
+                  data-bs-dismiss="modal">取消</button>
+          <button type="button" class="btn btn-sm btn-primary" id="btnSaveSettings">保存设置</button>
+        </div>
       </div>
+
     </div>
   </div>
 </div>

@@ -1840,3 +1840,354 @@ textarea.zh-hit {
 .review-tag.thumb.unreviewed {
   color: rgba(255, 255, 255, .45);
 }
+
+/* ------------------------------------------------------------------ */
+/* 设置弹窗：左右分栏（改版自原先的单列长表单）                          */
+/*                                                                     */
+/* 为什么要分栏：原来 5 组十几个字段堆成一列，`<hr>` 当分隔、`fw-bold`   */
+/* 当标题，没有层级也没有导航——要滚很久才找得到某一项，也看不出哪些     */
+/* 分组有未保存改动。现在左栏分组、右栏只显示当前组。                    */
+/*                                                                     */
+/* 高度随内容自适应（min-height 兜底下限，max-height 防溢出）：早期固定   */
+/* 760px，结果每组下方空 300-400px，看起来像没加载完。                  */
+/* ------------------------------------------------------------------ */
+
+.settings-dialog {
+  max-width: min(980px, calc(100vw - 2rem));
+  margin: 1.75rem auto;
+}
+
+.settings-content {
+  /* 不用 Bootstrap 默认的 modal-content 圆角/边框，但要保留它的 display:flex */
+  border-radius: 14px;
+  overflow: hidden;
+  border-color: var(--ce-border);
+  background: var(--ce-panel-bg);
+}
+
+.settings-head {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  padding: .7rem 1.1rem;
+  border-bottom: 1px solid var(--ce-border);
+  flex: 0 0 auto;
+}
+
+.settings-title {
+  margin: 0;
+  font-size: .94rem;
+  font-weight: 600;
+}
+
+.settings-sub {
+  color: var(--ce-muted);
+  font-size: .72rem;
+}
+
+.settings-body {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+/* 左栏：微暗一档背景。弹窗高度随内容变时，光靠 1px 竖线分不出区域，
+   有背景差才看得出「这是导航、那是内容」。 */
+.settings-nav {
+  width: 196px;
+  flex: 0 0 auto;
+  border-right: 1px solid var(--ce-border);
+  background: color-mix(in srgb, var(--ce-page-bg) 55%, transparent);
+  padding: .6rem .5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  overflow-y: auto;
+}
+
+.settings-nav-label {
+  padding: .5rem .6rem .25rem;
+  font-size: .65rem;
+  font-weight: 600;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  color: var(--ce-idx);
+}
+
+.settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .4rem .6rem;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ce-zh-text);
+  font: inherit;
+  font-size: .8rem;
+  text-align: left;
+  cursor: pointer;
+  width: 100%;
+}
+
+.settings-nav-item:hover {
+  background: var(--ce-hover-bg);
+  color: var(--ce-en-text);
+}
+
+.settings-nav-item[aria-selected="true"] {
+  background: rgba(124, 108, 240, .16);
+  color: #cfc8ff;
+  font-weight: 500;
+}
+
+.settings-nav-item svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  opacity: .8;
+}
+
+/* 哪个分组有未保存改动，一眼能看出（引擎是「已生效」不是「待保存」，用另一色） */
+.settings-nav-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--bs-warning);
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+/* 右栏 */
+.settings-panels {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 1.1rem 1.25rem 1.5rem;
+}
+
+.settings-panel[hidden] { display: none; }
+
+.settings-group-head { margin-bottom: .35rem; }
+
+.settings-group-head h6 {
+  margin: 0 0 .2rem;
+  font-size: .86rem;
+  font-weight: 600;
+}
+
+.settings-group-head p {
+  margin: 0;
+  color: var(--ce-muted);
+  font-size: .73rem;
+  line-height: 1.55;
+}
+
+/* 每个设置项：左标题+说明，右控件 */
+.settings-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 1.25rem;
+  padding: .85rem 0;
+  border-top: 1px solid var(--ce-border);
+}
+
+.settings-row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.settings-row-title {
+  font-size: .8rem;
+  font-weight: 500;
+  margin: 0 0 .2rem;
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+}
+
+.settings-row-desc {
+  margin: 0;
+  color: var(--ce-muted);
+  font-size: .73rem;
+  line-height: 1.55;
+}
+
+.settings-row-ctl {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  padding-top: 1px;
+}
+
+.settings-cred-ctl { width: 260px; }
+
+/* 目录输入行：贴着说明，不再单独占一屏 */
+.settings-dir-group { margin-top: .55rem; }
+
+/* 分段控件 */
+.settings-seg {
+  display: inline-flex;
+  background: var(--ce-textarea-bg);
+  border: 1px solid var(--ce-border);
+  border-radius: 7px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.settings-seg button {
+  border: 0;
+  background: transparent;
+  color: var(--ce-muted);
+  font: inherit;
+  font-size: .755rem;
+  padding: 4px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.settings-seg button:hover { color: var(--ce-en-text); }
+
+.settings-seg button[aria-pressed="true"] {
+  background: var(--ce-hover-bg);
+  color: var(--ce-en-text);
+  box-shadow: 0 1px 2px var(--ce-shadow);
+}
+
+/* 隐藏状态载体（select），但保持可被 .value 读写与派发 change */
+.settings-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 提示条 */
+.settings-note {
+  display: flex;
+  align-items: flex-start;
+  gap: .5rem;
+  margin: 0 0 .75rem;
+  padding: .55rem .7rem;
+  border-radius: 7px;
+  background: rgba(210, 153, 34, .1);
+  border: 1px solid rgba(210, 153, 34, .3);
+  color: #e3c07b;
+  font-size: .73rem;
+  line-height: 1.55;
+}
+
+.settings-note[hidden] { display: none; }
+
+.settings-note svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
+/* 胶囊徽章 */
+.settings-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  padding: 1px .5rem;
+  border-radius: 999px;
+  background: var(--ce-hover-bg);
+  border: 1px solid var(--ce-border);
+  font-size: .68rem;
+  font-weight: 400;
+  color: var(--ce-muted);
+}
+
+.settings-pill .dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.settings-pill.ok {
+  color: var(--bs-success);
+  border-color: rgba(63, 185, 80, .32);
+  background: rgba(63, 185, 80, .1);
+}
+
+.settings-model {
+  font-size: .7rem;
+  color: var(--ce-idx);
+  margin-bottom: .3rem;
+}
+
+/* 三列提示词 */
+.settings-cols3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .6rem;
+  margin-top: .6rem;
+}
+
+.settings-mini-label {
+  display: block;
+  font-size: .7rem;
+  color: var(--ce-muted);
+  margin-bottom: .3rem;
+}
+
+/* 底栏 */
+.settings-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  padding: .6rem 1.1rem;
+  border-top: 1px solid var(--ce-border);
+  background: color-mix(in srgb, var(--ce-page-bg) 45%, transparent);
+}
+
+.settings-foot-state {
+  font-size: .73rem;
+  color: var(--ce-muted);
+}
+
+.settings-foot-actions {
+  margin-left: auto;
+  display: flex;
+  gap: .45rem;
+}
+
+/* 窄屏：左栏收成一个横向滚动的标签条 */
+@media (max-width: 720px) {
+  .settings-body { flex-direction: column; }
+
+  .settings-nav {
+    width: 100%;
+    flex-direction: row;
+    border-right: 0;
+    border-bottom: 1px solid var(--ce-border);
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: .4rem;
+  }
+
+  .settings-nav-label { display: none; }
+
+  .settings-nav-item {
+    width: auto;
+    flex: 0 0 auto;
+    font-size: .76rem;
+  }
+
+  .settings-cred-ctl { width: 100%; }
+
+  .settings-row { flex-wrap: wrap; gap: .6rem; }
+
+  .settings-cols3 { grid-template-columns: 1fr; }
+}
