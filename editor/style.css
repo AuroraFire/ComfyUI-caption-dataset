@@ -322,16 +322,31 @@ body {
   border-top: 1px solid var(--ce-border);
 }
 
-/* 当前图的文件名。眼睛在图片上时不用抬头看表头才知道是第几张。
-   单行省略：stem 可能很长，撑高操作区会挤掉图片的可视高度。
-   文本来自文件名（磁盘数据），一律 textContent 写入。 */
+/* 当前图的名字 + 分辨率。眼睛在图片上时不用抬头看表头才知道是哪张、多大。
+   单行省略：stem 可能很长，撑高操作区会挤掉图片的可视高度（pane 只有 580px）。
+   文本来自文件名（磁盘数据），一律 textContent 写入。
+   用 inline-flex + min-width:0 让名字那一段可省略、分辨率那段绝不压缩——
+   分辨率是定长短文本（"1216×864"），被切成 "1216…" 就没用了。 */
 .image-actions-name {
   max-width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: .4rem;
   font-size: 12px;
   color: var(--ce-muted);
   white-space: nowrap;
+}
+
+#imageActionsFile {
+  min-width: 0;          /* flex 子项默认 min-width:auto 会拒绝收缩 */
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#imageActionsDim {
+  flex: 0 0 auto;        /* 分辨率不参与收缩 */
+  font-variant-numeric: tabular-nums;
 }
 
 /* 尺寸交给 .btn-sm 统一管，这里不碰 --bs-btn-* 变量（AGENTS.md §6.2：

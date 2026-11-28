@@ -1309,9 +1309,10 @@ function renderImage(item) {
   const pane = document.getElementById('imagePane');
   pane.textContent = '';
   document.getElementById('imageTitle').textContent = item ? item.image : '图片';
-  // 下方操作区也显示一次文件名：眼睛在图片上时不用抬头看表头。
+  // 下方操作区也显示一次名字与分辨率：眼睛在图片上时不用抬头看表头。
   // item.image 来自磁盘文件名，走 textContent。
-  document.getElementById('imageActionsName').textContent = item ? item.image : '';
+  document.getElementById('imageActionsFile').textContent = item ? item.image : '';
+  document.getElementById('imageActionsDim').textContent = '';
   document.getElementById('imageDim').textContent = '';
   // 没选中图时「在资源管理器里定位」无从下手，置灰而不是点了没反应
   document.getElementById('btnRevealImage').disabled = !item;
@@ -1323,7 +1324,11 @@ function renderImage(item) {
   img.src = `${API}/image?root=${encodeURIComponent(state.root)}&name=${encodeURIComponent(item.image)}`;
   img.alt = item.image;
   img.onload = () => {
-    document.getElementById('imageDim').textContent = `${img.naturalWidth}×${img.naturalHeight}`;
+    const dim = `${img.naturalWidth}×${img.naturalHeight}`;
+    document.getElementById('imageDim').textContent = dim;
+    // 下方操作区同步一份。两处都要更新：表头那处在图片上方，
+    // 看细节时视线就在图片附近，同一份信息就近再给一次。
+    document.getElementById('imageActionsDim').textContent = dim;
   };
   img.onerror = () => {
     pane.innerHTML = '<div class="text-danger small p-3">图片加载失败</div>';
@@ -4871,7 +4876,8 @@ function openDeleteModal() {
         document.getElementById('editorPane').innerHTML =
           '<div class="text-muted small p-3">选择左侧文件后显示</div>';
         document.getElementById('imageTitle').textContent = '图片';
-        document.getElementById('imageActionsName').textContent = '';
+        document.getElementById('imageActionsFile').textContent = '';
+        document.getElementById('imageActionsDim').textContent = '';
       }
       await loadList();
       syncImageActionButtons();
