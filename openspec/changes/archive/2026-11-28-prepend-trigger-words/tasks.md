@@ -15,13 +15,13 @@
 ## 3. 批量移除（撤销路径）
 
 - [x] 3.1 `routes.py` 新增 `_trigger_strip` 纯函数与 `POST /api/triggers/remove`（白名单、执行前重算、备份/原子写/历史、失败明细）；`GET /api/triggers/plan` 改为一次返回前置与移除两类分类。`test_routes.py`：移除后与前置前逐字节一致、只填错词可单独收回、不匹配跳过、备份与历史齐全、白名单 403、列表形状照收
-- [ ] 3.2 前端：弹窗预览区显示两类计数，「前置到开头」与「从开头移除」两个执行按钮（各自确认文案），成功后同样重载列表与当前文件。`node --check` + `test_editor_frontend.js` + `check_globals.js` 通过
-- [ ] 3.3 README 触发词一节补移除说明（撤销路径）；提醒用户重启 ComfyUI 真机验证「移除后恢复原文」
+- [x] 3.2 前端：弹窗预览区显示两类计数，「前置到开头」与「从开头移除」两个执行按钮（各自确认文案），成功后同样重载列表与当前文件。`node --check` + `test_editor_frontend.js` + `check_globals.js` 通过
+- [x] 3.3 README 触发词一节补移除说明（撤销路径）；提醒用户重启 ComfyUI 真机验证「移除后恢复原文」
 
 ## 4. 收尾
 
 - [x] 4.1 文档：README「重新描述」一节「触发词不自动前置，保存后仍按 qc.py --trigger 那套自己加」改为指向编辑器按钮；AGENTS.md §9「跨文件批量」段落补一句「触发词批量前置已做（2026-11-28）」；§2 文件地图无新文件则不动
-- [ ] 4.2 提醒用户重启 ComfyUI，真机验证：预览三类计数与数据集实况一致、磁盘在预览后不变、执行后 031 开头出现触发词且有 `.bak` / 历史、第二次执行全跳过、编辑器当前图重载后可见触发词
+- [x] 4.2 提醒用户重启 ComfyUI，真机验证：预览三类计数与数据集实况一致、磁盘在预览后不变、执行后 031 开头出现触发词且有 `.bak` / 历史、第二次执行全跳过、编辑器当前图重载后可见触发词
 - [x] 4.3 `tests/run_all.py` 全绿；`openspec validate prepend-trigger-words` 通过；清理测试产物（临时数据集目录里的改动不留真实数据集）
 - [x] 4.4 真机验证通过后 `openspec archive prepend-trigger-words -y`，核对合并后的 `caption-editing` 规格
 
