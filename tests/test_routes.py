@@ -1815,6 +1815,16 @@ try:
           str(body.get("modified")))
     t4 = open(os.path.join(trig_dir, "004.txt"), encoding="utf-8").read()
     check("004 补上了 retry", t4.startswith("retry, Kamonbo,"), t4[:40])
+    # ⑧′ 前端真实契约：apply 的 triggers 是列表（JSON body），不是字符串。
+    #    曾只收字符串导致列表被当空处理 → 400 缺少触发词。
+    st, body, err = trig_req(method="apply",
+                             body={"root": trig_dir, "triggers": ["listw1", " listw2 ", "listw1"]})
+    check("apply 接受列表形状", st == 200 and body.get("ok") is True, f"{st} {err}")
+    check("列表形状归一化正确", body.get("triggers") == ["listw1", "listw2"],
+          str(body.get("triggers")))
+    t2l = open(os.path.join(trig_dir, "002.txt"), encoding="utf-8").read()
+    check("列表形状真的写盘了", t2l.startswith("listw1, listw2,"), t2l[:40])
+
 
     print("\n20. 触发词纯函数")
     norm = routes._trigger_normalize

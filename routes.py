@@ -2166,15 +2166,24 @@ async def api_review(request):
 # --------------------------------------------------------------------------- #
 
 def _trigger_normalize(raw) -> list:
-    """逗号 / 换行切分，去空、去重、保序。
+    """逗号 / 换行切分，去空、去重、保序。接受字符串或已切好的列表。
+
+    两种形状都必须收：plan 的 query 参数是字符串，apply 的 JSON body 里前端
+    发的是列表。曾只收字符串——列表进来当空处理，用户点应用必得
+    400 缺少触发词（测试恰好全用字符串、浏览器验证又拦了请求，两层
+    各测各的把形状错配漏了过去）。
 
     触发词是训练标识符，不改大小写：Kamonbo 与 kamonbo 是两个词，换大小写
     重跑会被判定为「没前置过」再前置一份——这是有意的大小写敏感。
     """
-    if not isinstance(raw, str):
-        raw = ""
+    if isinstance(raw, str):
+        parts = re.split(r"[,\n]+", raw)
+    elif isinstance(raw, list):
+        parts = [str(x) for x in raw]
+    else:
+        return []
     out, seen = [], set()
-    for part in re.split(r"[,\n]+", raw):
+    for part in parts:
         word = part.strip()
         if word and word not in seen:
             seen.add(word)
