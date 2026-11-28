@@ -176,7 +176,7 @@ tag 模式下工具栏的「翻译本图 / 重翻」会变成 **「补中文 / �
 已知限制：不解析权重语法（`:1.2`）和 `[]`/`{}` 嵌套——实测 177 张里 0 张用到。
 不支持拖拽重排，靠浮条按钮移动。
 
-详细设计与取舍见 [设计文档](docs/superpowers/specs/2026-11-25-tag-review-mode-design.md)。
+行为契约见 [行为规格](openspec/specs/tag-review/spec.md)；设计取舍记录在 `AGENTS.md` §5.9。
 
 ## 重新描述（ToriiGate 重写）
 
@@ -208,7 +208,7 @@ tag 堆砌的 caption 不符合 Krea 练 LoRA 的散文式要求。编辑器工�
 塞评价句）。真正的兜底是后端那条 `CaptionClean` 清洗链，它**不随提示词改动**——
 个性化只影响模型「往哪写」，不影响最终清洗结果。
 
-详细设计与取舍见 [设计文档](docs/superpowers/specs/2026-11-25-recaption-from-workflow-design.md)。
+行为契约见 [行为规格](openspec/specs/image-recaption/spec.md)；清洗链的不变量记录在 `AGENTS.md`。
 
 ## 查找替换（当前文件）
 

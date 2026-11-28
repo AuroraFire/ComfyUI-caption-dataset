@@ -106,10 +106,11 @@ node tests/test_editor_frontend.js   # 真加载全部 7 个文件跑交互断�
 | `openspec/specs/` | **行为契约**：系统对外承诺什么 | 行为变更时，通过归档 change 改 |
 | `openspec/changes/` | 进行中的改动计划 | 新功能开工时新建 |
 | `AGENTS.md`（本文件） | **改动者须知**：不变量、踩过的坑、文件地图 | 踩到新坑时补 |
-| `docs/superpowers/` | 历史设计文档，**已冻结** | 不再新增，只读 |
 
-`docs/superpowers/` 下的两份设计文档已迁进 `openspec/`（见归档记录），
-内容保留作为历史存档，但**新的设计写进 `openspec/changes/<id>/design.md`**。
+曾有一个 `docs/superpowers/` 收录规格驱动之前的设计文档（2026-11-28 删除）：
+行为契约已由 `openspec/specs/` 覆盖，实测数据与备选方案的取舍在 AGENTS.md §5 各节，
+实施计划是过程产物（git log 比它详细）。**新的设计写进 `openspec/changes/<id>/design.md`**，
+不再另设历史文档目录。
 
 ---
 
@@ -936,7 +937,7 @@ curl -s http://127.0.0.1:8188/caption-editor/api/tags/info
 - ~~**`.bak` 会在数据集目录里堆积**~~ 已解决（2026-11-26）：备份改到
   `<dataset>/.caption_bak/`，点开头，训练脚本的 `*.txt` 扫不到；旧文件在首次保存/
   列表/还原时自动迁移过去。仍需注意：**没有「清理全部备份」入口**，只能逐个还原。
-- **Tag 模式还没做的**（见 `docs/superpowers/specs/2026-11-25-tag-review-mode-design.md`）：
+- **Tag 模式还没做的**（行为契约见 `openspec/specs/tag-review/`）：
   - **拖拽重排**：现在靠浮条 `←` `→` `置顶` 三个按钮。密集 chip 布局里拖拽目标太小，
     留到实际用下来觉得别扭再加。
   - **权重语法**（`:1.2`、`(x)1.2`）和 **`[]`/`{}` 嵌套**：实测 177 张里 0 张用到，
