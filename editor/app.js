@@ -1313,7 +1313,6 @@ function renderImage(item) {
   // item.image 来自磁盘文件名，走 textContent。
   document.getElementById('imageActionsFile').textContent = item ? item.image : '';
   document.getElementById('imageActionsDim').textContent = '';
-  document.getElementById('imageDim').textContent = '';
   // 没选中图时「在资源管理器里定位」无从下手，置灰而不是点了没反应
   document.getElementById('btnRevealImage').disabled = !item;
   // 单张改名/删除同样跟着选中态走
@@ -1324,11 +1323,9 @@ function renderImage(item) {
   img.src = `${API}/image?root=${encodeURIComponent(state.root)}&name=${encodeURIComponent(item.image)}`;
   img.alt = item.image;
   img.onload = () => {
-    const dim = `${img.naturalWidth}×${img.naturalHeight}`;
-    document.getElementById('imageDim').textContent = dim;
-    // 下方操作区同步一份。两处都要更新：表头那处在图片上方，
-    // 看细节时视线就在图片附近，同一份信息就近再给一次。
-    document.getElementById('imageActionsDim').textContent = dim;
+    // 分辨率只显示一处：下方操作区、文件名旁边（表头那处已移除）。
+    document.getElementById('imageActionsDim').textContent =
+      `${img.naturalWidth}×${img.naturalHeight}`;
   };
   img.onerror = () => {
     pane.innerHTML = '<div class="text-danger small p-3">图片加载失败</div>';

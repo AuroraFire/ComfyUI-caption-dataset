@@ -108,7 +108,8 @@
       <div class="card h-100 d-flex flex-column">
         <div class="card-header py-1 d-flex align-items-center gap-2">
           <small class="fw-bold me-auto" id="imageTitle">图片</small>
-          <small class="text-muted" id="imageDim"></small>
+          <!-- 分辨率不在这里显示：下方操作区已经有一份（#imageActionsDim），
+               同一份信息只留一处，表头把宽度让给文件名与按钮。 -->
           <!-- 定位当前这张图：在资源管理器里选中它，改文件名/对比同名字幕都用得上 -->
           <button class="btn btn-sm btn-outline-secondary" id="btnRevealImage"
                   title="在资源管理器里定位这张图" disabled>📂</button>
