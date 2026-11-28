@@ -132,8 +132,10 @@
           <div class="text-muted small p-3">选择左侧文件后显示</div>
         </div>
         <!-- 定位回列表：图片下方一直空着，这里放回程入口（Ctrl+L）。
-             放在 imagePane 之外——pane 是 overflow:auto，放里面会随图滚走。 -->
+             放在 imagePane 之外——pane 是 overflow:auto，放里面会随图滚走。
+             上面一行是当前图的文件名：眼睛在图片上时不用抬头看表头。 -->
         <div class="image-actions" id="imageActions">
+          <div class="image-actions-name" id="imageActionsName"></div>
           <button class="btn btn-sm btn-outline-secondary" id="btnLocateCurrent"
                   title="定位到左侧列表中的当前位置（Ctrl+L）" disabled>
             ⌖ 定位到列表
