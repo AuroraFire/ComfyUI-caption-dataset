@@ -1793,3 +1793,38 @@ textarea.zh-hit {
 .rename-plan-table .rename-conflict td {
   background: var(--bs-danger-bg-subtle);
 }
+
+/* ------------------------------------------------------------------ */
+/* 人工审阅标记：与「灯」正交的第二条状态轴。                            */
+/* 灯说磁盘内容（未保存/已保存/待标注），这里说「人工确认过了」。         */
+/* ------------------------------------------------------------------ */
+
+.review-tag {
+  margin-left: .35rem;
+  font-size: 10.5px;
+  padding: 0 .25rem;
+  border-radius: .2rem;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+/* 已审：低饱和绿，表示"这一关过了"。不用高对比绿——审阅状态是辅助信息，
+   不该比文件名更抢眼。 */
+.review-tag.reviewed {
+  color: var(--bs-success-text-emphasis);
+  background: var(--bs-success-bg-subtle);
+}
+
+/* 未审：中性灰。**不用红色**——没轮到不是错误，染红会让整屏像报错。 */
+.review-tag.unreviewed {
+  color: var(--ce-muted);
+  background: transparent;
+}
+
+/* 缩略图视图：格子只有 140px，只留一个紧凑的 ✓ */
+.review-tag.compact {
+  margin-left: .15rem;
+  padding: 0;
+  background: transparent;
+  font-weight: 700;
+}

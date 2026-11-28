@@ -1195,6 +1195,14 @@ function buildFileRow(item) {
     label.textContent = item.stem;
 
     bar.append(dot, label);
+    // 缩略图格子窄，审阅状态用紧凑的 ✓，完整文字放 title。
+    if (item.reviewed) {
+      const mark = document.createElement('span');
+      mark.className = 'review-tag reviewed compact';
+      mark.textContent = '✓';
+      mark.title = '已审阅';
+      bar.append(mark);
+    }
     wrap.append(bar);
 
     // 缩略图格子只有 140px 高，塞不下第二行文字，命中片段挂 tooltip；
@@ -1213,6 +1221,13 @@ function buildFileRow(item) {
     label.textContent = item.stem;
 
     el.append(dot, label);
+
+    // 审阅状态文字紧挨名字右边，方便一眼扫出哪些还没轮上。
+    // 这是第四条正交的信息，不取代灯——灯说的是磁盘内容状态。
+    const review = document.createElement('span');
+    review.className = 'review-tag ' + (item.reviewed ? 'reviewed' : 'unreviewed');
+    review.textContent = item.reviewed ? '已审阅' : '未审阅';
+    el.append(review);
 
     if (hit && hit.snippet) {
       // 过滤后只剩编号会让人不明白为什么命中，把命中的那句带出来。
@@ -4617,6 +4632,29 @@ function bindEvents() {
     }
 
     const mod = ev.ctrlKey || ev.metaKey;
+
+    // 上下张导航：方向键与 j/k。**不带 mod**，所以放在 `if (!mod) return` 之前。
+    // 焦点在文本输入框里时必须让开——那里方向键用来移动光标。
+    // 判据覆盖 input/textarea/select 与 contenteditable（句子编辑可能用后者）。
+    if (!mod && !ev.altKey) {
+      const t = ev.target;
+      const tag = (t && t.tagName) || '';
+      const editing = /^(INPUT|TEXTAREA|SELECT)$/.test(tag)
+                   || !!(t && t.isContentEditable);
+      if (!editing) {
+        if (ev.key === 'ArrowRight' || ev.key === 'j' || ev.key === 'J') {
+          ev.preventDefault();
+          step(1);
+          return;
+        }
+        if (ev.key === 'ArrowLeft' || ev.key === 'k' || ev.key === 'K') {
+          ev.preventDefault();
+          step(-1);
+          return;
+        }
+      }
+    }
+
     if (!mod) return;
 
     if (ev.key === 's') {
@@ -4753,6 +4791,40 @@ function syncImageActionButtons() {
   document.getElementById('btnDeleteOne').disabled = !has;
   // 「定位到列表」复用同一判据，避免出现三个按钮亮着一个灰着的不一致。
   document.getElementById('btnLocateCurrent').disabled = !has;
+  syncReviewButton();
+}
+
+/** 审阅按钮两态：未审 → 「✓ 标记已审」描边；已审 → 「✓ 已审」实心。 */
+function syncReviewButton() {
+  const btn = document.getElementById('btnReviewMark');
+  const item = currentImageItem();
+  btn.disabled = !item;
+  const marked = !!(item && item.reviewed);
+  btn.textContent = marked ? '✓ 已审' : '✓ 标记已审';
+  btn.classList.toggle('btn-success', marked);
+  btn.classList.toggle('btn-outline-secondary', !marked);
+  btn.title = marked ? '已标记为审完，再点一次取消' : '标记这张已审完';
+}
+
+/** 切换当前图的审阅标记。写盘成功才更新本地状态——否则界面显示已审、
+ *  磁盘上没有，重开就丢，那是静默失败。 */
+async function toggleReview() {
+  const item = currentImageItem();
+  if (!item) return;
+  const next = !item.reviewed;
+  try {
+    await api('/review?root=' + encodeURIComponent(state.root), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ root: state.root, stem: item.stem, marked: next }),
+    });
+  } catch (e) {
+    toast('审阅标记失败：' + e.message, 'danger');
+    return;
+  }
+  item.reviewed = next;
+  syncReviewButton();
+  renderFileList();
 }
 
 /** 把左栏列表滚到当前正在显示的图那一条，并居中。
@@ -5100,4 +5172,5 @@ function wireImageManagement() {
   document.getElementById('btnDeleteOne').onclick = openDeleteModal;
   document.getElementById('btnRenameOne').onclick = openRenameOneModal;
   document.getElementById('btnLocateCurrent').onclick = locateCurrentInList;
+  document.getElementById('btnReviewMark').onclick = toggleReview;
 }

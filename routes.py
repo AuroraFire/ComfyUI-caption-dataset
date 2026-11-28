@@ -32,6 +32,7 @@ from . import history as hist
 from . import difftext as dt
 from . import favorites as fav
 from . import datasets as ds
+from . import reviewed as rv
 from .nodes import IMAGE_EXTS
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -237,6 +238,8 @@ def _pair(root: str) -> list[dict]:
             images[stem] = name
 
     items = []
+    # 审阅状态整个目录只读一次：循环里 load() 会把同一个几 KB 文件读 N 遍。
+    reviewed_map = rv.load(root)
     for stem in sorted(images, key=lambda s: (len(s), s)):
         txt_path = os.path.join(root, stem + ".txt")
         stat = None
@@ -254,6 +257,8 @@ def _pair(root: str) -> list[dict]:
             # 后者只存在于编辑器内存里，磁盘上无从判断。
             # 新旧两处都认：迁移未必已经跑过。
             "backed_up": hist.find_bak(root, stem) is not None,
+            # 人工审阅标记：与上面的磁盘内容状态正交（"待标注但已审"合法）。
+            "reviewed": stem in reviewed_map,
         })
     return items
 
@@ -2013,6 +2018,31 @@ async def api_index_rebuild(request):
     return web.json_response({"ok": True, **result})
 
 
+async def api_review(request):
+    """标记 / 取消某条目的「已审阅」。写盘失败要报错，不能让界面显示成功的假象。"""
+    body = await _json_body(request)
+    root = os.path.abspath(str(body.get("root") or ""))
+    if not os.path.isdir(root):
+        raise web.HTTPBadRequest(text="目录无效")
+    stem = os.path.basename(str(body.get("stem") or ""))
+    if not stem:
+        raise web.HTTPBadRequest(text="缺少 stem")
+    marked = bool(body.get("marked"))
+    _writable_root_of(root)   # 写操作：目录必须在配置白名单里
+
+    try:
+        state = rv.set_marked(root, stem, marked)
+    except ValueError as e:
+        raise web.HTTPBadRequest(text=str(e))
+    except OSError as e:
+        # 写不进磁盘就说写不进。前端收到非 2xx 不会改本地状态，
+        # 避免"界面显示已审、重开就没了"的静默失败。
+        raise web.HTTPInternalServerError(text=f"写入审阅状态失败: {e}")
+
+    return web.json_response({"ok": True, "stem": stem, "marked": marked,
+                              "reviewed_count": len(state)})
+
+
 ROUTES = [
     ("GET", "/caption-editor", page),
     ("GET", "/caption-editor/manage", page_manage),
@@ -2073,6 +2103,8 @@ ROUTES = [
     ("GET", "/caption-editor/api/images/rename-plan", api_rename_plan),
     ("POST", "/caption-editor/api/images/rename-apply", api_rename_apply),
     ("POST", "/caption-editor/api/index/rebuild", api_index_rebuild),
+    # 人工审阅标记（与磁盘内容状态正交，存在 <dataset>/.caption_reviewed.json）
+    ("POST", "/caption-editor/api/review", api_review),
 ]
 
 

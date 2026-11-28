@@ -28,7 +28,7 @@ ComfyUI-caption-dataset/
 ├── __init__.py          # ComfyUI 入口：导出节点 + 挂路由。WEB_DIRECTORY 必须 "./js"
 ├── nodes.py             # 三个节点（ComfyUI 只从包根加载它）
 ├── routes.py  recaption.py  translate.py  localmt.py  localmt_worker.py
-├── history.py  difftext.py  tagdict.py  favorites.py  datasets.py    # 实现模块，都在包根
+├── history.py  difftext.py  tagdict.py  favorites.py  datasets.py  reviewed.py
 ├── editor/              # 编辑器网页（由 routes.py 静态提供，不进 WEB_DIRECTORY）
 ├── js/                  # 画布扩展（WEB_DIRECTORY 指向这里）
 ├── data/                # 只读词库 CSV
@@ -58,6 +58,7 @@ ComfyUI-caption-dataset/
 | `tagdict.py` | 182 | Danbooru 词库 | 低 |
 | `favorites.py` | 219 | 跨数据集收藏夹存取（含中文释义） | 低：文本快照，不碰数据集路径 |
 | `datasets.py` | 642 | 图片增删改名 + `index.tsv` 同步 | **高**：会搬动用户文件；见 §5.19 |
+| `reviewed.py` | 105 | 人工审阅标记存取（`.caption_reviewed.json`） | 低：新文件，不碰字幕与图片；见 §5.22 |
 | `editor/core.js` | 360 | **纯逻辑**：切句/拼接、tag 切分、词区间、替换、查找匹配、路径压缩、收藏键 | 低：无 DOM、不读 state |
 | `editor/app.js` | 4077 | 编辑器全部前端逻辑 | 高 |
 | `editor/style.css` | 1551 | 样式 | 中：见 §6 的按钮尺寸陷阱 |
@@ -586,8 +587,9 @@ md5 对不上任何现存图的行，宁可不动也不猜。创建索引只有�
 
 ### 5.21 全局快捷键已占用的组合（加新键前先看这里）
 
-单一入口是 `app.js` 里 `document.addEventListener('keydown')` 的那个 handler，
-新键加在 `if (!mod) return` 之后、与现有分支同级。
+单一入口是 `app.js` 里 `document.addEventListener('keydown')` 的那个 handler。
+**带 mod 的新键**加在 `if (!mod) return` 之后、与现有分支同级；
+**不带 mod 的新键**必须加在它**之前**，且自己判输入上下文（见下）。
 
 | 组合 | 动作 |
 |---|---|
@@ -597,10 +599,42 @@ md5 对不上任何现存图的行，宁可不动也不猜。创建索引只有�
 | `Ctrl+H` | 当前文件内查找替换 |
 | `Ctrl+L` | 定位到列表（把左栏滚到当前图那一条） |
 | `Ctrl+Alt+D` | 切换深色/浅色 |
+| `→` / `j` | 下一张 |
+| `←` / `k` | 上一张 |
 | `Esc` | 嵌在浮层里时关闭浮层 |
 
 `Ctrl+L` 在浏览器里是聚焦地址栏，但这是 Electron 全屏浮层、没有地址栏，
 且页面内输入框不抢这个组合（handler 挂 `document` 且 `preventDefault()`）。
+
+**不带 mod 的键必须判输入上下文**，否则在搜索框里按 `→` 会切图而不是移动光标。
+判据：`INPUT` / `TEXTAREA` / `SELECT` 与 `isContentEditable` 都算「正在输入」：
+
+```js
+const t = ev.target;
+const editing = /^(INPUT|TEXTAREA|SELECT)$/.test((t && t.tagName) || '')
+             || !!(t && t.isContentEditable);
+```
+
+上下张一律调现有的 `step(±1)`，**不要另写切换逻辑**——边界提示文案只该有一处。
+
+### 5.22 审阅标记与「灯」是两条正交的轴
+
+`reviewed.py` 维护 `<dataset>/.caption_reviewed.json`（`{stem: unix秒}`）。
+它回答「人工确认过了吗」；灯（`dotStyle`）回答「磁盘内容是什么状态」
+（未保存 / 已保存 / 待标注）。**不要把它们合并**——「待标注但已审」
+「有字幕但未审」都是合法组合，合并后无处表示。
+
+四条硬约束：
+
+- **读失败降级为空，写失败必须抛。** 辅助 JSON 坏了不能让编辑器打不开
+  （与 `history.scan_overview` 同一条理由）；但写不进磁盘却让界面显示已审，
+  重开就丢——那是静默失败，比报错难查。
+- **取消是删键，不是写 false。** 文件里只出现已审条目，手里有 JSON 的人一眼能看出来。
+- **`_pair()` 里整个目录只 `load()` 一次**，循环内查表。写在循环里会把同一个
+  几 KB 文件读 N 遍。
+- **文件名点开头**，训练脚本按 `*.txt`/`*.png` 扫不到（同 `.caption_bak/` 的道理）。
+
+**「未审」不要染红**：没轮到不是错误，整屏红色会让用户以为数据出了问题。
 
 ---
 
@@ -876,7 +910,8 @@ curl -s http://127.0.0.1:8188/caption-editor/api/tags/info
     留到实际用下来觉得别扭再加。
   - **权重语法**（`:1.2`、`(x)1.2`）和 **`[]`/`{}` 嵌套**：实测 177 张里 0 张用到，
     没实现。真出现时 `splitTags` 纯逗号切会切坏，届时再补解析。
-  - **批量操作**：仍是一张一张审。
+  - **批量操作**：仍是一张一张审。但**有审阅标记了**（§5.22）——每张审完点
+    「✓ 标记已审」，左栏显示「已审阅/未审阅」，重开数据集能直接看出还剩哪些没轮上。
 - **没有 CI**：测试靠手动跑。改完务必自己跑一遍。
 - **重新描述的批量版仍是那两个 workflow**（`workflow_caption_character/character.json` 和 `style.json`）。
   编辑器里的「重新描述」一次只处理当前图，起一次性子进程跑 ToriiGate；批量重标请回画布。

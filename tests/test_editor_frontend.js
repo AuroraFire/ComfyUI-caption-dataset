@@ -1162,6 +1162,72 @@ setImmediate(() => {
   `, sandbox);
   check('无选中时不误清搜索', get('state.fileQuery') === 'keepme', get('state.fileQuery'));
 
+  /* ---------------------------------------------------------------- */
+  console.log('\n26. 审阅标记（syncReviewButton / toggleReview）');
+
+  check('syncReviewButton 存在', typeof get('syncReviewButton') === 'function');
+  check('toggleReview 存在', typeof get('toggleReview') === 'function');
+
+  // 无选中 → 置灰
+  vm.runInContext(`
+    state.currentStem = '';
+    state.items = [];
+    syncReviewButton();
+  `, sandbox);
+  const noSel = vm.runInContext(`(() => {
+    const b = document.getElementById('btnReviewMark');
+    return { disabled: b.disabled, text: b.textContent };
+  })()`, sandbox);
+  check('无选中时审阅按钮置灰', noSel.disabled === true, JSON.stringify(noSel));
+
+  // 有选中且未审
+  vm.runInContext(`
+    state.items = [{ stem: 'a', image: 'a.png', reviewed: false }];
+    state.currentStem = 'a';
+    syncReviewButton();
+  `, sandbox);
+  const unreviewed = vm.runInContext(`(() => {
+    const b = document.getElementById('btnReviewMark');
+    return { disabled: b.disabled, text: b.textContent,
+             hasSuccess: b.classList.contains('btn-success') };
+  })()`, sandbox);
+  check('未审时按钮可用', unreviewed.disabled === false, JSON.stringify(unreviewed));
+  check('未审文案是「标记已审」', unreviewed.text.includes('标记已审'), unreviewed.text);
+  check('未审不用实心成功色', unreviewed.hasSuccess === false);
+
+  // 有选中且已审
+  vm.runInContext(`
+    state.items = [{ stem: 'a', image: 'a.png', reviewed: true }];
+    state.currentStem = 'a';
+    syncReviewButton();
+  `, sandbox);
+  const reviewed = vm.runInContext(`(() => {
+    const b = document.getElementById('btnReviewMark');
+    return { text: b.textContent, hasSuccess: b.classList.contains('btn-success') };
+  })()`, sandbox);
+  check('已审文案是「已审」', reviewed.text.includes('已审')
+        && !reviewed.text.includes('标记'), reviewed.text);
+  check('已审用实心成功色', reviewed.hasSuccess === true);
+
+  /* ---------------------------------------------------------------- */
+  console.log('\n27. 上下张快捷键的输入框判据');
+
+  // 快捷键分支在 keydown handler 里，测试沙箱不派发事件，所以这里只能守
+  // 「step 存在且是唯一入口」这一层——行为由真机 IAB 验证。
+  check('step 存在', typeof get('step') === 'function');
+  vm.runInContext(`
+    state.items = [{ stem: 'a' }, { stem: 'b' }];
+    state.currentStem = 'a';
+  `, sandbox);
+  // step 会调 selectFile（异步 + 发请求），这里只看它不抛
+  let stepThrew = null;
+  try {
+    vm.runInContext('step(1);', sandbox);
+  } catch (e) {
+    stepThrew = String(e);
+  }
+  check('step 不抛异常', stepThrew === null, stepThrew || '');
+
   console.log('\n' + '='.repeat(68));
   if (failures.length) {
     console.log(`失败 ${failures.length} 项: ${failures.join(', ')}`);

@@ -40,7 +40,8 @@ pkg = types.ModuleType("cdpack")
 pkg.__path__ = [PKG]
 sys.modules["cdpack"] = pkg
 
-for name in ("nodes", "translate", "tagdict", "history", "difftext", "favorites", "routes"):
+for name in ("nodes", "translate", "tagdict", "history", "difftext", "favorites",
+             "datasets", "reviewed", "routes"):
     spec = importlib.util.spec_from_file_location(f"cdpack.{name}",
                                                  os.path.join(PKG, f"{name}.py"))
     mod = importlib.util.module_from_spec(spec)
@@ -1403,6 +1404,54 @@ try:
     if os.name == "nt":
         st, body, err = wr_ok(wm_dir.upper().replace("\\", "/"))
         check("大小写斜杠归一化放行", st == 200, f"{st} {err}")
+
+    print("\n17. 审阅标记接口")
+
+    rv_dir = os.path.join(tmp, "reviewed_root")
+    os.makedirs(rv_dir, exist_ok=True)
+    for stem in ("001", "002"):
+        with open(os.path.join(rv_dir, stem + ".png"), "wb") as f:
+            f.write(b"IMG")
+        with open(os.path.join(rv_dir, stem + ".txt"), "w", encoding="utf-8") as f:
+            f.write("caption text\n")
+    routes.CONFIG_FILE = os.path.join(tmp, "rv_config.json")
+    with open(routes.CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump({"root": rv_dir, "recent_roots": [rv_dir]}, f)
+
+    check("接口已注册",
+          "/caption-editor/api/review" in {p for _, p, _ in routes.ROUTES})
+
+    items = routes._pair(rv_dir)
+    check("_pair 返回 reviewed 字段", all("reviewed" in i for i in items), str(items[:1]))
+    check("初始全部未审", all(i["reviewed"] is False for i in items))
+
+    st, body, err = call(routes.api_review,
+                         FakeRequest(query={}, body={"root": rv_dir, "stem": "001",
+                                                     "marked": True}))
+    check("标记成功 200", st == 200 and body.get("marked") is True, f"{st} {body}")
+    check("返回已审数量", body.get("reviewed_count") == 1, str(body))
+
+    by_stem = {i["stem"]: i for i in routes._pair(rv_dir)}
+    check("_pair 反映已审", by_stem["001"]["reviewed"] is True)
+    check("其它条目不受影响", by_stem["002"]["reviewed"] is False)
+
+    st, body, err = call(routes.api_review,
+                         FakeRequest(query={}, body={"root": rv_dir, "stem": "001",
+                                                     "marked": False}))
+    check("取消成功", st == 200 and body.get("marked") is False, f"{st} {body}")
+    check("_pair 恢复未审",
+          {i["stem"]: i for i in routes._pair(rv_dir)}["001"]["reviewed"] is False)
+
+    st, body, err = call(routes.api_review,
+                         FakeRequest(query={}, body={"root": rv_dir, "stem": ""}))
+    check("缺 stem 400", st == 400, f"{st} {body}")
+
+    nope = os.path.join(tmp, "rv_outside")
+    os.makedirs(nope, exist_ok=True)
+    st, body, err = call(routes.api_review,
+                         FakeRequest(query={}, body={"root": nope, "stem": "001",
+                                                     "marked": True}))
+    check("白名单外 403", st == 403, f"{st} {body}")
 
 finally:
     shutil.rmtree(tmp, ignore_errors=True)

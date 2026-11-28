@@ -128,6 +128,12 @@
             <span class="btn btn-outline-secondary disabled mag-zoom-label" id="magZoomLabel">2×</span>
             <button class="btn btn-outline-secondary" id="btnMagIn" title="放大倍率">+</button>
           </div>
+          <!-- 人工审阅标记：与「灯」是两条正交的轴。灯说磁盘内容状态
+               （未保存/已保存/待标注），这个按钮说「人工确认过了」。
+               用文字不用图标：那排已经有 6 个图标，再加会挤掉文件名；
+               而且确认动作用文字更不容易误点。再点一次取消。 -->
+          <button class="btn btn-sm btn-outline-secondary ms-1" id="btnReviewMark"
+                  title="标记这张已审完（再点一次取消）" disabled>✓ 标记已审</button>
         </div>
         <div class="card-body p-2 image-pane" id="imagePane">
           <div class="text-muted small p-3">选择左侧文件后显示</div>
