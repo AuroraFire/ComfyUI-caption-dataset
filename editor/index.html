@@ -172,6 +172,11 @@
                所以点收藏词是复制英文（见 app.js 的 openFavoritesModal）。 -->
           <button class="btn btn-sm btn-outline-secondary" id="btnFavorites"
                   title="查看和管理收藏的英文词/短语">单词收藏夹</button>
+
+          <!-- 触发词批量前置：现填 → 预览 → 确认，一次写到整个数据集。
+               训练用标识符，不在界面上中文化它。 -->
+          <button class="btn btn-sm btn-outline-secondary" id="btnTriggers"
+                  title="把触发词批量前置到整个数据集所有字幕开头">触发词</button>
           <!-- 整段自由编辑：整个文件变成一个大文本框，随便改，应用后自动重新切句。
                对应 app.js 的 toggleRawMode / renderRawMode。 -->
           <button class="btn btn-sm btn-outline-secondary" id="btnRaw"
@@ -893,6 +898,33 @@
             </table>
           </div>
           <button class="btn btn-sm btn-primary" id="btnRenameApply" disabled>应用</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 触发词批量前置：现填（不持久化）→ 预览三类计数 → 确认执行。
+     写盘语义与单文件保存相同（备份/原子写/历史），误操作可逐张还原。 -->
+<div class="modal fade" id="triggerModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header py-2">
+        <h6 class="modal-title">触发词批量前置</h6>
+        <button type="button" class="btn-close ms-auto" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body py-2">
+        <label class="form-label small mb-1" for="triggerInput">触发词（逗号分隔，训练用标识符，不会翻译）</label>
+        <input type="text" class="form-control form-control-sm mono" id="triggerInput"
+               placeholder="如 kamonbo, zzr_woman" autocomplete="off" spellcheck="false">
+        <div class="form-text mb-2">
+          前置到<strong>整个数据集</strong>所有字幕的开头；开头已含这批词（任意顺序）的自动跳过。
+          注意：与上次「写法完全相同」才会跳过，大小写不同会再前置一份；逗号是分隔符，触发词本身不能含逗号。
+        </div>
+        <div class="form-text mb-2" id="triggerPlanHint"></div>
+        <div id="triggerPlanBox" hidden>
+          <div class="small mb-2" id="triggerPlanSummary"></div>
+          <button class="btn btn-sm btn-primary" id="btnTriggerApply" disabled>应用到整个数据集</button>
         </div>
       </div>
     </div>

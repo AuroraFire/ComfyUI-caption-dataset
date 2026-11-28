@@ -384,6 +384,78 @@ function openRenameOneModal() {
   input.focus();
 }
 
+/* --------------------- 触发词批量前置 --------------------- */
+
+let triggerPlan = null;   // 最近一次预览；执行时只回传触发词，服务端会重算分类
+
+async function computeTriggerPreview() {
+  const raw = document.getElementById('triggerInput').value;
+  const hint = document.getElementById('triggerPlanHint');
+  const box = document.getElementById('triggerPlanBox');
+  hint.textContent = '';
+  hint.classList.remove('text-danger');
+  box.hidden = true;
+  const words = [...new Set(raw.split(/[\n,]+/).map((w) => w.trim()).filter(Boolean))];
+  if (!words.length) {
+    hint.textContent = '先填触发词（逗号分隔）。';
+    return;
+  }
+  let data;
+  try {
+    data = await api('/triggers/plan?root=' + encodeURIComponent(state.root)
+      + '&triggers=' + encodeURIComponent(words.join(', ')));
+  } catch (e) {
+    hint.textContent = '计算失败：' + e.message;
+    hint.classList.add('text-danger');
+    return;
+  }
+  triggerPlan = { triggers: data.triggers };
+
+  const mod = (data.modified || []).length;
+  const skip = (data.skipped || []).length;
+  const miss = (data.missing || []).length;
+  const errs = (data.errors || []).length;
+  document.getElementById('triggerPlanSummary').textContent =
+    `将修改 ${mod} 张，跳过 ${skip} 张（开头已含），无字幕 ${miss} 张跳过`
+    + (errs ? `，读取失败 ${errs} 张` : '');
+  document.getElementById('btnTriggerApply').disabled = mod === 0;
+  box.hidden = false;
+  hint.textContent = mod
+    ? '执行会给每张先做首次备份并记一条版本历史，可逐张还原。'
+    : '没有需要修改的字幕。';
+}
+
+async function applyTriggers() {
+  if (!triggerPlan) return;
+  // 未保存草稿保护：执行成功后会重载当前文件，草稿会被磁盘内容覆盖
+  if (state.unsaved && state.unsaved.size) {
+    toast('当前文件有未保存的改动：请先保存或撤销，再执行批量前置', 'warning');
+    return;
+  }
+  const btn = document.getElementById('btnTriggerApply');
+  btn.disabled = true;
+  try {
+    const data = await api('/triggers/apply', {
+      method: 'POST',
+      body: JSON.stringify({ root: state.root, triggers: triggerPlan.triggers }),
+    });
+    const failN = (data.failed || []).length;
+    toast(`已前置 ${data.modified.length} 张，跳过 ${data.skipped.length} 张`
+      + (failN ? `，失败 ${failN} 张（明细见控制台）` : ''),
+      failN ? 'warning' : 'success');
+    if (failN) console.warn('触发词前置失败明细', data.failed);
+    // 关弹窗并刷新：列表状态与当前文件都要反映磁盘上的新内容
+    const modal = bootstrap.Modal.getInstance(document.getElementById('triggerModal'));
+    if (modal) modal.hide();
+    await loadList();
+    if (state.currentStem) await selectFile(state.currentStem);
+  } catch (e) {
+    toast('批量前置失败：' + e.message, 'danger');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 /* ------------------------- 批量改名 ------------------------- */
 
 let renamePlan = null;   // 最近一次预览的计划，应用时原样回传
@@ -541,6 +613,26 @@ function wireImageManagement() {
   });
 
   document.getElementById('btnRenameBatch').onclick = openRenameModal;
+
+  // 触发词批量前置。弹窗每次打开清空输入框：触发词不持久化（规格写明）。
+  // 预览带 350ms 输入防抖——每敲一个字都扫一遍 177 个字幕太浪费。
+  const triggerModalEl = document.getElementById('triggerModal');
+  document.getElementById('btnTriggers').onclick = () => {
+    document.getElementById('triggerInput').value = '';
+    document.getElementById('triggerPlanHint').textContent = '';
+    document.getElementById('triggerPlanBox').hidden = true;
+    document.getElementById('btnTriggerApply').disabled = true;
+    triggerPlan = null;
+  };
+  document.getElementById('triggerInput').addEventListener('input', () => {
+    clearTimeout(triggerPlan && triggerPlan.__t);
+    const t = setTimeout(computeTriggerPreview, 350);
+    triggerPlan = { __t: t };
+  });
+  document.getElementById('btnTriggerApply').onclick = applyTriggers;
+  if (triggerModalEl) triggerModalEl.addEventListener('shown.bs.modal', () => {
+    document.getElementById('triggerInput').focus();
+  });
   document.getElementById('btnRenamePreview').onclick = computeRenamePreview;
   document.getElementById('btnRenameApply').onclick = applyRenamePlan;
 

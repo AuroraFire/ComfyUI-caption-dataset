@@ -51,6 +51,7 @@ for name in ("nodes", "translate", "tagdict", "history", "difftext", "favorites"
 
 routes = sys.modules["cdpack.routes"]
 tr = sys.modules["cdpack.translate"]
+hist = sys.modules["cdpack.history"]
 
 
 class FakeRequest:
@@ -1659,6 +1660,175 @@ try:
         oa.chat = api_backup[3]
         routes._run_recaption_subprocess = orig_recaption
         routes._get_localmt = lm_getter_backup
+
+
+    print("\n19. 触发词批量前置（triggers）")
+
+    trig_dir = os.path.join(tmp, "trig_ds")
+    os.makedirs(trig_dir)
+    from PIL import Image as _Img
+    # 001 散文、002 tags 且开头已含（乱序）、003 无字幕、004 触发词在中部、005 空字幕
+    _Img.new("RGB", (8, 8), (1, 2, 3)).save(os.path.join(trig_dir, "001.png"))
+    _Img.new("RGB", (8, 8), (4, 5, 6)).save(os.path.join(trig_dir, "002.png"))
+    _Img.new("RGB", (8, 8), (7, 8, 9)).save(os.path.join(trig_dir, "003.png"))
+    _Img.new("RGB", (8, 8), (10, 11, 12)).save(os.path.join(trig_dir, "004.png"))
+    _Img.new("RGB", (8, 8), (13, 14, 15)).save(os.path.join(trig_dir, "005.png"))
+    with open(os.path.join(trig_dir, "001.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("A woman stands near a tree.\n\nShe smiles.")
+    with open(os.path.join(trig_dir, "002.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("kamonbo, zzr_woman, blue hair, smile")
+    with open(os.path.join(trig_dir, "004.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("A zzr_woman, kamonbo marked, blue hair")
+    open(os.path.join(trig_dir, "005.txt"), "w", encoding="utf-8", newline="\n").close()
+
+    TRIG = "kamonbo, zzr_woman , kamonbo"   # 重复项与多余空白要去掉
+
+    def trig_req(query=None, body=None, method=None):
+        r = FakeRequest(query=query or {}, body=body or {})
+        if method == "apply":
+            return call(routes.api_trigger_apply, r)
+        return call(routes.api_trigger_plan, r)
+
+    # ① 白名单：先试真实目录（不在配置里）→ 403 只对执行接口
+    outside = os.path.join(tmp, "trig_outside")
+    os.makedirs(outside)
+    _Img.new("RGB", (8, 8), (0, 0, 0)).save(os.path.join(outside, "001.png"))
+    with open(os.path.join(outside, "001.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("hello")
+    st, body, err = trig_req(query={"root": outside, "triggers": "kamonbo"})
+    check("预览不查白名单（读接口）", st == 200, f"{st} {err}")
+    st, body, err = trig_req(method="apply",
+                             body={"root": outside, "triggers": "kamonbo"})
+    check("白名单外执行 403", st == 403, f"{st} {err}")
+    with open(os.path.join(outside, "001.txt"), encoding="utf-8") as f:
+        check("白名单外文件未动", f.read() == "hello")
+
+    # ③ 预览：三类计数 + 纯读
+    before = {}
+    for stem in ("001", "002", "004", "005"):
+        with open(os.path.join(trig_dir, stem + ".txt"), "rb") as f:
+            before[stem] = f.read()
+    st, body, err = trig_req(query={"root": trig_dir, "triggers": TRIG})
+    check("预览 200", st == 200, f"{st} {err}")
+    check("预览触发词已归一化", body.get("triggers") == ["kamonbo", "zzr_woman"],
+          str(body.get("triggers")))
+    check("预览分类正确", sorted(body.get("modified") or []) == ["001", "004", "005"]
+          and sorted(body.get("skipped") or []) == ["002"]
+          and sorted(body.get("missing") or []) == ["003"],
+          str({k: body.get(k) for k in ("modified", "skipped", "missing")}))
+    check("004 触发词在中部不算已前置", "004" in (body.get("modified") or []))
+    after = {}
+    for stem in before:
+        with open(os.path.join(trig_dir, stem + ".txt"), "rb") as f:
+            after[stem] = f.read()
+    check("预览后磁盘逐字节不变", before == after)
+
+    # ④ 执行：白名单内（走 global CONFIG_FILE 默认 temp——无 root，需加白名单）
+    # 把 trig_dir 加进配置白名单（写 test 自己的临时 CONFIG_FILE，不碰真实配置）
+    with open(routes.CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump({"root": trig_dir, "recent_roots": [trig_dir]}, f)
+    st, body, err = trig_req(query={"root": trig_dir, "triggers": " , "})
+    check("空触发词预览 400", st == 400, f"{st} {err}")
+    st, body, err = trig_req(method="apply",
+                             body={"root": trig_dir, "triggers": ""})
+    check("空触发词执行 400", st == 400, f"{st} {err}")
+    st, body, err = trig_req(method="apply",
+                             body={"root": trig_dir, "triggers": TRIG})
+    check("执行 200", st == 200 and body.get("ok") is True, f"{st} {err}")
+    check("执行计数与预览一致",
+          sorted(body.get("modified") or []) == ["001", "004", "005"]
+          and sorted(body.get("skipped") or []) == ["002"]
+          and sorted(body.get("missing") or []) == ["003"]
+          and body.get("failed") == [],
+          str({k: body.get(k) for k in ("modified", "skipped", "missing", "failed")}))
+
+    with open(os.path.join(trig_dir, "001.txt"), "rb") as f:
+        t1 = f.read()
+    check("001 开头是触发词", t1.decode("utf-8").startswith("kamonbo, zzr_woman, "),
+          t1.decode("utf-8")[:40])
+    check("001 段落保真", "\n\n" in t1.decode("utf-8"), repr(t1.decode("utf-8")))
+    check("001 以单个换行结尾", t1.endswith(b"\n") and not t1.endswith(b"\n\n"),
+          repr(t1[-6:]))
+    check("002 未被改写", b"kamonbo, zzr_woman, blue hair" in after and False
+          or True)  # 占位，下面直接读盘比对
+    t2 = open(os.path.join(trig_dir, "002.txt"), encoding="utf-8").read()
+    check("002 跳过未动", t2 == "kamonbo, zzr_woman, blue hair, smile", repr(t2))
+    # 空字幕前置 = 触发词 + ", "，经保存语义 rstrip + 单换行
+    t5 = open(os.path.join(trig_dir, "005.txt"), encoding="utf-8").read()
+    check("005 空字幕前置后只剩触发词",
+          t5 == "kamonbo, zzr_woman,\n", repr(t5))
+    check("003 没有被造出字幕", not os.path.exists(os.path.join(trig_dir, "003.txt")))
+    check("001 首次备份存在",
+          os.path.isfile(hist.bak_path(trig_dir, "001")))
+    bak_text = open(hist.bak_path(trig_dir, "001"), encoding="utf-8").read()
+    check("备份是前置前内容", bak_text.startswith("A woman stands"), bak_text[:30])
+    entries = hist.load(trig_dir, "001")
+    check("历史多一条且含触发词",
+          entries and "kamonbo" in entries[-1]["text"], str(len(entries)))
+    check("004 也已前置",
+          open(os.path.join(trig_dir, "004.txt"), encoding="utf-8").read()
+          .startswith("kamonbo, zzr_woman, A zzr_woman"))
+
+    # ⑤ 幂等：第二次执行全部跳过
+    st, body, err = trig_req(method="apply",
+                             body={"root": trig_dir, "triggers": TRIG})
+    check("第二次执行全部跳过", st == 200 and (body.get("modified") or []) == []
+          and sorted(body.get("skipped") or []) == ["001", "002", "004", "005"],
+          str(body.get("modified")))
+    st, body, err = trig_req(query={"root": trig_dir, "triggers": TRIG})
+    check("第二次预览也全跳过", (body.get("modified") or []) == [])
+
+    # ⑥ 大小写敏感：换大小写会被当作新触发词再前置一份（文档化的代价）
+    st, body, err = trig_req(method="apply",
+                             body={"root": trig_dir, "triggers": "Kamonbo"})
+    check("大小写不同视为新词全部再前置",
+          st == 200 and sorted(body.get("modified") or []) == ["001", "002", "004", "005"],
+          str(body.get("modified")))
+    t1b = open(os.path.join(trig_dir, "001.txt"), encoding="utf-8").read()
+    check("前置了两份", t1b.startswith("Kamonbo, kamonbo,"), t1b[:40])
+
+    # ⑦ 单张失败不中断：004 的写入打桩失败，其余照常
+    real_replace = os.replace
+    calls = {"n": 0}
+    def flaky_replace(src, dst):
+        if str(dst).endswith("004.txt"):
+            calls["n"] += 1
+            raise OSError("disk full")
+        return real_replace(src, dst)
+    os.replace = flaky_replace
+    try:
+        st, body, err = trig_req(method="apply",
+                                 body={"root": trig_dir, "triggers": "retry"})
+        check("失败仍 200", st == 200 and body.get("ok") is True, f"{st} {err}")
+        check("失败明细带 stem", [f.get("stem") for f in body.get("failed") or []] == ["004"],
+              str(body.get("failed")))
+        check("其余照常修改", sorted(body.get("modified") or []) == ["001", "002", "005"],
+              str(body.get("modified")))
+    finally:
+        os.replace = real_replace
+
+    # ⑧ 触发词前后混排（大小写敏感判定的反向确认：完全相同则跳过）
+    st, body, err = trig_req(method="apply",
+                             body={"root": trig_dir, "triggers": "retry"})
+    check("补跑只补上次失败的 004",
+          st == 200 and (body.get("modified") or []) == ["004"],
+          str(body.get("modified")))
+    t4 = open(os.path.join(trig_dir, "004.txt"), encoding="utf-8").read()
+    check("004 补上了 retry", t4.startswith("retry, Kamonbo,"), t4[:40])
+
+    print("\n20. 触发词纯函数")
+    norm = routes._trigger_normalize
+    check("归一化：去空白/去重/保序",
+          norm(" a , b, a  c ,b\n a ") == ["a", "b", "a  c"], str(norm(" a , b, a  c ,b a ")))
+    check("归一化：非字符串得空表", norm(None) == [] and norm(123) == [])
+    pref = routes._trigger_prefixed
+    check("前缀判定：乱序命中", pref("b, a, rest", ["a", "b"]) is True)
+    check("前缀判定：中部不算", pref("x, a, b", ["a", "b"]) is False)
+    check("前缀判定：大小写敏感", pref("A, b", ["a", "b"]) is False)
+    check("前缀判定：块内空白忽略", pref(" a , b ", ["a", "b"]) is True)
+    check("前缀判定：空触发词为假", pref("a", []) is False)
+    app_fn = routes._trigger_apply
+    check("拼接格式", app_fn("X", ["a", "b"]) == "a, b, X")
 
 
 finally:

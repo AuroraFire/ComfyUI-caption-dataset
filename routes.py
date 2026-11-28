@@ -2156,6 +2156,122 @@ async def api_review(request):
                               "reviewed_count": len(state)})
 
 
+# --------------------------------------------------------------------------- #
+# 触发词批量前置
+#
+# LoRA 训练要求每条字幕开头都带触发词，此前只能靠外部脚本逐张手工加。这里做成
+# 「预览（纯计算）→ 确认 → 一次写完」：写盘语义与 api_caption_save 完全同构
+# （_ensure_bak 首次备份 / tmp+replace 原子写 / hist.append 历史），单张失败不中断。
+# 行为契约见 openspec/specs/caption-editing/（2026-11-28 归档）。
+# --------------------------------------------------------------------------- #
+
+def _trigger_normalize(raw) -> list:
+    """逗号 / 换行切分，去空、去重、保序。
+
+    触发词是训练标识符，不改大小写：Kamonbo 与 kamonbo 是两个词，换大小写
+    重跑会被判定为「没前置过」再前置一份——这是有意的大小写敏感。
+    """
+    if not isinstance(raw, str):
+        raw = ""
+    out, seen = [], set()
+    for part in re.split(r"[,\n]+", raw):
+        word = part.strip()
+        if word and word not in seen:
+            seen.add(word)
+            out.append(word)
+    return out
+
+
+def _trigger_prefixed(text: str, triggers: list) -> bool:
+    """字幕开头前 K 个逗号块（K = 触发词个数）已包含全部触发词 → 已前置。
+
+    只看开头：触发词出现在字幕中部不算（规格写明 MUST NOT 依赖全文）。
+    顺序无关、大小写敏感、块比前先去首尾空白。
+    """
+    if not triggers:
+        return False
+    blocks = [b.strip() for b in text.split(",")[:len(triggers)]]
+    return all(t in blocks for t in triggers)
+
+
+def _trigger_apply(text: str, triggers: list) -> str:
+    return ", ".join(triggers) + ", " + text
+
+
+def _trigger_classify(root: str, triggers: list) -> dict:
+    """逐张分类：modified（将前置）/ skipped（开头已含）/ missing（无字幕）。
+
+    纯读。读失败的文件单独进 errors——预览不该因为一张被占用的文件整个失败，
+    也不能把它悄悄算成任何一类。
+    """
+    modified, skipped, missing, errors = [], [], [], []
+    for it in _pair(root):
+        stem = it["stem"]
+        # 注意不能用 _pair 的 has_caption：那是 size>2（列表灯的「待标注」判据），
+        # 空字幕会被当成无字幕。这里只看文件存不存在——空字幕前置后就是触发词本身。
+        if not os.path.isfile(_safe_join(root, stem + ".txt")):
+            missing.append(stem)
+            continue
+        try:
+            with open(_safe_join(root, stem + ".txt"), encoding="utf-8") as f:
+                text = f.read()
+        except OSError as e:
+            errors.append({"stem": stem, "error": str(e) or type(e).__name__})
+            continue
+        (modified, skipped)[_trigger_prefixed(text, triggers)].append(stem)
+    return {"modified": modified, "skipped": skipped, "missing": missing,
+            "errors": errors}
+
+
+async def api_trigger_plan(request):
+    """批量前置预览：纯计算，不改盘。"""
+    root = _dataset_root(request)
+    triggers = _trigger_normalize(request.query.get("triggers"))
+    if not triggers:
+        raise web.HTTPBadRequest(text="缺少触发词")
+    return web.json_response({"ok": True, "triggers": triggers,
+                              **_trigger_classify(root, triggers)})
+
+
+async def api_trigger_apply(request):
+    """把触发词前置到整个数据集所有字幕的开头。
+
+    执行前重算分类而不是信任前端回传的预览——两次请求之间文件可能变过。
+    每张走与 api_caption_save 相同的写盘语义；单张失败记入 failed 继续。
+    """
+    body = await _json_body(request)
+    root = os.path.abspath(str(body.get("root") or ""))
+    if not os.path.isdir(root):
+        raise web.HTTPBadRequest(text="目录无效")
+    _writable_root_of(root)   # 整批写盘：目录必须在配置白名单里
+    triggers = _trigger_normalize(body.get("triggers"))
+    if not triggers:
+        raise web.HTTPBadRequest(text="缺少触发词")
+
+    cls = _trigger_classify(root, triggers)
+    result = {"ok": True, "triggers": triggers, "modified": [],
+              "skipped": cls["skipped"], "missing": cls["missing"],
+              "errors": cls["errors"], "failed": []}
+    for stem in cls["modified"]:
+        path = _safe_join(root, stem + ".txt")
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            new_text = _trigger_apply(text, triggers)
+            _ensure_bak(root, stem, path)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                f.write(new_text.rstrip() + "\n")
+            os.replace(tmp, path)
+            hist.append(root, stem, new_text)
+        except OSError as e:
+            result["failed"].append({"stem": stem,
+                                     "error": str(e) or type(e).__name__})
+            continue
+        result["modified"].append(stem)
+    return web.json_response(result)
+
+
 ROUTES = [
     ("GET", "/caption-editor", page),
     ("GET", "/caption-editor/manage", page_manage),
@@ -2218,6 +2334,9 @@ ROUTES = [
     ("POST", "/caption-editor/api/index/rebuild", api_index_rebuild),
     # 人工审阅标记（与磁盘内容状态正交，存在 <dataset>/.caption_reviewed.json）
     ("POST", "/caption-editor/api/review", api_review),
+    # 触发词批量前置：预览纯计算不改盘；执行走 _writable_root + 保存语义
+    ("GET", "/caption-editor/api/triggers/plan", api_trigger_plan),
+    ("POST", "/caption-editor/api/triggers/apply", api_trigger_apply),
 ]
 
 
