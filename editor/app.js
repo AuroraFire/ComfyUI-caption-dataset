@@ -1195,14 +1195,14 @@ function buildFileRow(item) {
     label.textContent = item.stem;
 
     bar.append(dot, label);
-    // 缩略图格子窄，审阅状态用紧凑的 ✓，完整文字放 title。
-    if (item.reviewed) {
-      const mark = document.createElement('span');
-      mark.className = 'review-tag reviewed compact';
-      mark.textContent = '✓';
-      mark.title = '已审阅';
-      bar.append(mark);
-    }
+    // 缩略图格子窄（实测 thumb-bar 只有 ~84px），但审阅状态仍要有文字可读：
+    // 用「已审」/「未审」两个字的紧凑文字变体，而不是只给已审打勾——
+    // 只在已审时出现标记的话，"没有标记"要区分"未审"和"没渲染"两种情况。
+    const review = document.createElement('span');
+    review.className = 'review-tag thumb ' + (item.reviewed ? 'reviewed' : 'unreviewed');
+    review.textContent = item.reviewed ? '已审' : '未审';
+    review.title = item.reviewed ? '已审阅' : '未审阅';
+    bar.append(review);
     wrap.append(bar);
 
     // 缩略图格子只有 140px 高，塞不下第二行文字，命中片段挂 tooltip；

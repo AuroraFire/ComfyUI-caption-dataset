@@ -1821,10 +1821,22 @@ textarea.zh-hit {
   background: transparent;
 }
 
-/* 缩略图视图：格子只有 140px，只留一个紧凑的 ✓ */
-.review-tag.compact {
-  margin-left: .15rem;
+/* 缩略图视图：thumb-bar 只有 ~84px 宽（dot + 编号 + 状态），用两字变体。
+   深色遮罩上不用 success-bg-subtle（那是浅底用的），改成直接上色 + 加粗。 */
+.review-tag.thumb {
+  margin-left: .1rem;
   padding: 0;
   background: transparent;
+  font-size: 9.5px;
+  line-height: 1.5;
+  letter-spacing: -.02em;
+}
+
+.review-tag.thumb.reviewed {
+  color: var(--bs-success);
   font-weight: 700;
+}
+
+.review-tag.thumb.unreviewed {
+  color: rgba(255, 255, 255, .45);
 }
