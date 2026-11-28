@@ -411,18 +411,23 @@ async function computeTriggerPreview() {
   }
   triggerPlan = { triggers: data.triggers };
 
-  const mod = (data.modified || []).length;
-  const skip = (data.skipped || []).length;
-  const miss = (data.missing || []).length;
-  const errs = (data.errors || []).length;
+  // 一次预览同时给前置与移除两个方向；文件每张只读一遍
+  const pre = data.prepend || {}, rem = data.remove || {};
+  const mod = (pre.modified || []).length;
+  const skip = (pre.skipped || []).length;
+  const miss = (pre.missing || []).length;
+  const errs = (pre.errors || []).length;
+  const matched = (rem.matched || []).length;
   document.getElementById('triggerPlanSummary').textContent =
-    `将修改 ${mod} 张，跳过 ${skip} 张（开头已含），无字幕 ${miss} 张跳过`
-    + (errs ? `，读取失败 ${errs} 张` : '');
+    `前置：将修改 ${mod} 张，跳过 ${skip} 张（开头已含），无字幕 ${miss} 张`
+    + `；移除：可移除 ${matched} 张`
+    + (errs ? `；读取失败 ${errs} 张` : '');
   document.getElementById('btnTriggerApply').disabled = mod === 0;
+  document.getElementById('btnTriggerRemove').disabled = matched === 0;
   box.hidden = false;
-  hint.textContent = mod
-    ? '执行会给每张先做首次备份并记一条版本历史，可逐张还原。'
-    : '没有需要修改的字幕。';
+  hint.textContent = (mod || matched)
+    ? '两个方向都会给每张先做首次备份并记一条版本历史，可逐张还原。'
+    : '没有可操作的字幕。';
 }
 
 async function applyTriggers() {
@@ -453,13 +458,56 @@ async function applyTriggers() {
       + (failN ? `，失败 ${failN} 张（明细见控制台）` : ''),
       failN ? 'warning' : 'success');
     if (failN) console.warn('触发词前置失败明细', data.failed);
-    // 关弹窗并刷新：列表状态与当前文件都要反映磁盘上的新内容
-    const modal = bootstrap.Modal.getInstance(document.getElementById('triggerModal'));
-    if (modal) modal.hide();
-    await loadList();
-    if (state.currentStem) await selectFile(state.currentStem);
+    await finishTriggerAction();
   } catch (e) {
     toast('批量前置失败：' + e.message, 'danger');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/** 批量前置 / 移除共用的收尾：关弹窗、重载列表与当前文件。 */
+async function finishTriggerAction() {
+  const modal = bootstrap.Modal.getInstance(document.getElementById('triggerModal'));
+  if (modal) modal.hide();
+  await loadList();
+  if (state.currentStem) await selectFile(state.currentStem);
+}
+
+/** 批量移除：前置的逆操作。打错触发词时只填错词即可单独收回。 */
+async function applyTriggerRemove() {
+  // 与前置同一道防抖窗口防护：执行前现场补算，绝不发空 triggers
+  if (!triggerPlan || !Array.isArray(triggerPlan.triggers) || !triggerPlan.triggers.length) {
+    await computeTriggerPreview();
+    if (!triggerPlan || !Array.isArray(triggerPlan.triggers) || !triggerPlan.triggers.length) {
+      toast('预览还没算出来：请确认触发词已填写', 'warning');
+      return;
+    }
+  }
+  if (state.unsaved && state.unsaved.size) {
+    toast('当前文件有未保存的改动：请先保存或撤销，再执行批量移除', 'warning');
+    return;
+  }
+  const n = (await api('/triggers/plan?root=' + encodeURIComponent(state.root)
+    + '&triggers=' + encodeURIComponent(triggerPlan.triggers.join(', '))));
+  const cnt = ((n.remove || {}).matched || []).length;
+  if (!cnt) { toast('没有可移除的字幕', 'warning'); return; }
+  if (!confirm(`将从 ${cnt} 张字幕的开头移除这批触发词（每张有首次备份与版本历史）。继续吗？`)) return;
+  const btn = document.getElementById('btnTriggerRemove');
+  btn.disabled = true;
+  try {
+    const data = await api('/triggers/remove', {
+      method: 'POST',
+      body: JSON.stringify({ root: state.root, triggers: triggerPlan.triggers }),
+    });
+    const failN = (data.failed || []).length;
+    toast(`已从 ${data.modified.length} 张移除`
+      + (failN ? `，失败 ${failN} 张（明细见控制台）` : ''),
+      failN ? 'warning' : 'success');
+    if (failN) console.warn('触发词移除失败明细', data.failed);
+    await finishTriggerAction();
+  } catch (e) {
+    toast('批量移除失败：' + e.message, 'danger');
   } finally {
     btn.disabled = false;
   }
@@ -635,6 +683,7 @@ function wireImageManagement() {
     document.getElementById('triggerPlanHint').textContent = '';
     document.getElementById('triggerPlanBox').hidden = true;
     document.getElementById('btnTriggerApply').disabled = true;
+    document.getElementById('btnTriggerRemove').disabled = true;
     triggerPlan = null;
     bootstrap.Modal.getOrCreateInstance(triggerModalEl).show();
   };
@@ -647,6 +696,7 @@ function wireImageManagement() {
     triggerPlan = { __t: t };
   });
   document.getElementById('btnTriggerApply').onclick = applyTriggers;
+  document.getElementById('btnTriggerRemove').onclick = applyTriggerRemove;
   if (triggerModalEl) triggerModalEl.addEventListener('shown.bs.modal', () => {
     document.getElementById('triggerInput').focus();
   });

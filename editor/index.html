@@ -924,7 +924,10 @@
         <div class="form-text mb-2" id="triggerPlanHint"></div>
         <div id="triggerPlanBox" hidden>
           <div class="small mb-2" id="triggerPlanSummary"></div>
-          <button class="btn btn-sm btn-primary" id="btnTriggerApply" disabled>应用到整个数据集</button>
+          <!-- 两个方向共用同一次预览：前置与移除（撤销路径）。执行前服务端都会重算。 -->
+          <button class="btn btn-sm btn-primary" id="btnTriggerApply" disabled>前置到整个数据集</button>
+          <button class="btn btn-sm btn-outline-secondary" id="btnTriggerRemove" disabled>从开头移除</button>
+          <div class="form-text mt-1">「移除」只动开头连续匹配的块——打错触发词时只填错词即可单独收回，正确词不动。</div>
         </div>
       </div>
     </div>

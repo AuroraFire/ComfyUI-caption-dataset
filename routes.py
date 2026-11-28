@@ -2207,29 +2207,63 @@ def _trigger_apply(text: str, triggers: list) -> str:
     return ", ".join(triggers) + ", " + text
 
 
+def _trigger_strip(text: str, triggers: list) -> tuple:
+    """移除开头**连续**匹配触发词的逗号块，返回 (new_text, removed_count)。
+
+    前置的逆操作。贪心消耗：从第一块起，块（trim 后）命中任一所填触发词就继续，
+    第一个不匹配的块即停。这个契约保证只收回前置上去的内容——错词先于正确词
+    出现（`错词, 正确词, …`）时，只填错词即可单独收回、正确词不动。
+    绝不碰字幕中部的同名内容词。
+    """
+    if not triggers:
+        return text, 0
+    tset = set(triggers)
+    blocks = text.split(",")
+    i = 0
+    while i < len(blocks) and blocks[i].strip() in tset:
+        i += 1
+    if i == 0:
+        return text, 0
+    return ",".join(blocks[i:]).lstrip(), i
+
+
 def _trigger_classify(root: str, triggers: list) -> dict:
     """逐张分类：modified（将前置）/ skipped（开头已含）/ missing（无字幕）。
 
     纯读。读失败的文件单独进 errors——预览不该因为一张被占用的文件整个失败，
     也不能把它悄悄算成任何一类。
     """
-    modified, skipped, missing, errors = [], [], [], []
+    prepend = {"modified": [], "skipped": [], "missing": [], "errors": []}
+    remove = {"matched": [], "unmatched": [], "missing": [], "errors": []}
     for it in _pair(root):
         stem = it["stem"]
         # 注意不能用 _pair 的 has_caption：那是 size>2（列表灯的「待标注」判据），
         # 空字幕会被当成无字幕。这里只看文件存不存在——空字幕前置后就是触发词本身。
-        if not os.path.isfile(_safe_join(root, stem + ".txt")):
-            missing.append(stem)
+        path = _safe_join(root, stem + ".txt")
+        if not os.path.isfile(path):
+            prepend["missing"].append(stem)
+            remove["missing"].append(stem)
             continue
         try:
-            with open(_safe_join(root, stem + ".txt"), encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 text = f.read()
         except OSError as e:
-            errors.append({"stem": stem, "error": str(e) or type(e).__name__})
+            detail = str(e) or type(e).__name__
+            prepend["errors"].append({"stem": stem, "error": detail})
+            remove["errors"].append({"stem": stem, "error": detail})
             continue
-        (modified, skipped)[_trigger_prefixed(text, triggers)].append(stem)
-    return {"modified": modified, "skipped": skipped, "missing": missing,
-            "errors": errors}
+        # 已含触发词 → skipped；前置分支原来的 (modified, skipped)[prefixed]
+        # 元组下标其实是对的，别再"顺手改对称"把它改反（今天两个方向各反过一次）
+        if _trigger_prefixed(text, triggers):
+            prepend["skipped"].append(stem)
+        else:
+            prepend["modified"].append(stem)
+        # remove 分支原来的元组下标才是真的反了：strip 到了块（>0）应该进 matched
+        if _trigger_strip(text, triggers)[1] > 0:
+            remove["matched"].append(stem)
+        else:
+            remove["unmatched"].append(stem)
+    return {"prepend": prepend, "remove": remove}
 
 
 async def api_trigger_plan(request):
@@ -2257,7 +2291,7 @@ async def api_trigger_apply(request):
     if not triggers:
         raise web.HTTPBadRequest(text="缺少触发词")
 
-    cls = _trigger_classify(root, triggers)
+    cls = _trigger_classify(root, triggers)["prepend"]
     result = {"ok": True, "triggers": triggers, "modified": [],
               "skipped": cls["skipped"], "missing": cls["missing"],
               "errors": cls["errors"], "failed": []}
@@ -2267,6 +2301,45 @@ async def api_trigger_apply(request):
             with open(path, encoding="utf-8") as f:
                 text = f.read()
             new_text = _trigger_apply(text, triggers)
+            _ensure_bak(root, stem, path)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                f.write(new_text.rstrip() + "\n")
+            os.replace(tmp, path)
+            hist.append(root, stem, new_text)
+        except OSError as e:
+            result["failed"].append({"stem": stem,
+                                     "error": str(e) or type(e).__name__})
+            continue
+        result["modified"].append(stem)
+    return web.json_response(result)
+
+
+async def api_trigger_remove(request):
+    """把触发词从字幕开头连续匹配的块里成批移除——前置的逆操作。
+
+    批量前置直接写盘，编辑器撤销栈管不到磁盘（应用后当前文件重载、撤销栈清空），
+    打错触发词必须有成批收回的路。写盘语义与前置完全相同。
+    """
+    body = await _json_body(request)
+    root = os.path.abspath(str(body.get("root") or ""))
+    if not os.path.isdir(root):
+        raise web.HTTPBadRequest(text="目录无效")
+    _writable_root_of(root)
+    triggers = _trigger_normalize(body.get("triggers"))
+    if not triggers:
+        raise web.HTTPBadRequest(text="缺少触发词")
+
+    cls = _trigger_classify(root, triggers)["remove"]
+    result = {"ok": True, "triggers": triggers, "modified": [],
+              "unmatched": cls["unmatched"], "missing": cls["missing"],
+              "errors": cls["errors"], "failed": []}
+    for stem in cls["matched"]:
+        path = _safe_join(root, stem + ".txt")
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            new_text, _ = _trigger_strip(text, triggers)
             _ensure_bak(root, stem, path)
             tmp = path + ".tmp"
             with open(tmp, "w", encoding="utf-8", newline="\n") as f:
@@ -2346,6 +2419,7 @@ ROUTES = [
     # 触发词批量前置：预览纯计算不改盘；执行走 _writable_root + 保存语义
     ("GET", "/caption-editor/api/triggers/plan", api_trigger_plan),
     ("POST", "/caption-editor/api/triggers/apply", api_trigger_apply),
+    ("POST", "/caption-editor/api/triggers/remove", api_trigger_remove),
 ]
 
 

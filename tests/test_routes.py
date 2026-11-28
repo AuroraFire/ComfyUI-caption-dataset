@@ -1712,11 +1712,17 @@ try:
     check("预览 200", st == 200, f"{st} {err}")
     check("预览触发词已归一化", body.get("triggers") == ["kamonbo", "zzr_woman"],
           str(body.get("triggers")))
-    check("预览分类正确", sorted(body.get("modified") or []) == ["001", "004", "005"]
-          and sorted(body.get("skipped") or []) == ["002"]
-          and sorted(body.get("missing") or []) == ["003"],
-          str({k: body.get(k) for k in ("modified", "skipped", "missing")}))
-    check("004 触发词在中部不算已前置", "004" in (body.get("modified") or []))
+    pre = body.get("prepend") or {}
+    rem = body.get("remove") or {}
+    check("预览分类正确（前置）", sorted(pre.get("modified") or []) == ["001", "004", "005"]
+          and sorted(pre.get("skipped") or []) == ["002"]
+          and sorted(pre.get("missing") or []) == ["003"],
+          str(pre))
+    check("预览分类正确（移除）", sorted(rem.get("matched") or []) == ["002"]
+          and sorted(rem.get("unmatched") or []) == ["001", "004", "005"],
+          str(rem))
+    check("004 触发词在中部不算已前置",
+          "004" in ((body.get("prepend") or {}).get("modified") or []))
     after = {}
     for stem in before:
         with open(os.path.join(trig_dir, stem + ".txt"), "rb") as f:
@@ -1776,7 +1782,9 @@ try:
           and sorted(body.get("skipped") or []) == ["001", "002", "004", "005"],
           str(body.get("modified")))
     st, body, err = trig_req(query={"root": trig_dir, "triggers": TRIG})
-    check("第二次预览也全跳过", (body.get("modified") or []) == [])
+    check("第二次预览也全跳过", ((body.get("prepend") or {}).get("modified") or []) == []
+          and sorted((body.get("remove") or {}).get("matched") or [])
+          == ["001", "002", "004", "005"])
 
     # ⑥ 大小写敏感：换大小写会被当作新触发词再前置一份（文档化的代价）
     st, body, err = trig_req(method="apply",
@@ -1826,6 +1834,76 @@ try:
     check("列表形状真的写盘了", t2l.startswith("listw1, listw2,"), t2l[:40])
 
 
+    print("\n20. 批量移除（triggers/remove）——前置的逆操作")
+
+    # 独立 fixture，不依赖 19 节遗留的叠加状态
+    rm_dir = os.path.join(tmp, "rm_ds")
+    os.makedirs(rm_dir)
+    _Img.new("RGB", (8, 8), (1, 2, 3)).save(os.path.join(rm_dir, "r1.png"))
+    _Img.new("RGB", (8, 8), (4, 5, 6)).save(os.path.join(rm_dir, "r2.png"))
+    _Img.new("RGB", (8, 8), (7, 8, 9)).save(os.path.join(rm_dir, "r3.png"))
+    _Img.new("RGB", (8, 8), (10, 11, 12)).save(os.path.join(rm_dir, "r4.png"))
+    _Img.new("RGB", (8, 8), (13, 14, 15)).save(os.path.join(rm_dir, "r5.png"))
+    with open(os.path.join(rm_dir, "r1.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("kamvo, kambo, A woman stands near a tree.\n\nShe smiles.")   # 错词在前
+    with open(os.path.join(rm_dir, "r2.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("A woman stands near a tree.")                                  # 无触发词
+    with open(os.path.join(rm_dir, "r3.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("kambo, blue hair, smile")                                      # 中部有同名内容词
+    with open(os.path.join(rm_dir, "r5.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("kambo, zzr_woman\n")                                          # 纯触发词（空字幕前置过）
+
+    def rm(body):
+        return call(routes.api_trigger_remove, FakeRequest(body={"root": rm_dir, **body}))
+
+    # rm_dir 加进白名单（写测试自己的临时 CONFIG_FILE）
+    with open(routes.CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump({"root": rm_dir, "recent_roots": [rm_dir]}, f)
+
+    # ① 白名单外 403
+    st, body, err = rm({"root": outside, "triggers": "kambo"})
+    check("移除白名单外 403", st == 403, f"{st} {err}")
+
+    # ② 只填错词：单独收回，正确词不动
+    st, body, err = rm({"triggers": ["kamvo"]})
+    check("移除 200", st == 200 and body.get("ok") is True, f"{st} {err}")
+    check("只移除 r1", body.get("modified") == ["r1"], str(body.get("modified")))
+    check("r2/r3 计入不匹配", sorted(body.get("unmatched") or []) == ["r2", "r3", "r5"]
+          or sorted(body.get("unmatched") or []) == ["r2", "r3"],
+          str(body.get("unmatched")))
+    t1 = open(os.path.join(rm_dir, "r1.txt"), encoding="utf-8").read()
+    check("错词被单独收回", t1 == "kambo, A woman stands near a tree.\n\nShe smiles.\n",
+          repr(t1))
+    check("移除也有首次备份", os.path.isfile(hist.bak_path(rm_dir, "r1")))
+    entries = hist.load(rm_dir, "r1")
+    check("移除也记历史", entries and "kamvo" not in entries[-1]["text"]
+          and "kambo" in entries[-1]["text"], str(len(entries)))
+
+    # ③ 全剥：把剩余触发词剥光，多段落逐字节还原
+    st, body, err = rm({"triggers": "kambo"})
+    check("再移除 kambo 200", st == 200 and body.get("modified") == ["r1", "r3", "r5"],
+          str(body.get("modified")))   # r5 开头也是 kambo
+    t1 = open(os.path.join(rm_dir, "r1.txt"), encoding="utf-8").read()
+    check("剥光后逐字节还原原文",
+          t1 == "A woman stands near a tree.\n\nShe smiles.\n", repr(t1))
+    t3 = open(os.path.join(rm_dir, "r3.txt"), encoding="utf-8").read()
+    check("只动开头，中部内容词不受伤",
+          t3 == "blue hair, smile\n", repr(t3))
+
+    # ④ 纯触发词的字幕剥到空
+    st, body, err = rm({"triggers": "kambo, zzr_woman"})
+    check("r5 剥到空", body.get("modified") == ["r5"]
+          and open(os.path.join(rm_dir, "r5.txt"), encoding="utf-8").read() == "\n",
+          repr(open(os.path.join(rm_dir, "r5.txt"), encoding="utf-8").read()))
+
+    # ⑤ 无匹配：modified 空、unmatched 全量
+    st, body, err = rm({"triggers": "nonexistent"})
+    check("无匹配时 modified 空", st == 200 and (body.get("modified") or []) == [],
+          str(body.get("modified")))
+    check("不匹配计数", sorted(body.get("unmatched") or []) == ["r1", "r2", "r3", "r5"],
+          str(body.get("unmatched")))
+    check("无字幕仍进 missing", body.get("missing") == ["r4"], str(body.get("missing")))
+
     print("\n20. 触发词纯函数")
     norm = routes._trigger_normalize
     check("归一化：去空白/去重/保序",
@@ -1839,6 +1917,18 @@ try:
     check("前缀判定：空触发词为假", pref("a", []) is False)
     app_fn = routes._trigger_apply
     check("拼接格式", app_fn("X", ["a", "b"]) == "a, b, X")
+    strip = routes._trigger_strip
+    check("剥离：连续块全剥", strip("a, b, X", ["a", "b"]) == ("X", 2))
+    check("剥离：只填错词", strip("bad, a, X", ["bad"]) == ("a, X", 1))
+    check("剥离：开头不匹配原样返回", strip("X, a", ["a"]) == ("X, a", 0))
+    check("剥离：空触发词原样返回", strip("a, X", []) == ("a, X", 0))
+    check("剥离：全剥到空", strip("a, b\n", ["a", "b"])[0] == "")
+    strip = routes._trigger_strip
+    check("剥离：连续块全剥", strip("a, b, X", ["a", "b"]) == ("X", 2))
+    check("剥离：只填错词", strip("bad, a, X", ["bad"]) == ("a, X", 1))
+    check("剥离：开头不匹配原样返回", strip("X, a", ["a"]) == ("X, a", 0))
+    check("剥离：空触发词原样返回", strip("a, X", []) == ("a, X", 0))
+    check("剥离：全剥到空", strip("a, b\n", ["a", "b"])[0] == "")
 
 
 finally:
