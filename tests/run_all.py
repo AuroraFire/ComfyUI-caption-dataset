@@ -77,6 +77,13 @@ def _run(cmd: list[str]) -> tuple[str, str, float]:
 
 
 def main(argv: list[str]) -> int:
+    # 自己的 stdout 也要 utf-8：Windows 下重定向到管道时 Python 按 locale（GBK）
+    # 编码，汇总行的 ✓ / ✗ 会抛 UnicodeEncodeError，整个门禁变成 exit 1。
+    # 子进程加 -X utf8 管不到这里。
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
     fast = "--fast" in argv
     jobs = _discover()
     if not jobs:
