@@ -6,7 +6,7 @@
 - [x] 1.2 `load(root) -> dict[str, int]`：文件不存在/损坏/非 dict 一律返回 `{}`，绝不抛
 - [x] 1.3 `save(root, state)`：临时文件 + `os.replace` 原子写；失败抛 `OSError` 交给路由层
 - [x] 1.4 `set_marked(root, stem, marked) -> dict`：读-改-写，返回新状态；`stem` 消毒（basename + 拒空）
-- [ ] 1.5 `is_marked_map(items)` 形式的辅助不做——`_pair` 直接调 `load()` 一次并查表
+- [x] 1.5 `is_marked_map(items)` 形式的辅助不做——`_pair` 直接调 `load()` 一次并查表
 
 ## 2. `routes.py` — 字段与接口
 
@@ -56,4 +56,4 @@
 - [x] 7.3 验证 `.caption_reviewed.json` 点开头、`*.txt` 扫不到
 - [x] 7.4 AGENTS.md：§5.21 快捷键表补方向键与 j/k；§2 文件地图加 `reviewed.py`；
       §9 更新「Tag 批量操作」那条的措辞（现在有审阅状态可依）
-- [ ] 7.5 中文 commit
+- [x] 7.5 中文 commit
