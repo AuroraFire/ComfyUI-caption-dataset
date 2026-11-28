@@ -11,10 +11,26 @@
 
 'use strict';
 
-// core.js 放纯函数在最前；app-core.js 含 DOMContentLoaded 启动，放最后。
+// 分层：
+//   core.js        纯函数，无 DOM、不读 state（可单独测）
+//   app-tag.js     Tag 审阅模式
+//   app-editor.js  逐句编辑：渲染 / 放大镜 / 选词 / 弹窗 / 翻译 / 保存 / 查找替换
+//   app-fav.js     词汇收藏夹
+//   app-history.js 版本历史 + 跨文件改动总览
+//   app-images.js  图片管理 / 重新描述 / 资源管理器 / 目录浏览
+//   app-core.js    基础设施（API/state/toast/撤销/配置/文件列表）+ 事件绑定 + 启动
+//
+// app-core.js 放最后：它含 DOMContentLoaded 启动逻辑，必须等其他文件的
+// 函数声明都落地。函数声明有 hoisting、跨文件也成立，但启动回调里调的是
+// 各功能块的初始化，顺序明确一些更好排查。
 const SCRIPTS = [
   'core.js',
-  'app.js',
+  'app-tag.js',
+  'app-editor.js',
+  'app-fav.js',
+  'app-history.js',
+  'app-images.js',
+  'app-core.js',
 ];
 
 module.exports = { SCRIPTS };

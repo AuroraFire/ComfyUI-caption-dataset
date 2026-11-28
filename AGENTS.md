@@ -59,26 +59,43 @@ ComfyUI-caption-dataset/
 | `favorites.py` | 219 | 跨数据集收藏夹存取（含中文释义） | 低：文本快照，不碰数据集路径 |
 | `datasets.py` | 642 | 图片增删改名 + `index.tsv` 同步 | **高**：会搬动用户文件；见 §5.19 |
 | `reviewed.py` | 105 | 人工审阅标记存取（`.caption_reviewed.json`） | 低：新文件，不碰字幕与图片；见 §5.22 |
-| `editor/core.js` | 360 | **纯逻辑**：切句/拼接、tag 切分、词区间、替换、查找匹配、路径压缩、收藏键 | 低：无 DOM、不读 state |
-| `editor/app.js` | 4077 | 编辑器全部前端逻辑 | 高 |
-| `editor/style.css` | 1551 | 样式 | 中：见 §6 的按钮尺寸陷阱 |
-| `editor/index.html` | 498 | 编辑器结构 | 中：id 被 app.js 大量引用 |
+| `editor/core.js` | 513 | **纯逻辑**：切句/拼接、tag 切分、词区间、替换、查找匹配、路径压缩、收藏键、设置改动判据 | 低：无 DOM、不读 state |
+| `editor/app-core.js` | 1811 | 基础设施（`API`/`state`/`toast`/撤销/配置/文件列表/选文件）+ **事件绑定** + **启动** | 高：所有功能都挂在它上面 |
+| `editor/app-editor.js` | 1354 | 逐句编辑：渲染、悬浮放大镜、选词、替换弹窗、原文模式、翻译、保存、查找替换 | 高 |
+| `editor/app-tag.js` | 616 | Tag 审阅模式（tag 分块渲染 / 词库释义 / 权重浮条） | 中 |
+| `editor/app-fav.js` | 449 | 词汇收藏夹（双语释义、两处列表共用渲染） | 低 |
+| `editor/app-history.js` | 474 | 版本历史时间线 + 跨文件改动总览 | 中 |
+| `editor/app-images.js` | 551 | 图片管理（上传/删/改名）、重新描述、资源管理器、目录浏览、定位到列表、审阅标记 | 中 |
+| `editor/style.css` | 1795 | 样式 | 中：见 §6 的按钮尺寸陷阱 |
+| `editor/index.html` | 717 | 编辑器结构 | 中：id 被 app-*.js 大量引用 |
 | `editor/manage.js` | 483 | 译文管理页 | 低 |
 | `js/caption_editor_hotkey.js` | — | 画布扩展，**只做导航** | 低 |
+| `tests/run_all.py` | 145 | 跑齐全部测试（自动发现，`--fast` 跳过需要 torch 的） | 低 |
+| `tests/check_globals.js` | 215 | 跨文件全局符号检查（vm 真跑，抓重复声明 / 加载即报错 / html 顺序） | 低 |
+| `tests/script_order.js` | 40 | **加载顺序的单一真相源**（index.html 与两个 js 测试都对齐它） | 低 |
 
-**`core.js` 与 `app.js` 的分界**：`core.js` 只放**不碰 DOM、不读 `state`、不异步**的纯函数。
+**`core.js` 与其余文件的分界**：`core.js` 只放**不碰 DOM、不读 `state`、不异步**的纯函数。
 给定入参就返回结果，同样入参永远同样返回。`joinSentences` 因为原本有读 `state` 的默认参数，
-搬过去时去掉了默认值，改由 `app.js` 里的 `bodyText()` 负责绑定当前状态。
+搬过去时去掉了默认值，改由 `app-core.js` 里的 `bodyText()` 负责绑定当前状态。
 
-**加载顺序不能改**：`index.html` 里 `core.js` 必须在 `app.js` 之前。两者都是普通
-`<script>`，共享全局作用域；函数声明跨文件同名会**静默互相覆盖**，出问题极难排查。
-新增函数前先确认另一个文件里没有同名声明：
+**前端为何拆成 7 个文件**：原来 `app.js` 5176 行，改一处不知道影响范围。2026-11-28
+按功能块拆开（用一次性脚本按行区间原样切，**逐行比对确认 3770 行有效代码一字未改**）。
+分成 7 个文件后单文件最大 1811 行。
+
+**加载顺序是硬约束**（`tests/script_order.js` 定义，`index.html` 与它由
+`check_globals.js` 核对）：全部是普通 `<script>`，共享全局作用域。
+`core.js` 最前（纯函数），`app-core.js` 最后（含 `DOMContentLoaded` 启动）。
+
+**跨文件函数调用是隐式的**：函数声明挂在全局对象上，写错名字或漏搬只有运行时才
+`undefined`。两道网：
 
 ```bash
-comm -12 <(grep -o "^function [a-zA-Z_]*" editor/core.js | sed 's/function //' | sort) \
-         <(grep -o "^function [a-zA-Z_]*" editor/app.js | sed 's/function //' | sort)
-# 输出必须为空
+node tests/check_globals.js     # 同名重复声明 / 加载即报错 / html 顺序不一致
+node tests/test_editor_frontend.js   # 真加载全部 7 个文件跑交互断言
 ```
+
+新增/移动函数后至少跑这两个。**不要再用 `comm -12` 手工比对同名**——它只看得到
+两个文件，7 个文件要 21 组组合。
 
 `editor/vendor/` 是本地化的 Bootstrap，**不要**移到 `js/`（见 §6.1）。
 
@@ -119,9 +136,12 @@ comm -12 <(grep -o "^function [a-zA-Z_]*" editor/core.js | sed 's/function //' |
 - **改了 `routes.py` 或任何 `*.py`，必须重启 ComfyUI 才能验证**。
   aiohttp 路由在 import 时注册，改代码不重启不生效。每次改完都提醒用户重启，
   不要假装验证过。ComfyUI Desktop **不会**自己重启后端。
-- **前端 `app.js` 改动必须 `node --check editor/app.js`**。它没有模块导出，
-  语法错误不会被任何 Python 测试抓到。改了 `core.js` 同样要
-  `node --check editor/core.js`。
+- **前端改动必须 `node --check` 那个文件**。它们没有模块导出，语法错误不会被
+  任何 Python 测试抓到。改了多个就全 check 一遍：
+
+  ```bash
+  for f in editor/*.js; do node --check "$f" || echo "FAIL $f"; done
+  ```
 - **所有写进 DOM 的磁盘内容必须走 `textContent`**。字幕原文、搜索词、文件名
   都是不可信数据。`innerHTML` 只在写死字面量时用（`test_editor_frontend.js`
   第 8 节有 XSS 回归测试）。
@@ -165,9 +185,9 @@ node custom_nodes/ComfyUI-caption-dataset/tests/test_editor_frontend.js
 - `test_nodes.py` 自己生成测试图片，无外部依赖。
 - `tests/audit_captions.py` **不是测试**（没有断言，是诊断工具），`run_all.py` 不收它。
 
-- 前端那套用 `node vm` + DOM 打桩整体加载 `app.js`，不起浏览器、不发请求。
+- 前端那套用 `node vm` + DOM 打桩整体加载全部 7 个脚本，不起浏览器、不发请求。
   它守的是「改坏了立刻能发现」，不是覆盖率。
-  加载顺序和 `index.html` 一致（`core.js` → `app.js`，共享同一个沙箱），
+  加载顺序取自 `tests/script_order.js`（与 `index.html` 由 check_globals 核对），
   所以「core.js 里的函数在浏览器里拿不到」这类错误它也能抓到。
 
 **测试写法约定**：`check(name, cond, detail)`，中文断言名，失败时打印 detail。
@@ -601,7 +621,7 @@ md5 对不上任何现存图的行，宁可不动也不猜。创建索引只有�
 
 ### 5.21 全局快捷键已占用的组合（加新键前先看这里）
 
-单一入口是 `app.js` 里 `document.addEventListener('keydown')` 的那个 handler。
+单一入口是 `app-core.js` 里 `document.addEventListener('keydown')` 的那个 handler。
 **带 mod 的新键**加在 `if (!mod) return` 之后、与现有分支同级；
 **不带 mod 的新键**必须加在它**之前**，且自己判输入上下文（见下）。
 
@@ -800,7 +820,7 @@ openspec archive <名字> -y                 # 归档，spec delta 合并进 ope
 1. 读相关文件的现有注释 —— 大部分坑都写在注释里了，别再踩一次
 2. 读 openspec/specs/ 里对应能力的规格，确认你要改的行为是怎么被承诺的
 3. 改代码
-4. node --check editor/core.js editor/app.js   （改了前端时，两个都要）
+4. for f in editor/*.js; do node --check "$f"; done   （改了前端时）
 5. 跑 tests/run_all.py（自动发现全部十一套）
 6. 需要真机验证的，提醒用户重启 ComfyUI，然后自己用 curl / 浏览器验
 7. 清理测试产物（数据集里的临时 .txt/.png/.bak/.caption_history）

@@ -715,9 +715,16 @@
 </div>
 
 <script src="/caption-editor/web/vendor/bootstrap.bundle.min.js"></script>
-<!-- core.js 必须排在 app.js 前面：两者都是普通脚本，共享全局作用域，
-     core.js 里的函数声明要先落地，app.js 才能直接调用。 -->
+<!-- 全部是普通 <script>，共享全局作用域（不做 ES module：Electron 里的行为要重验，
+     见 AGENTS.md §6.1）。顺序定义在 tests/script_order.js，由 check_globals.js
+     核对与这里一致——加/删文件时两处都要改。
+     core.js 最前（纯函数），app-core.js 最后（含 DOMContentLoaded 启动）。 -->
 <script src="/caption-editor/web/core.js"></script>
-<script src="/caption-editor/web/app.js"></script>
+<script src="/caption-editor/web/app-tag.js"></script>
+<script src="/caption-editor/web/app-editor.js"></script>
+<script src="/caption-editor/web/app-fav.js"></script>
+<script src="/caption-editor/web/app-history.js"></script>
+<script src="/caption-editor/web/app-images.js"></script>
+<script src="/caption-editor/web/app-core.js"></script>
 </body>
 </html>
