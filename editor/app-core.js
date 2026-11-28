@@ -869,10 +869,34 @@ function installSettingsDiscardGuard(modalEl) {
     }
     settingsDiscardOk = true;              // 用户明确放弃，下次进来重新拍快照
   });
-  // 弹窗真正关掉后复位状态，避免影响下一次打开
+  // 弹窗真正关掉后复位状态，避免影响下一次打开；并把界面拉回服务端的真实值。
   modalEl.addEventListener('hidden.bs.modal', () => {
     settingsDiscardOk = false;
+    syncSettingsAfterClose();
   });
+}
+
+/**
+ * 弹窗关掉后，把设置里的字段重新同步成服务端上的真实值。
+ *
+ * 为什么要这一步（2026-11-28 真机验证踩到）：用户改了「重新描述后端」没保存、
+ * 关窗时选了放弃——改动确实没落盘，但**界面还停在没保存的那个值上**。
+ * 下次打开弹窗，快照是照着这个过期值拍的，于是：
+ *   - 界面显示「本地模型」，后端实际是 api；
+ *   - 再改回去关窗，也不会提醒了（快照与界面一致，判不出脏）。
+ * 放弃改动就应该连界面一起放弃。读失败时保留当前显示，不阻断关窗。
+ */
+async function syncSettingsAfterClose() {
+  try {
+    const cfg = await api('/config');
+    state.config = cfg;
+    document.getElementById('rootInput').value = cfg.root || '';
+    applyCredentialFields(cfg);
+    applyOpenaiFields(cfg);
+    applyEngineFields(cfg);
+  } catch {
+    // 读失败就保留当前显示；下次打开弹窗会重新拍快照
+  }
 }
 
 async function saveSettings() {

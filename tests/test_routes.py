@@ -115,6 +115,15 @@ print("\n2. 路径越界防护（核心安全项）")
 tmp = tempfile.mkdtemp(prefix="cd_routes_")
 dataset = os.path.join(tmp, "dataset")
 os.makedirs(dataset)
+
+# 整个测试期间默认用临时 CONFIG_FILE：**不依赖用户真实配置**。用户把引擎 /
+# 重写后端改成 api 之后，凡是没自己替换配置的节都会读到真实值——13 节的假
+# 子进程路径会走进 API 分支、因测试环境缺连接而 500。个别节需要特定配置时
+# 自己再替换并在 finally 里还原（如 §9 / §16 / §18）。
+cfg_backup_global = routes.CONFIG_FILE
+routes.CONFIG_FILE = os.path.join(tmp, "editor_config.json")
+with open(routes.CONFIG_FILE, "w", encoding="utf-8") as f:
+    json.dump({"recaption_backend": "local"}, f)
 secret_outside = os.path.join(tmp, "outside.txt")
 with open(secret_outside, "w", encoding="utf-8") as f:
     f.write("SHOULD NOT BE READ")
@@ -1653,6 +1662,7 @@ try:
 
 
 finally:
+    routes.CONFIG_FILE = cfg_backup_global
     shutil.rmtree(tmp, ignore_errors=True)
 
 print("\n" + "=" * 68)

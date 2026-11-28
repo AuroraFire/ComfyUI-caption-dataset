@@ -1434,6 +1434,53 @@ const msgApi = get('settingsDiscardMessage')(dUrl);
 check('改了 API 配置关窗 → 文案说会丢失',
   msgApi.indexOf('会丢失') !== -1 && msgApi.indexOf('API 接口地址') !== -1, msgApi);
 
+// 28.8 放弃改动关窗后，界面要回到服务端的真实值。
+// 这一节要等异步的 syncSettingsAfterClose 落定，所以是异步自执行；文件末尾的汇总
+// 改由它收尾后调用 finish()，否则汇总会抢在断言之前打印。
+(async () => {
+  const realFetch = sandbox.fetch;
+  const serverCfg = {
+    root: 'D:/data', translate_engine: 'api', baidu_configured: true,
+    baidu_has_app_id: true, baidu_app_id_len: 17, has_secret: true,
+    openai_base_url: 'https://h/v1', openai_has_key: true, openai_key_len: 28,
+    openai_model: 'server-model', recaption_model: 'server-vision',
+    recaption_backend: 'api',
+  };
+  sandbox.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify(serverCfg) });
+  // 模拟「改了没保存就放弃」：界面停在过期值上
+  vm.runInContext(`
+    document.getElementById('rootInput').value = 'D:/unsaved';
+    document.getElementById('openaiBaseUrlInput').value = 'https://stale/v1';
+    document.getElementById('openaiModelInput').value = 'stale-model';
+    document.getElementById('openaiKeyInput').value = 'typed-but-discarded';
+    document.getElementById('recaptionBackendSelect').value = 'local';
+    document.getElementById('recaptionModelInput').value = 'stale-vision';
+  `, sandbox);
+  await get('syncSettingsAfterClose')();  // 本身是 async，直接等它落定
+  check('关窗后目录回到服务端值', el('rootInput').value === 'D:/data', el('rootInput').value);
+  check('关窗后接口地址回到服务端值', el('openaiBaseUrlInput').value === 'https://h/v1',
+    el('openaiBaseUrlInput').value);
+  check('关窗后翻译模型名回到服务端值', el('openaiModelInput').value === 'server-model',
+    el('openaiModelInput').value);
+  check('关窗后重新描述模型名回到服务端值', el('recaptionModelInput').value === 'server-vision',
+    el('recaptionModelInput').value);
+  check('关窗后重新描述后端回到服务端值', el('recaptionBackendSelect').value === 'api',
+    el('recaptionBackendSelect').value);
+  check('关窗后 typed 的 Key 被清掉', el('openaiKeyInput').value === '', el('openaiKeyInput').value);
+  check('关窗后 state.config 是服务端值', get('state').config.openai_model === 'server-model');
+  // 读失败时不抛、保留当前显示
+  sandbox.fetch = async () => { throw new Error('boom'); };
+  el('openaiModelInput').value = 'keep-me';
+  let threw = null;
+  try { await get('syncSettingsAfterClose')(); } catch (e) { threw = String(e); }
+  check('读失败时 syncSettingsAfterClose 不抛', threw === null, threw || '');
+  check('读失败时保留当前显示', el('openaiModelInput').value === 'keep-me',
+    el('openaiModelInput').value);
+  sandbox.fetch = realFetch;
+})().catch((e) => {
+  check('28.8 未抛异常', false, String(e));
+}).finally(() => finish());
+
 // 28.7 readSettingsFields 读得到新字段
 vm.runInContext(`
   document.getElementById('openaiBaseUrlInput').value = 'https://h/v1';
@@ -1449,10 +1496,13 @@ check('readSettingsFields 含重新描述后端', fields.recaptionBackend === 'a
   JSON.stringify(fields.recaptionBackend));
 check('readSettingsFields 含重新描述模型名', fields.recaptionModel === 'v',
   JSON.stringify(fields.recaptionModel));
-  console.log('\n' + '='.repeat(68));
-  if (failures.length) {
-    console.log(`失败 ${failures.length} 项: ${failures.join(', ')}`);
-    process.exit(1);
+  // 汇总由最后一节（异步）收尾后调用，见 28.8。
+  function finish() {
+    console.log('\n' + '='.repeat(68));
+    if (failures.length) {
+      console.log(`失败 ${failures.length} 项: ${failures.join(', ')}`);
+      process.exit(1);
+    }
+    console.log('全部通过');
   }
-  console.log('全部通过');
 });
