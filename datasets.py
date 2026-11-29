@@ -512,6 +512,128 @@ def _move_stem(root: str, old: str, new: str, *, from_hidden: bool = False) -> N
 
 
 # --------------------------------------------------------------------------- #
+# 替换图片内容
+# --------------------------------------------------------------------------- #
+
+ARCHIVE_DIRNAME = "original"
+
+
+def _detect_ext(data: bytes, fallback: str = "png") -> str:
+    """按文件头判扩展名。洗图产物是 png，但不写死——用户可能配 jpg 模板。"""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    if data[:2] == b"BM":
+        return "bmp"
+    return fallback
+
+
+def _archive_one(root: str, src: str, stem: str) -> str:
+    """把原图移进 <root>/original/，同名时加时间戳避让（不覆盖上次的归档）。"""
+    archive = os.path.join(root, ARCHIVE_DIRNAME)
+    os.makedirs(archive, exist_ok=True)
+    ext = os.path.splitext(src)[1]
+    dst = os.path.join(archive, stem + ext)
+    if os.path.exists(dst):
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        dst = os.path.join(archive, f"{stem}_{stamp}{ext}")
+        n = 1
+        while os.path.exists(dst):
+            dst = os.path.join(archive, f"{stem}_{stamp}-{n}{ext}")
+            n += 1
+    _move_one(src, dst)
+    return dst
+
+
+def _rewrite_index_row(root: str, old_md5: str, new_md5: str, new_ext: str) -> dict | None:
+    """按**旧 md5** 找到那一行，原地改写 md5 与 ext 两列。
+
+    这里必须偏离 sync_index 的语义：那个函数「现算 md5，找不到就追加一行」，
+    而替换图片时旧 md5 的行恰恰匹配不上新内容——照那个逻辑会追加出同编号第二行，
+    把用户那一行（带 post_id）变成孤儿。所以**找不到就跳过，绝不追加**。
+
+    索引不存在时返回 None（不创建）。
+    """
+    path = index_path(root)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8", newline="") as f:
+            rows = index_rows(f.read())
+    except OSError as e:
+        return {"error": f"读取失败: {e}"}
+
+    row_idx = _index_md5_to_row(rows).get((old_md5 or "").lower())
+    if row_idx is None:
+        # 旧 md5 对不上任何行：可能索引本来就没这一条，也可能用户手工改过。
+        # 不猜、不追加，只如实报告。
+        return {"updated": 0, "reason": "旧 md5 在索引里没有对应行"}
+    rows[row_idx][2] = new_md5
+    if len(rows[row_idx]) >= 4:
+        rows[row_idx][3] = new_ext
+    try:
+        _write_index(root, rows)
+    except OSError as e:
+        return {"error": f"写入失败: {e}", "updated": 0}
+    return {"updated": 1}
+
+
+def replace_image(root: str, stem: str, data: bytes, *,
+                  new_ext: str | None = None) -> dict:
+    """把某张图的文件内容换成 `data`，stem 不变，原图归档到 original/。
+
+    顺序是刻意的：
+      1. 先算旧 md5（替换前，索引关联要用它）
+      2. 把原图移进 original/
+      3. 新内容写 .tmp 再 os.replace（原子，失败不留半个文件）
+      4. 索引按旧 md5 改写该行
+
+    第 2 步在写新文件之前，所以失败路径必须把原图搬回来，否则用户丢图。
+    """
+    if not data:
+        raise DatasetError("替换内容为空，拒绝写入")
+
+    img = _resolve_image_path(root, stem)
+    if not img:
+        raise DatasetError(f"数据集里找不到这个编号的图片: {stem}")
+
+    old_ext = os.path.splitext(img)[1].lstrip(".").lower()
+    ext = (new_ext or _detect_ext(data, fallback=old_ext or "png")).lower()
+    old_md5 = image_md5(img)
+    new_md5 = hashlib.md5(data).hexdigest()
+
+    archived = _archive_one(root, img, stem)
+    target = os.path.join(root, f"{stem}.{ext}")
+    tmp = target + ".tmp"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, target)
+    except OSError as e:
+        # 回滚：清掉半截临时文件，把归档的原图搬回原位。
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        try:
+            back = os.path.join(root, os.path.basename(archived))
+            if not os.path.exists(back):
+                shutil.move(archived, back)
+        except OSError:
+            pass
+        raise DatasetError(f"写入新图片失败: {e}") from e
+
+    index = _rewrite_index_row(root, old_md5, new_md5, ext)
+    return {"old_md5": old_md5, "new_md5": new_md5,
+            "ext": ext, "archived": os.path.basename(archived),
+            "index": index}
+
+
+# --------------------------------------------------------------------------- #
 # index.tsv 同步
 # --------------------------------------------------------------------------- #
 

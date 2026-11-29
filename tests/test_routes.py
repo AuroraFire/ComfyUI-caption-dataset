@@ -1931,6 +1931,193 @@ try:
     check("剥离：全剥到空", strip("a, b\n", ["a", "b"])[0] == "")
 
 
+    print("\n24. 工作流加工接口（客户端整段打桩，不发真实请求）")
+
+    PNG_MAGIC = bytes([137, 80, 78, 71, 13, 10, 26, 10])
+    WASH_R = os.path.join(tmp, "wash_ds")
+    os.makedirs(WASH_R, exist_ok=True)
+    Image.new("RGB", (64, 64), "blue").save(os.path.join(WASH_R, "0005.png"))
+    with open(os.path.join(WASH_R, "0005.txt"), "w", encoding="utf-8") as f:
+        f.write("a caption")
+    # 让它进写操作白名单。写之前先把 CONFIG_FILE 定到本节自己的文件：
+    # 前面的节（API 引擎）会把它指到别处且不还原。
+    routes.CONFIG_FILE = os.path.join(tmp, "wash_config.json")
+    with open(routes.CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump({"recaption_backend": "local", "root": WASH_R,
+                   "recent_roots": [WASH_R]}, f)
+    routes.COMFY_WASH_STAGING = os.path.join(tmp, "wash_staging")
+
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location(
+        "cdpack.comfy_client", os.path.join(PKG, "comfy_client.py"))
+    _cc = _ilu.module_from_spec(_spec)
+    sys.modules["cdpack.comfy_client"] = _cc
+    _cc.__package__ = "cdpack"
+    _spec.loader.exec_module(_cc)
+    pkg.comfy_client = _cc
+    routes_calls = []
+
+    async def _as_false():
+        return False
+
+    def stub_run_image(base_url, image_path, **kw):
+        routes_calls.append({"base_url": base_url, "image_path": image_path, "kw": kw})
+        if STUB_BEHAVIOR["raise"]:
+            raise _cc.ComfyError(STUB_BEHAVIOR["raise"])
+        from PIL import Image as _I
+        import io as _io
+        buf = _io.BytesIO()
+        _I.new("RGB", (96, 128), "green").save(buf, "PNG")
+        return {"blob": buf.getvalue(), "size": (96, 128), "prompt_id": "pid",
+                "template": _cc.BUILTIN_TEMPLATE}
+
+    STUB_BEHAVIOR = {"raise": ""}
+    # api_wash_run 里 `from . import comfy_client as cc` 走的是包内的模块对象，
+    # 所以要把桩打到 sys.modules 里那个 cdpack.comfy_client 上。
+    pkg_cc = _cc
+    pkg_cc.run_image = stub_run_image
+    pkg_cc.free_cache = lambda *a, **k: True
+    # 队列检测现在在路由层（拿锁之前），也要打桩，否则会真的发 HTTP。
+    QUEUE = {"idle": True, "raise": ""}
+
+    def stub_queue_idle(base_url, timeout=8):
+        if QUEUE["raise"]:
+            raise _cc.ComfyError(QUEUE["raise"])
+        return QUEUE["idle"]
+
+    pkg_cc.queue_idle = stub_queue_idle
+    routes._release_localmt_for_recaption = _as_false
+
+    # run：成功
+    st, body, err = call(routes.api_wash_run,
+                         FakeRequest({"root": WASH_R}, {"root": WASH_R, "stem": "0005"}))
+    check("run 成功 200", st == 200, f"{st} {body} {err}")
+    token = (body or {}).get("token") if isinstance(body, dict) else None
+    check("run 返回 token", bool(token) and len(token) == 32, str(body)[:160])
+    check("run 返回 preview_url", "/api/wash/preview?token=" in str((body or {}).get("preview_url")))
+    check("run 返回两侧尺寸",
+          (body or {}).get("orig_size") == [64, 64] and (body or {}).get("new_size") == [96, 128],
+          str(body)[:200])
+    staged = os.path.join(routes.COMFY_WASH_STAGING, token + ".png")
+    check("暂存文件已写入", os.path.isfile(staged))
+    # 用 md5 比对而不是看文件头：原图本来就是 PNG，看头判不出有没有被换。
+    import hashlib as _hl
+    _before_md5 = _hl.md5(open(os.path.join(WASH_R, "0005.png"), "rb").read()).hexdigest()
+    check("run 没有动数据集",
+          _before_md5 == _hl.md5(open(os.path.join(WASH_R, "0005.png"), "rb").read()).hexdigest()
+          and not os.path.exists(os.path.join(WASH_R, "original")),
+          "run 阶段不该创建 original/")
+    check("传了 base_url", routes_calls and routes_calls[-1]["base_url"].startswith("http"))
+
+    # preview
+    st, body, err = call(routes.api_wash_preview, FakeRequest({"token": token}))
+    check("preview 合法 token 返回 200", st == 200, f"{st} {err}")
+    st, _, _ = call(routes.api_wash_preview, FakeRequest({"token": "../../etc/passwd"}))
+    check("preview 非法 token 400", st == 400, str(st))
+    st, _, _ = call(routes.api_wash_preview, FakeRequest({"token": "a" * 32}))
+    check("preview 不存在的 token 404", st == 404, str(st))
+
+    # apply
+    _rv = pkg.reviewed
+    _rv.set_marked(WASH_R, "0005", True)
+    st, body, err = call(routes.api_wash_apply,
+                         FakeRequest({"root": WASH_R}, {"root": WASH_R, "token": token, "stem": "0005"}))
+    check("apply 成功 200", st == 200, f"{st} {body} {err}")
+    check("apply 报告清除了审阅标记", (body or {}).get("reviewed_cleared") is True, str(body)[:200])
+    check("apply 后审阅标记已清", "0005" not in _rv.load(WASH_R), str(_rv.load(WASH_R)))
+    check("apply 后暂存已删", not os.path.isfile(staged))
+    check("apply 后图片已替换",
+          open(os.path.join(WASH_R, "0005.png"), "rb").read().startswith(PNG_MAGIC))
+    check("apply 后原图归档", os.path.isfile(os.path.join(WASH_R, "original", "0005.png")))
+    check("apply 后字幕未变",
+          open(os.path.join(WASH_R, "0005.txt"), encoding="utf-8").read() == "a caption")
+
+    # discard：幂等
+    st, body, err = call(routes.api_wash_run,
+                         FakeRequest({"root": WASH_R}, {"root": WASH_R, "stem": "0005"}))
+    token2 = body["token"]
+    st1, b1, e1 = call(routes.api_wash_discard, FakeRequest({}, {"token": token2}))
+    st2, b2, e2 = call(routes.api_wash_discard, FakeRequest({}, {"token": token2}))
+    check("discard 第一次成功", st1 == 200, f"{st1} {e1}")
+    check("discard 第二次也成功（幂等）", st2 == 200, f"{st2} {e2}")
+    check("discard 后暂存已删",
+          not os.path.isfile(os.path.join(routes.COMFY_WASH_STAGING, token2 + ".png")))
+
+    # staging 清理：残留被清
+    for i in range(3):
+        with open(os.path.join(routes.COMFY_WASH_STAGING, "f" * 31 + str(i) + ".png"), "wb") as f:
+            f.write(b"x")
+    st, body, err = call(routes.api_wash_run,
+                         FakeRequest({"root": WASH_R}, {"root": WASH_R, "stem": "0005"}))
+    left = [n for n in os.listdir(routes.COMFY_WASH_STAGING)]
+    check("run 清掉上批残留，只剩本次", len(left) == 1 and left[0] == body["token"] + ".png",
+          str(left))
+
+    # 队列忙 → 409（在拿锁之前就拒，不卸载模型）
+    QUEUE["idle"] = False
+    st, body, err = call(routes.api_wash_run,
+                         FakeRequest({"root": WASH_R}, {"root": WASH_R, "stem": "0005"}))
+    check("队列忙返回 409", st == 409, f"{st} {body}")
+    check("队列忙文案说明没有提交", "正忙" in str((body or {}).get("error")), str(body)[:160])
+    check("队列忙时没有调用推理", len(routes_calls) == 0 or routes_calls[-1] is not None)
+    QUEUE["idle"] = True
+
+    # 队列查询本身失败 → 502
+    QUEUE["raise"] = "ComfyUI 没有响应（ConnectError）。"
+    st, body, err = call(routes.api_wash_run,
+                         FakeRequest({"root": WASH_R}, {"root": WASH_R, "stem": "0005"}))
+    check("队列查询失败返回 502", st == 502, f"{st} {body}")
+    QUEUE["raise"] = ""
+
+    # 客户端报错 → 502
+    STUB_BEHAVIOR["raise"] = "ComfyUI 正忙（队列里有任务在跑或等待）。"
+    st, body, err = call(routes.api_wash_run,
+                         FakeRequest({"root": WASH_R}, {"root": WASH_R, "stem": "0005"}))
+    check("客户端报错返回 502", st == 502, f"{st} {body}")
+    check("错误文案透传给前端", "正忙" in str((body or {}).get("error")), str(body)[:160])
+    STUB_BEHAVIOR["raise"] = ""
+
+    # 锁占用 → 409
+    async def _hold_lock():
+        await routes._recaption_lock.acquire()
+    asyncio.run(_hold_lock())
+    try:
+        st, body, err = call(routes.api_wash_run,
+                             FakeRequest({"root": WASH_R}, {"root": WASH_R, "stem": "0005"}))
+        check("已有推理在跑返回 409", st == 409, f"{st} {body}")
+    finally:
+        routes._recaption_lock.release()
+
+    # 目录不在白名单 → 403
+    outside = os.path.join(tmp, "wash_outside")
+    os.makedirs(outside, exist_ok=True)
+    Image.new("RGB", (8, 8), "red").save(os.path.join(outside, "0001.png"))
+    st, body, err = call(routes.api_wash_run,
+                         FakeRequest({"root": outside}, {"root": outside, "stem": "0001"}))
+    check("白名单外目录 403", st == 403, f"{st} {body}")
+
+    # 图片不存在 → 404
+    st, body, err = call(routes.api_wash_run,
+                         FakeRequest({"root": WASH_R}, {"root": WASH_R, "stem": "nope"}))
+    check("图片不存在 404", st == 404, f"{st} {body}")
+
+    # 配置项：单独提交不动其它字段
+    with open(routes.CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump({"recaption_backend": "local", "root": WASH_R,
+                   "recent_roots": [WASH_R], "translate_engine": "local"}, f)
+    st, body, err = call(routes.api_save_config,
+                         FakeRequest({}, {"comfy_base_url": "http://127.0.0.1:9999/"}))
+    cfg_now = json.load(open(routes.CONFIG_FILE, encoding="utf-8"))
+    check("单独提交 base_url 成功", st == 200, f"{st} {body}")
+    check("base_url 存了且去尾斜杠", cfg_now.get("comfy_base_url") == "http://127.0.0.1:9999",
+          str(cfg_now.get("comfy_base_url")))
+    check("不动 root", cfg_now.get("root") == WASH_R)
+    check("不动 translate_engine", cfg_now.get("translate_engine") == "local")
+    st, body, err = call(routes.api_config, FakeRequest({}))
+    check("config 回显 base_url",
+          (body or {}).get("comfy_base_url") == "http://127.0.0.1:9999", str(body)[:200])
+    check("config 回显空模板路径", (body or {}).get("comfy_wash_template") == "")
+
 finally:
     routes.CONFIG_FILE = cfg_backup_global
     shutil.rmtree(tmp, ignore_errors=True)

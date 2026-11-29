@@ -1434,6 +1434,38 @@ const msgApi = get('settingsDiscardMessage')(dUrl);
 check('改了 API 配置关窗 → 文案说会丢失',
   msgApi.indexOf('会丢失') !== -1 && msgApi.indexOf('API 接口地址') !== -1, msgApi);
 
+// 29. 工作流加工：按钮存在、弹窗结构、fmtDim、未保存时拦
+// el() 只查「已创建过」的元素表；getElementById 才会懒创建。
+// 这几条要验的是「代码里引用的 id 真实存在」，所以用 getElementById。
+const byId = (id) => documentStub.getElementById(id);
+check('29.1 工具栏有工作流加工按钮', !!byId('btnWash'));
+check('29.1 预览弹窗存在', !!byId('washModal'));
+check('29.1 弹窗有两个 img', !!byId('washOrigImg') && !!byId('washNewImg'));
+check('29.1 弹窗有替换/放弃两个按钮', !!byId('btnWashApply') && !!byId('btnWashDiscard'));
+check('29.2 fmtDim 正常', get('fmtDim')([832, 1216]) === '832×1216', get('fmtDim')([832, 1216]));
+check('29.2 fmtDim null 给破折号', get('fmtDim')(null) === '—');
+check('29.2 fmtDim 零尺寸给破折号', get('fmtDim')([0, 0]) === '—');
+// 29.3 未保存草稿时 washCurrent 必须直接返回、不发请求。
+// 它的第一个分支就是 if (state.unsaved) return，所以在第一个 await 之前就已决定。
+{
+  const s = get('state');
+  const realFetch = sandbox.fetch;
+  let called = 0;
+  sandbox.fetch = async () => { called++; return { ok: true, status: 200, text: async () => '{}' }; };
+  // state.unsaved 是 Set<stem>，不是布尔 —— 空 Set 也是真值，写 if(state.unsaved)
+  // 会在没有未保存改动时也拦下加工。这条守的就是那个坑。
+  const savedStem = s.currentStem;
+  s.unsaved.add('0001');
+  s.currentStem = '0001';
+  const p = get('washCurrent')();
+  check('29.3 未保存时不发请求', called === 0, `called=${called}`);
+  check('29.3 未保存时返回 Promise（不抛）', p && typeof p.then === 'function');
+  s.unsaved.delete('0001');
+  s.currentStem = savedStem;
+  sandbox.fetch = realFetch;
+  p.catch(() => {});
+}
+
 // 28.8 放弃改动关窗后，界面要回到服务端的真实值。
 // 这一节要等异步的 syncSettingsAfterClose 落定，所以是异步自执行；文件末尾的汇总
 // 改由它收尾后调用 finish()，否则汇总会抢在断言之前打印。

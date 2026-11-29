@@ -8,6 +8,192 @@
 */
 
 /* ------------------------------------------------------------------ */
+/* 工作流加工（调用本机 ComfyUI 的 API 格式工作流）                      */
+/*                                                                     */
+/* 三段式：run 只产出暂存 → 弹窗预览 → apply 才动磁盘。                 */
+/* 推理要 60–90 秒（8 GB 卡、9 步），期间按钮禁用并显示「加工中…」。      */
+/* **不做进度条**：ComfyUI 不给中间进度，要做就得订阅它的 WebSocket，    */
+/* 复杂度远超收益；用户看到的是一个明确的等待态，不是假装有进度。        */
+/* ------------------------------------------------------------------ */
+
+let washState = null;   // {token, stem, origSize, newSize} —— 当前预览对应的暂存
+
+/** 工作流加工：跑一次推理，成功后弹预览。 */
+async function washCurrent() {
+  if (!state.currentStem) { toast('先选一个文件', 'warning'); return; }
+
+  // 未保存草稿先拦一次。换图本身不丢草稿，但换完再改字幕容易把两份改动
+  // 搅在一起，让用户先处理干净更安全。
+  // 注意 state.unsaved 是 Set<stem>（见 app-core.js 的 state 定义），
+  // 不是布尔值 —— 写成 if (state.unsaved) 会永远为真（空 Set 也是真值）。
+  if (state.unsaved.has(state.currentStem)) {
+    toast('当前文件有未保存的改动，请先保存再加工图片', 'warning');
+    return;
+  }
+
+  const btn = document.getElementById('btnWash');
+  const origText = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '加工中…'; }
+  try {
+    const data = await api('/wash/run', {
+      method: 'POST',
+      body: JSON.stringify({ root: state.root, stem: state.currentStem }),
+    });
+    washState = {
+      token: data.token,
+      stem: data.stem || state.currentStem,
+      origSize: data.orig_size || null,
+      newSize: data.new_size || null,
+    };
+    openWashModal(data);
+    if (data.released_localmt) {
+      toast('本地翻译模型已卸载（加工需要显存），下次翻译会自动重新加载', 'info');
+      if (typeof refreshLocalmtStatus === 'function') refreshLocalmtStatus();
+    }
+  } catch (e) {
+    toast(`工作流加工失败：${e.message}`, 'danger');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = origText; }
+  }
+}
+
+function fmtDim(size) {
+  return Array.isArray(size) && size.length === 2 && size[0] > 0
+    ? `${size[0]}×${size[1]}` : '—';
+}
+
+/** 填并打开预览弹窗。结果图地址来自服务端暂存，不是 ComfyUI 的 /view。 */
+function openWashModal(data) {
+  const origImg = document.getElementById('washOrigImg');
+  const newImg = document.getElementById('washNewImg');
+  // 原图的 URL 形状必须与 renderImage 一致（参数名是 name 而非 stem）。
+  // 加时间戳绕缓存：替换后同一个 URL 的内容会变。
+  const item = (state.items || []).find(it => it.stem === washState.stem);
+  if (origImg && item) {
+    origImg.src = `${API}/image?root=${encodeURIComponent(state.root)}` +
+      `&name=${encodeURIComponent(item.image)}&v=${Date.now()}`;
+  }
+  if (newImg) newImg.src = data.preview_url || '';
+
+  document.getElementById('washOrigDim').textContent = fmtDim(washState.origSize);
+  document.getElementById('washNewDim').textContent = fmtDim(washState.newSize);
+  document.getElementById('washJobLabel').textContent = data.template
+    ? `去水印（${String(data.template).replace(/\.api\.json$|\.json$/i, '')}）`
+    : '去水印';
+
+  const note = document.getElementById('washSizeNote');
+  const changed = washState.origSize && washState.newSize &&
+    (washState.origSize[0] !== washState.newSize[0] ||
+     washState.origSize[1] !== washState.newSize[1]);
+  if (changed) {
+    note.className = 'small mt-2 text-warning-emphasis';
+    note.textContent = `⚠ 尺寸变了：${fmtDim(washState.origSize)} → ${fmtDim(washState.newSize)}` +
+      '（Qwen 洗图按 1024 像素预算重算输出，不是错误）';
+  } else {
+    note.className = 'small mt-2 text-success';
+    note.textContent = '尺寸与原图一致';
+  }
+  document.getElementById('washFooterNote').textContent = '';
+  const apply = document.getElementById('btnWashApply');
+  const discard = document.getElementById('btnWashDiscard');
+  if (apply) apply.disabled = false;
+  if (discard) discard.disabled = false;
+
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('washModal')).show();
+}
+
+/** 用户点「替换原图」：落地 + 刷新界面（后端已顺带清审阅标记）。 */
+async function applyWash() {
+  if (!washState) return;
+  const apply = document.getElementById('btnWashApply');
+  const discard = document.getElementById('btnWashDiscard');
+  if (apply) apply.disabled = true;
+  if (discard) discard.disabled = true;
+  document.getElementById('washFooterNote').textContent = '写入中…';
+  try {
+    const data = await api('/wash/apply', {
+      method: 'POST',
+      body: JSON.stringify({ root: state.root, stem: washState.stem, token: washState.token }),
+    });
+    const stem = washState.stem;
+    washState = null;                       // 先清，避免 hidden 事件又去 discard
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('washModal')).hide();
+
+    // 索引结果如实说出来：没更新（旧 md5 对不上）也是有用信息，
+    // 静默过去会让人以为索引已经同步了。
+    const idx = data.index;
+    let msg = '已替换原图，原图归档到 original/';
+    if (idx && idx.error) msg += `；索引同步失败：${idx.error}`;
+    else if (idx && idx.updated) msg += '；index.tsv 已更新';
+    else if (idx && idx.reason) msg += `；index.tsv 未改动（${idx.reason}）`;
+    if (data.reviewed_cleared) msg += '；审阅标记已清除';
+    toast(msg, 'success');
+
+    await refreshImageAndList(stem);
+  } catch (e) {
+    document.getElementById('washFooterNote').textContent = '';
+    if (apply) apply.disabled = false;
+    if (discard) discard.disabled = false;
+    toast(`替换失败：${e.message}`, 'danger');
+  }
+}
+
+/** 放弃这次结果。删除失败不打断用户——用户已经明确不要了。 */
+async function discardWash() {
+  const token = washState && washState.token;
+  washState = null;
+  const modalEl = document.getElementById('washModal');
+  if (modalEl && modalEl.classList.contains('show')) {
+    bootstrap.Modal.getOrCreateInstance(modalEl).hide();
+  }
+  if (!token) return;
+  try {
+    await api('/wash/discard', { method: 'POST', body: JSON.stringify({ token }) });
+  } catch (e) {
+    // 删不掉只是留个文件，下次加工会被清；不值得再弹错误打断用户。
+    console.warn('discard staging failed:', e.message);
+  }
+}
+
+/** 替换后刷新：当前图与清单。缩略图 URL 没变，不刷新会继续显示旧图。
+ *
+ * 不复用 loadList()：它先把列表清成「加载中…」再重建，替换完闪一下很难看。
+ * 这里原地更新 items 后调 renderFileList() 重渲（不打「加载中」）。
+ * 缩略图会重新生成：缓存键含 mtime+size，替换后自然失效。
+ */
+async function refreshImageAndList(stem) {
+  try {
+    const data = await api(`/list?root=${encodeURIComponent(state.root)}`);
+    if (data && Array.isArray(data.items)) {
+      state.items = data.items;
+      const stats = data.stats || {};
+      const fc = document.getElementById('fileCount');
+      if (fc && stats.total) fc.textContent = `${stats.captioned}/${stats.total} 已标注`;
+      if (typeof renderFileList === 'function') renderFileList();
+      const cur = state.items.find(it => it.stem === state.currentStem);
+      if (cur && typeof renderImage === 'function') renderImage(cur);
+    }
+  } catch (e) { /* 清单刷新失败不该盖住成功提示 */ }
+  if (typeof syncReviewButton === 'function') syncReviewButton();
+}
+
+function wireWash() {
+  const btn = document.getElementById('btnWash');
+  if (btn) btn.onclick = washCurrent;
+  const apply = document.getElementById('btnWashApply');
+  if (apply) apply.onclick = applyWash;
+  const discard = document.getElementById('btnWashDiscard');
+  if (discard) discard.onclick = discardWash;
+  // 用 × / 点遮罩关窗时也要清暂存，否则会一直挂到下次 run。
+  const modalEl = document.getElementById('washModal');
+  if (modalEl) {
+    modalEl.addEventListener('hidden.bs.modal', () => {
+      if (washState) discardWash();
+    });
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* 重新描述（Recaption）                                                */
 /*                                                                     */
 /* ToriiGate 按「人物/画风」把当前图重写成散文 caption。结果是**草稿**： */
@@ -707,4 +893,5 @@ function wireImageManagement() {
   document.getElementById('btnRenameOne').onclick = openRenameOneModal;
   document.getElementById('btnLocateCurrent').onclick = locateCurrentInList;
   document.getElementById('btnReviewMark').onclick = toggleReview;
+  wireWash();
 }

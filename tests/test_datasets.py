@@ -473,6 +473,74 @@ why = expect_http(lambda: routes._writable_root(
     FakeRequest({"root": new_root("unlisted")})), 403)
 check("配置外目录被拒 403", why is None, why or "")
 
+print("\n== 替换图片内容 replace_image ==")
+
+R = new_root("replace")
+put_image(R, "0003", ".jpg", b"OLD")
+put_txt(R, "0003", "a caption")
+old_md5_0003 = ds.image_md5(os.path.join(R, "0003.jpg"))
+TAB = chr(9)
+NL = chr(10)
+index_before = ("# number" + TAB + "post_id" + TAB + "md5" + TAB + "ext" + TAB
+                + "uploaded" + NL + "0003" + TAB + "999888" + TAB + old_md5_0003
+                + TAB + "jpg" + TAB + NL + "0004" + TAB + "777666" + TAB
+                + "a" * 32 + TAB + "jpg" + TAB + NL)
+with open(os.path.join(R, "index.tsv"), "w", encoding="utf-8", newline="") as f:
+    f.write(index_before)
+
+PNG_MAGIC = bytes([137, 80, 78, 71, 13, 10, 26, 10])
+NEW_PNG = PNG_MAGIC + b"new content here"
+res = ds.replace_image(R, "0003", NEW_PNG)
+check("返回旧 md5", res["old_md5"] == old_md5_0003, str(res)[:120])
+check("扩展名按文件头判为 png", res["ext"] == "png", res["ext"])
+check("根目录只剩一个该 stem 的图片",
+      len([n for n in os.listdir(R) if n.startswith("0003.") and not n.endswith(".txt")]) == 1,
+      str([n for n in os.listdir(R) if n.startswith("0003")]))
+check("原图归档到 original/", os.path.isfile(os.path.join(R, "original", "0003.jpg")),
+      str(os.listdir(os.path.join(R, "original")) if os.path.isdir(os.path.join(R, "original")) else "no dir"))
+check("新内容已写入", open(os.path.join(R, "0003.png"), "rb").read() == NEW_PNG)
+check("字幕未被改动", read_file(R, "0003.txt") == "a caption")
+check("不留 .tmp", not [n for n in os.listdir(R) if n.endswith(".tmp")])
+
+rows = ds.index_rows(read_file(R, "index.tsv"))
+check("索引行数不变（不追加）", len(rows) == 3, f"{len(rows)} 行")
+row3 = [r for r in rows if r and r[0] == "0003"]
+check("0003 行仍只有一条", len(row3) == 1, str(row3))
+if row3:
+    check("md5 已更新", row3[0][2] == ds.image_md5(os.path.join(R, "0003.png")), row3[0][2])
+    check("ext 已更新为 png", row3[0][3] == "png", row3[0][3])
+    check("post_id 保持不变", row3[0][1] == "999888", row3[0][1])
+
+R2 = new_root("replace_noidx")
+put_image(R2, "0001", ".png", b"AAA")
+ds.replace_image(R2, "0001", PNG_MAGIC + b"BBB")
+check("无索引时不创建 index.tsv", not os.path.exists(os.path.join(R2, "index.tsv")))
+check("无索引时替换仍成功", open(os.path.join(R2, "0001.png"), "rb").read().endswith(b"BBB"))
+
+R3 = new_root("replace_mismatch")
+put_image(R3, "0007", ".jpg", b"X")
+with open(os.path.join(R3, "index.tsv"), "w", encoding="utf-8", newline="") as f:
+    f.write("# number" + TAB + "post_id" + TAB + "md5" + TAB + "ext" + TAB + "uploaded"
+            + NL + "0007" + TAB + "123" + TAB + "b" * 32 + TAB + "jpg" + TAB + NL)
+r3 = ds.replace_image(R3, "0007", PNG_MAGIC + b"Y")
+rows3 = ds.index_rows(read_file(R3, "index.tsv"))
+check("md5 对不上时索引不追加", len(rows3) == 2, f"{len(rows3)} 行")
+check("如实报告未更新", r3["index"] and r3["index"].get("updated") == 0, str(r3["index"]))
+
+R4 = new_root("replace_archive")
+put_image(R4, "0009", ".png", b"first")
+os.makedirs(os.path.join(R4, "original"), exist_ok=True)
+with open(os.path.join(R4, "original", "0009.png"), "wb") as f:
+    f.write(b"earlier")
+ds.replace_image(R4, "0009", PNG_MAGIC + b"second")
+arch = sorted(os.listdir(os.path.join(R4, "original")))
+check("已有归档不被覆盖", len(arch) == 2 and "0009.png" in arch, str(arch))
+
+why = expect_error(lambda: ds.replace_image(R4, "nope", b"z"), "找不到")
+check("找不到图片时报错", why is None, why or "")
+
+why = expect_error(lambda: ds.replace_image(R4, "0009", b""), "为空")
+check("空内容被拒", why is None, why or "")
 print("=" * 68)
 if failures:
     print(f"FAILED {len(failures)} 项:")

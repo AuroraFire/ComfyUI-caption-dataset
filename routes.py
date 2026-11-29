@@ -18,6 +18,7 @@ import io
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -117,6 +118,33 @@ VALID_ENGINES = ("baidu", "local", "api")
 # 重新描述的后端：本地 ToriiGate 子进程，或 OpenAI 兼容接口。
 VALID_RECAPTION_BACKENDS = ("local", "api")
 DEFAULT_RECAPTION_TIMEOUT = 300
+
+# 本机 ComfyUI 的地址。工作流加工（去水印等）全部通过它的公开 HTTP 接口完成，
+# 不 import 任何 ComfyUI 模块——这样编辑器将来搬去独立宿主时这段不用重写。
+DEFAULT_COMFY_BASE_URL = "http://127.0.0.1:8188"
+# 结果暂存目录：推理完先落这里，用户确认预览后才写进数据集。
+COMFY_WASH_STAGING = os.path.join(RUNTIME_DIR, "wash_staging")
+WASH_TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
+# 单张加工的硬超时。8 GB 卡实测 60–90 s（9 步版），300 s 留足余量；
+# 超过这个数基本是卡住了，早报错让用户去画布看比无限等好。
+WASH_TIMEOUT = 300
+
+
+def _comfy_base_url(cfg: dict) -> str:
+    return str(cfg.get("comfy_base_url") or "").strip() or DEFAULT_COMFY_BASE_URL
+
+
+def _comfy_wash_template(cfg: dict) -> str:
+    """空串 = 用内置模板（见 comfy_client.BUILTIN_TEMPLATE）。"""
+    return str(cfg.get("comfy_wash_template") or "").strip()
+
+
+def _comfy_public(cfg: dict) -> dict:
+    """配置接口里的工作流加工字段。模板路径原样回显，前端据此判断用内置还是自定义。"""
+    return {
+        "comfy_base_url": _comfy_base_url(cfg),
+        "comfy_wash_template": _comfy_wash_template(cfg),
+    }
 
 
 def _recaption_backend(cfg: dict) -> str:
@@ -382,6 +410,7 @@ async def api_config(request):
         "translate_engine": _translate_engine(cfg),
         "localmt_enabled": bool(_localmt_model(cfg)),
         **_openai_public(cfg),
+        **_comfy_public(cfg),
     })
 
 
@@ -616,6 +645,22 @@ async def api_save_config(request):
         if want in VALID_RECAPTION_BACKENDS:
             cfg["recaption_backend"] = want
             _save_config(cfg)
+    # 工作流加工的连接与模板。与上面同一条契约：出现即写，空串 = 清空（回默认）。
+    # 模板路径存**绝对路径**，因为子进程/后续请求的工作目录不保证是包根。
+    if "comfy_base_url" in body:
+        want = str(body.get("comfy_base_url") or "").strip()
+        if want:
+            cfg["comfy_base_url"] = want.rstrip("/")
+        else:
+            cfg.pop("comfy_base_url", None)
+        _save_config(cfg)
+    if "comfy_wash_template" in body:
+        want = str(body.get("comfy_wash_template") or "").strip().strip('"')
+        if want:
+            cfg["comfy_wash_template"] = os.path.abspath(want)
+        else:
+            cfg.pop("comfy_wash_template", None)
+        _save_config(cfg)
     # API Key 与百度凭据同等对待：留空 = 不改，带 '*' 的值一律当没填。
     if "openai_api_key" in body:
         api_key = str(body.get("openai_api_key") or "").strip()
@@ -653,6 +698,7 @@ async def api_save_config(request):
         "translate_engine": _translate_engine(cfg),
         "localmt_model": _localmt_model(cfg),
         **_openai_public(cfg),
+        **_comfy_public(cfg),
     }})
 
 
@@ -1889,6 +1935,240 @@ async def api_recaption(request):
 
 
 # --------------------------------------------------------------------------- #
+# 工作流加工（去水印等）：调用本机 ComfyUI 的 API 格式工作流
+# --------------------------------------------------------------------------- #
+#
+# 三段式，因为推理要 60–90 s 而用户必须看着图决定要不要换：
+#
+#   POST /api/wash/run      → 跑推理，产物写 runtime/wash_staging/<token>.png，
+#                             返回 token + 预览 URL + 两侧尺寸；**磁盘不动**
+#   GET  /api/wash/preview  → 从暂存读流返回图片
+#   POST /api/wash/apply    → 用户确认后才替换图片（归档 + 改索引 + 清审阅）
+#   POST /api/wash/discard  → 放弃，删暂存
+#
+# 为什么不用 ComfyUI 的 /view 当预览地址：那个产物可能已经被清掉（用户随时能在
+# 画布上清空输出），而且它指向的是"另一个服务"，前端不该知道第二个服务的存在。
+#
+# 协议细节全在 comfy_client.py，这里只管：路径白名单、串行锁、显存协调、暂存生命周期。
+
+def _wash_staging_dir() -> str:
+    os.makedirs(COMFY_WASH_STAGING, exist_ok=True)
+    return COMFY_WASH_STAGING
+
+
+def _wash_staging_path(token: str) -> str:
+    """token 必须是 32 位十六进制。不匹配一律当非法，绝不拼进路径。"""
+    if not WASH_TOKEN_RE.match(str(token or "")):
+        raise web.HTTPBadRequest(text="token 无效")
+    return os.path.join(_wash_staging_dir(), token + ".png")
+
+
+def _clear_staging(keep: str | None = None) -> int:
+    """删暂存里的旧文件。`keep` 是本次要保留的 token（无扩展名）。
+
+    不做定时清理：暂存只在用户真正用这个功能时产生，数量天然有限；
+    定时器要处理"用户正在看预览"这类竞态，收益不抵复杂度。
+    """
+    d = _wash_staging_dir()
+    removed = 0
+    for name in os.listdir(d):
+        if keep and name == keep + ".png":
+            continue
+        full = os.path.join(d, name)
+        if not os.path.isfile(full):
+            continue
+        try:
+            os.remove(full)
+            removed += 1
+        except OSError:
+            # 被占用的文件留着，下次再清。清理失败不该挡住这次加工。
+            pass
+    return removed
+
+
+def _wash_image_size(path: str):
+    """读图片宽高。读不出来返回 None——尺寸只是显示用，缺了不该报错。"""
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            return list(im.size)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def api_wash_run(request):
+    """跑一次工作流加工，结果进暂存，等用户确认。**绝不在这里动数据集。**
+
+    root 与其它写接口同一套：query 带一份、body 也带一份（前端两处都发），
+    所以这里从 body 取、再用 _writable_root_of 验白名单——不要用 _writable_root，
+    它只读 query，body-only 的请求会报「缺少 root 参数」。
+    """
+    from . import comfy_client as cc
+
+    body = await _json_body(request)
+    root = os.path.abspath(str(body.get("root") or ""))
+    if not os.path.isdir(root):
+        raise web.HTTPBadRequest(text="目录无效")
+    _writable_root_of(root)
+
+    stem = os.path.basename(str(body.get("stem") or ""))
+    if not stem:
+        raise web.HTTPBadRequest(text="缺少 stem")
+
+    # 按目录枚举取真实文件名，不拼路径（与 /api/recaption 同一条防线）。
+    item = next((it for it in _pair(root) if it["stem"] == stem), None)
+    if item is None:
+        return web.json_response({"ok": False, "error": "图片不存在"}, status=404)
+    image_path = _safe_join(root, item["image"])
+
+    cfg = _load_config()
+    base_url = _comfy_base_url(cfg)
+    template = _comfy_wash_template(cfg)
+
+    if _recaption_lock.locked():
+        return web.json_response(
+            {"ok": False, "error": "已有一次本地推理在运行（重新描述或工作流加工），请稍候"},
+            status=409)
+
+    # 队列忙在拿锁之前就拒掉。放在锁内/卸载模型之后的话，用户要先等锁、
+    # 再等本地模型卸载（约 1–2 秒，还可能触发 ComfyUI 那边的显存回收），
+    # 最后才被告知"队列忙"——那是白等。
+    try:
+        if not await asyncio.to_thread(cc.queue_idle, base_url):
+            return web.json_response(
+                {"ok": False, "error": "ComfyUI 正忙（队列里有任务在跑或等待）。\n"
+                                       "为避免排在你自己的生成任务后面干等，这次没有提交。"
+                                       "等画布空闲后再试。"}, status=409)
+    except cc.ComfyError as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=502)
+
+    async with _recaption_lock:
+        # 去水印在 ComfyUI 里跑、ToriiGate 在自己的子进程里跑，争的是同一块显卡。
+        # 放进同一把锁是正确语义，也顺带让并发变明确的 409。
+        freed = await _release_localmt_for_recaption()
+        try:
+            # 阻塞的 httpx 调用全部丢进线程，别占事件循环。
+            # check_queue=False：上面已经查过了，run_image 里不必再查一遍
+            # （多查一次就是多一个 8 秒超时的机会）。
+            result = await asyncio.to_thread(
+                cc.run_image, base_url, image_path,
+                template_path=template or None, timeout=WASH_TIMEOUT,
+                check_queue=False)
+        except cc.ComfyError as e:
+            return web.json_response({"ok": False, "error": str(e)}, status=502)
+        finally:
+            # 无论成败都请 ComfyUI 释放显存；失败只记日志，不影响结果。
+            try:
+                await asyncio.to_thread(cc.free_cache, base_url)
+            except Exception as e:  # noqa: BLE001
+                print(f"[caption-dataset] 请 ComfyUI 释放显存失败: {e}", file=sys.stderr)
+
+        token = secrets.token_hex(16)
+        _clear_staging(keep=token)
+        staged = _wash_staging_path(token)
+        with open(staged, "wb") as f:
+            f.write(result["blob"])
+
+    return web.json_response({
+        "ok": True,
+        "token": token,
+        "preview_url": f"{ROUTE_PREFIX}/api/wash/preview?token={token}",
+        "orig_size": _wash_image_size(image_path),
+        "new_size": list(result["size"]),
+        "released_localmt": freed,
+        "template": os.path.basename(result["template"]),
+        "stem": stem,
+    })
+
+
+async def api_wash_preview(request):
+    """从暂存读流返回结果图。不碰 ComfyUI，也不碰数据集。"""
+    token = request.query.get("token") or ""
+    path = _wash_staging_path(token)      # 非法 token 在这里就是 400
+    if not os.path.isfile(path):
+        return web.json_response({"ok": False, "error": "预览已失效，请重新加工"},
+                                 status=404)
+    return web.FileResponse(path, headers={"Cache-Control": "no-store"})
+
+
+async def api_wash_apply(request):
+    """用户确认后落地：替换图片 + 清审阅标记。暂存成功后删除。"""
+    body = await _json_body(request)
+    root = os.path.abspath(str(body.get("root") or ""))
+    if not os.path.isdir(root):
+        raise web.HTTPBadRequest(text="目录无效")
+    _writable_root_of(root)
+    token = str(body.get("token") or "")
+    path = _wash_staging_path(token)
+    if not os.path.isfile(path):
+        return web.json_response({"ok": False, "error": "预览已失效，请重新加工"},
+                                 status=404)
+
+    stem = os.path.basename(str(body.get("stem") or ""))
+    if not stem:
+        raise web.HTTPBadRequest(text="缺少 stem")
+    if not any(it["stem"] == stem for it in _pair(root)):
+        return web.json_response({"ok": False, "error": "图片不存在"}, status=404)
+
+    try:
+        with open(path, "rb") as f:
+            blob = f.read()
+        result = ds.replace_image(root, stem, blob)
+    except ds.DatasetError as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=400)
+
+    # 人审的是旧图，画面换掉后那个确认不再成立。字幕不动——去水印不改变画的是什么。
+    reviewed_cleared = False
+    try:
+        before = rv.load(root)
+        if stem in before:
+            rv.set_marked(root, stem, False)
+            reviewed_cleared = True
+    except Exception as e:  # noqa: BLE001 - 清标记失败不该让替换回滚
+        print(f"[caption-dataset] 清除审阅标记失败: {e}", file=sys.stderr)
+
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+    return web.json_response({"ok": True, "stem": stem,
+                              "reviewed_cleared": reviewed_cleared, **result})
+
+
+async def api_wash_discard(request):
+    """放弃这次结果。幂等：文件已经不在也返回成功。"""
+    body = await _json_body(request)
+    token = str(body.get("token") or "")
+    path = _wash_staging_path(token)
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        return web.json_response({"ok": False, "error": f"删除暂存失败: {e}"}, status=500)
+    return web.json_response({"ok": True})
+
+
+async def api_wash_staging(request):
+    """只读：暂存占用情况。设置页或排查时用得上。"""
+    d = _wash_staging_dir()
+    items = []
+    for name in os.listdir(d):
+        full = os.path.join(d, name)
+        if not os.path.isfile(full):
+            continue
+        try:
+            st = os.stat(full)
+        except OSError:
+            continue
+        items.append({"token": os.path.splitext(name)[0], "bytes": st.st_size,
+                      "t": int(st.st_mtime)})
+    return web.json_response({"ok": True, "items": items,
+                              "total_bytes": sum(i["bytes"] for i in items)})
+
+
+# --------------------------------------------------------------------------- #
 # 重新描述提示词（个性化覆盖）
 # --------------------------------------------------------------------------- #
 #
@@ -2420,6 +2700,12 @@ ROUTES = [
     ("GET", "/caption-editor/api/triggers/plan", api_trigger_plan),
     ("POST", "/caption-editor/api/triggers/apply", api_trigger_apply),
     ("POST", "/caption-editor/api/triggers/remove", api_trigger_remove),
+    # 工作流加工：run 只产出暂存，apply 才动磁盘（替换+归档+改索引+清审阅）
+    ("POST", "/caption-editor/api/wash/run", api_wash_run),
+    ("GET", "/caption-editor/api/wash/preview", api_wash_preview),
+    ("POST", "/caption-editor/api/wash/apply", api_wash_apply),
+    ("POST", "/caption-editor/api/wash/discard", api_wash_discard),
+    ("GET", "/caption-editor/api/wash/staging", api_wash_staging),
 ]
 
 

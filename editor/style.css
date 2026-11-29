@@ -2196,3 +2196,61 @@ textarea.zh-hit {
 
   .settings-cols3 { grid-template-columns: 1fr; }
 }
+
+/* ------------------------------------------------------------------ */
+/* 工作流加工预览：左原图右结果                                        */
+/*                                                                     */
+/* 高度写死而不是 auto：两张图尺寸可能不同（洗图会按 1024 预算重算）， */
+/* auto 会让两栏高度不一样、看不出对比。固定高度 + object-fit:contain  */
+/* 让两边按同一基准缩放。                                              */
+/* ------------------------------------------------------------------ */
+.wash-compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: .75rem;
+}
+
+.wash-cmp {
+  border: 1px solid var(--bs-border-color, #dee2e6);
+  border-radius: .375rem;
+  overflow: hidden;
+}
+
+.wash-cmp-title {
+  display: flex;
+  align-items: baseline;
+  gap: .5rem;
+  padding: .3rem .6rem;
+  font-size: .8rem;
+  font-weight: 600;
+  background: var(--bs-tertiary-bg, #f8f9fa);
+  border-bottom: 1px solid var(--bs-border-color, #dee2e6);
+}
+
+.wash-dim {
+  margin-left: auto;
+  font-weight: 400;
+  color: var(--bs-secondary-color, #6c757d);
+  font-variant-numeric: tabular-nums;
+}
+
+.wash-cmp-body {
+  height: 340px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bs-body-bg, #fff);
+}
+
+.wash-cmp-body img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+/* 窄屏时两栏并排会小到看不清，改成上下堆叠。 */
+@media (max-width: 768px) {
+  .wash-compare { grid-template-columns: 1fr; }
+  .wash-cmp-body { height: 220px; }
+}

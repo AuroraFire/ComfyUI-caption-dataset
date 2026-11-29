@@ -206,6 +206,12 @@
             <button class="btn btn-outline-secondary active" id="btnRecaptionStyle" title="必须点名物种/生物类型">画风</button>
           </div>
           <button class="btn btn-sm btn-outline-primary" id="btnRecaption">重新描述</button>
+          <!-- 工作流加工：调本机 ComfyUI 的 API 格式工作流加工当前图（第一版只有去水印）。
+               与「重新描述」并列——两者都是「让模型帮我生成/改动内容」。
+               实测（1280 视口、右卡 615px）第二行加这一个后仍未换行，右边界 1042 / 可用 1185。
+               结果先落暂存并弹窗预览，用户点「替换原图」才动磁盘。 -->
+          <button class="btn btn-sm btn-outline-primary" id="btnWash"
+                  title="调用本机 ComfyUI 工作流加工当前图（如去水印）">工作流加工</button>
           <div class="btn-group btn-group-sm" role="group">
             <button class="btn btn-outline-secondary" id="btnPrev">◀</button>
             <button class="btn btn-outline-secondary" id="btnNext">▶</button>
@@ -951,6 +957,52 @@
       <div class="modal-footer py-1">
         <button class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">取消</button>
         <button class="btn btn-sm btn-danger" id="btnDeleteConfirm">移入回收站</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 工作流加工结果预览：左原图右结果，用户点「替换原图」才动磁盘。
+     这里**不做滑块对比** —— 编辑器里看静态两图够判断，滑块是画布上反复调参才需要的。
+     尺寸变化是 Qwen 洗图的固有行为（它按 1024 像素预算重算），标黄提示但不阻止。 -->
+<div class="modal fade" id="washModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered modal-xl">
+    <div class="modal-content">
+      <div class="modal-header py-2">
+        <h6 class="modal-title">工作流加工预览</h6>
+        <span class="badge text-bg-secondary ms-2" id="washJobLabel">去水印（Qwen 9 步）</span>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div class="wash-compare">
+          <div class="wash-cmp">
+            <div class="wash-cmp-title">
+              <span>原图</span>
+              <span class="wash-dim" id="washOrigDim"></span>
+            </div>
+            <div class="wash-cmp-body">
+              <img id="washOrigImg" alt="原图">
+            </div>
+          </div>
+          <div class="wash-cmp">
+            <div class="wash-cmp-title">
+              <span>加工结果</span>
+              <span class="wash-dim" id="washNewDim"></span>
+            </div>
+            <div class="wash-cmp-body">
+              <img id="washNewImg" alt="加工结果">
+            </div>
+          </div>
+        </div>
+        <div class="small mt-2" id="washSizeNote"></div>
+        <div class="small text-muted mt-1">
+          替换后原图会移到 <code>original/</code> 子目录；字幕不受影响。
+        </div>
+      </div>
+      <div class="modal-footer py-1">
+        <span class="small text-muted me-auto" id="washFooterNote"></span>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="btnWashDiscard">放弃</button>
+        <button type="button" class="btn btn-sm btn-primary" id="btnWashApply">替换原图</button>
       </div>
     </div>
   </div>
