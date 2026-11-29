@@ -53,6 +53,7 @@ ComfyUI-caption-dataset/
 | `translate.py` | 425 | 百度翻译 + 切句 + 磁盘缓存 + 本地引擎批处理入口 | 中：切句影响保存 |
 | `localmt.py` | 330 | 本地翻译引擎生命周期：惰性启动、空闲卸载、显存测量 | 中：子进程管理 + Windows PDH |
 | `openai_client.py` | 221 | OpenAI Chat Completions 兼容客户端：`chat()` 是唯一出口（翻译引擎「API」与重新描述后端「API」共用）+ API Key 存取 | 中：**真实计费**，测试必须整段打桩；见 §5.23 |
+| `comfy_client.py` | 460 | 调用本机 ComfyUI 的 API 格式工作流：模板校验/依赖裁剪/槽位解析/上传/提交/轮询/取图 | 中：**不 import 任何 ComfyUI 模块**；见 §5.24 |
 | `localmt_worker.py` | 250 | 子进程：llama.cpp 加载 GGUF，stdin/stdout 行协议 | 中：**协议通道隔离见 §5.10** |
 | `history.py` | 300 | 版本历史存取 + 跨文件改动总览扫描 | 中：uid 语义见 §5.3；`scan_overview` 只读勿建目录 |
 | `difftext.py` | 225 | 行级 + 词级 diff | 中：只此一份实现 |
@@ -730,6 +731,72 @@ API 重新描述过完整清洗链，保证三个来源的描述风格一致。
 **范围外的两条，是有意的**：流式输出、自动重试、「测试连接」按钮都没做；
 **tag 释义与收藏词补全的机翻兜底仍走百度**（`routes._favorite_zh`）——那是词级别的
 短文本，选了 API 引擎又没配百度凭据时这两处拿不到中文。
+
+### 5.24 调用本机 ComfyUI 工作流：把 ComfyUI 当服务，不当宿主
+
+实现在 `comfy_client.py`，规格见 `openspec/specs/comfy-workflow-invocation/`。
+
+**① 只用 HTTP 接口，绝不 import ComfyUI 模块。** `folder_paths.get_input_directory()`
+就在手边、能直接拿到 input 目录，但用了它就把客户端绑死在「同一进程里的 ComfyUI」
+上，将来编辑器搬去独立宿主时整段要重写。走 HTTP 的话，编辑器与"别人写的客户端"
+走完全一样的路径，出问题能拿 curl 复现。**`comfy_client.py` 里连
+`from .nodes import IMAGE_EXTS` 都不该有。**
+
+**② 只认 API 格式，不做 UI→API 转换。** `POST /prompt` 吃的是节点 id 为键、
+每项含 `class_type` 的 json；画布存档是另一种结构（含 `nodes`/`links`/`groups`）。
+不自己实现 `graphToPrompt`：它要处理 links/reroute/bypass/primitive/subgraph
+和 widget→input 映射，ComfyUI 前端自己都在反复改那块。用户在前端
+`Workflow → Export (API)` 导一次即可，检测到 UI 格式时报错并告诉用户点哪个菜单。
+
+**③ 槽位按 `class_type` 找，不写死 node id。** 用户重存一次工作流，node id 就会跳
+（删一个再加回来 = `last_node_id+1`）。**同一类型出现多个时拒绝执行并列出候选**，
+不静默取第一个——在别人的工作流上，静默选错节点表现为"跑出来完全不是想要的东西"。
+
+**④ 提交前按依赖裁剪。** 从保存节点 BFS 扫每个节点 `inputs` 里所有形如
+`["id", slot]` 的值，只保留闭包。`Image Comparer (rgthree)` 来自第三方插件，
+目标机器不一定装，留着会让提交因"节点类型不存在"失败，而它对结果零贡献。
+**误判防护**：加进集合前要求该 id 在节点表里存在——用户自己填的两元素列表
+长得也像连接。裁剪只改内存副本，不回写模板文件。
+
+**⑤ 中间文件只能落 temp 目录——因为 ComfyUI 没有删除接口。**
+实测（2026-11-29）：`DELETE /api/assets/{id}` 返回 204 **但文件仍在磁盘上**
+（只删数据库引用，见 `app/assets/services/asset_management.py` 的
+`delete_asset_reference`）；`/userdata/{file}` 删的是 `user/` 目录。全仓库的
+`@ROUTES.delete` 只有这两个。所以「用完就删」做不到，只能放到由 ComfyUI 自己
+回收的位置：
+
+- 输入图 `POST /upload/image` 带 `type=temp`，提交时 `image` 写
+  `"<name> [temp]"`（`folder_paths.annotated_filepath` 认这个后缀，实测通过校验）
+- 产物把保存节点换成 `PreviewImage`——它写 temp，且 `outputs.<id>.images[0]` 的
+  形状与保存节点一致，取回逻辑不用分叉
+- temp 目录在启动时被 `shutil.rmtree` 清空（`app/assets/lifecycle.py`）
+
+**绝不改用 output 目录**（没有任何回收机制），也**绝不去 `os.remove`**
+（要 `folder_paths` 拿路径，破坏 ①）。
+
+**⑥ 产物有效性不按字节数判。** PNG 是无损压缩，一张 256×256 纯色图合法地只有
+761 字节。判据是"能解析出尺寸且不小于 16px"，字节数只挡空响应。
+（第一版写的 `MIN_OUTPUT_BYTES = 1024` 是错的，测试里当场抓到。）
+
+**⑦ `replace_image()` 与 `sync_index()` 的索引语义故意不同。**
+`sync_index` 是「现算 md5，找不到就追加一行」——对"内容变了、文件名没变"这个
+场景是错的，旧 md5 的行永远匹配不上，新 md5 会追加 → 同编号两行。
+`replace_image` 按**替换前的 md5** 定位那一行，原地改 md5 与 ext 两列，
+**找不到就跳过、绝不追加**（那一行带着用户的 `post_id`）。
+
+**⑧ 队列忙就拒绝，不等。** `wash_batch.py` 的 `wait_idle()` 会等 600 s；
+编辑器里不能这样——用户可能在画布上跑整批，界面表现为「点了没反应」。
+
+**⑨ 复用 `_recaption_lock`。** 去水印（ComfyUI 里跑）与 ToriiGate（子进程）争的是
+同一块显卡，放进同一把锁，顺带让并发变明确的 409。
+
+**⑩ 结果暂存两段式，确认后才动磁盘。** `run` 写 `runtime/wash_staging/<token>.png`
+并返回预览 URL（服务端从暂存读流，**不暴露 ComfyUI 的 `/view`**——那个产物可能已被
+清掉）。`apply` 才替换，`discard` 删暂存。暂存 token 只接受 `^[0-9a-f]{32}$`。
+
+**内置模板不与 `wash_api.json` 共用**：后者是 8 步 + `int8_convrot` + `default`，
+与用户实测结论（9 步锐度 +7~12%）相反。内置的是
+`data/workflows/qwen_wash_9step.api.json`。
 
 ## 6. 前端陷阱（都实际踩过）
 
