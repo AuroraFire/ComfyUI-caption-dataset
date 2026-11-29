@@ -298,6 +298,17 @@
             </svg>
             重新描述提示词
           </button>
+          <!-- 工作流加工。和「重新描述提示词」同组：两者都是「调模型帮我改内容」，
+               与工具栏上那两个按钮并排是同一个道理，不另开分组免得左栏太碎。 -->
+          <button type="button" class="settings-nav-item" role="tab"
+                  aria-selected="false" data-tab="wash">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 7h6M14 7h6M4 17h10M18 17h2"/>
+              <circle cx="12" cy="7" r="2"/><circle cx="16" cy="17" r="2"/>
+            </svg>
+            工作流加工
+          </button>
 
           <div class="settings-nav-label">存储</div>
           <button type="button" class="settings-nav-item" role="tab"
@@ -533,6 +544,58 @@
               <div class="settings-row-ctl">
                 <button type="button" class="btn btn-sm btn-outline-secondary"
                         id="btnRecaptionPromptsReset">恢复默认</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 工作流加工：调本机 ComfyUI 的 API 格式工作流处理当前图。
+               「当前使用」一眼看出真正会跑哪个模板 —— 用户填了路径但文件不存在时，
+               后端报错而不静默回退，这个区块就是让人能确认"到底生效了没有"。 -->
+          <div class="settings-panel" role="tabpanel" data-panel="wash" hidden>
+            <div class="settings-group-head">
+              <h6>工作流加工</h6>
+              <p>工具栏「工作流加工」调本机 ComfyUI 跑一个 API 格式工作流。模板留空 = 用内置的。</p>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">当前使用</p>
+                <p class="settings-row-desc">这里显示真正会跑的那个模板。改完点「保存设置」才切换。</p>
+                <div class="wash-current" id="washCurrentState">
+                  <span class="wash-current-dot" id="washCurrentDot"></span>
+                  <span id="washCurrentLabel">（读取中…）</span>
+                </div>
+                <div class="settings-row-desc" id="washCurrentHint"></div>
+              </div>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">工作流模板</p>
+                <p class="settings-row-desc">留空用内置；填路径则用你自己的。文件必须是
+                  <b>Export (API)</b> 导出的 json —— 画布存档会被拒绝并提示重新导出。</p>
+                <div class="settings-cred-ctl">
+                  <input type="text" class="form-control form-control-sm mono" id="washTemplateInput"
+                         placeholder="留空 = 用内置模板。例如 D:\workflows\my_wash.api.json"
+                         autocomplete="off" spellcheck="false">
+                </div>
+                <div class="settings-row-desc">
+                  怎么导：ComfyUI 前端打开工作流 → <code>Workflow</code> → <code>Export (API)</code>。
+                  导出的文件里带的对比器、说明便签会被自动剔除，不用手工清理。
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">ComfyUI 地址</p>
+                <p class="settings-row-desc">默认本机 8188。留空 = 用默认值。
+                  只有编辑器要连别的实例时（比如另起一个测试端口）才需要改。</p>
+                <div class="settings-cred-ctl">
+                  <input type="text" class="form-control form-control-sm mono" id="washBaseUrlInput"
+                         placeholder="留空 = http://127.0.0.1:8188"
+                         autocomplete="off" spellcheck="false">
+                </div>
               </div>
             </div>
           </div>

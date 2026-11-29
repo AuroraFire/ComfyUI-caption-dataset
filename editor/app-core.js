@@ -462,6 +462,7 @@ async function loadConfig() {
   applyCredentialFields(cfg);
   applyOpenaiFields(cfg);
   applyEngineFields(cfg);
+  applyWashFields(cfg);
   refreshLocalmtStatus();
 
   const recentBox = document.getElementById('recentRoots');
@@ -576,6 +577,41 @@ function applyOpenaiFields(cfg) {
   }
   applyTranslateBadge(cfg);
   applyRecaptionBackendFields(cfg);
+}
+
+/**
+ * 工作流加工面板：回填模板路径、ComfyUI 地址，并说明「当前到底在用哪个」。
+ *
+ * 为什么单独给一块「当前使用」而不是只填输入框：模板路径填了但文件不存在时，
+ * 后端**报错而不静默回退**（规格里写明的）。用户看到输入框里自己有值，很容易
+ * 以为在用自己的模板，实际每次都失败。状态点 + 明确文件名是唯一能自证的方式。
+ */
+function applyWashFields(cfg) {
+  const tpl = document.getElementById('washTemplateInput');
+  if (tpl) tpl.value = cfg.comfy_wash_template || '';
+  const base = document.getElementById('washBaseUrlInput');
+  if (base) base.value = cfg.comfy_base_url || '';
+
+  const dot = document.getElementById('washCurrentDot');
+  const label = document.getElementById('washCurrentLabel');
+  const hint = document.getElementById('washCurrentHint');
+  if (!label) return;
+
+  const custom = String(cfg.comfy_wash_template || '').trim();
+  if (custom) {
+    // 只显示 basename：完整路径太长，挤在状态行里看不清；路径本身在输入框里。
+    const name = custom.split(/[\\/]/).pop() || custom;
+    if (dot) dot.className = 'wash-current-dot custom';
+    label.textContent = `自定义模板：${name}`;
+    if (hint) hint.textContent = `路径：${custom}`;
+  } else {
+    if (dot) dot.className = 'wash-current-dot';
+    label.textContent = '内置模板：Qwen 洗图 9 步版（qwen_wash_9step.api.json）';
+    if (hint) {
+      hint.textContent = '内置模板随包分发，不需要任何配置。它固定是 9 步 —— '
+        + '比 8 步多一档低噪精修，锐度 +7~12%、耗时只多 4 s。';
+    }
+  }
 }
 
 /** 重新描述后端分段按钮代理隐藏的 <select>（做法同 wireEngineSeg）。 */
@@ -827,6 +863,9 @@ function readSettingsFields() {
     openaiModel: val('openaiModelInput'),
     recaptionBackend: val('recaptionBackendSelect'),
     recaptionModel: val('recaptionModelInput'),
+    // 工作流加工：两项都随「保存设置」落盘，关窗会丢，按 pending 处理。
+    comfyWashTemplate: val('washTemplateInput'),
+    comfyBaseUrl: val('washBaseUrlInput'),
   };
 }
 
@@ -911,6 +950,9 @@ async function saveSettings() {
     openai_model: document.getElementById('openaiModelInput').value.trim(),
     recaption_backend: document.getElementById('recaptionBackendSelect').value,
     recaption_model: document.getElementById('recaptionModelInput').value.trim(),
+    // 工作流加工。模板留空 = 清空配置 = 回内置；地址留空 = 回默认 8188。
+    comfy_wash_template: document.getElementById('washTemplateInput').value.trim(),
+    comfy_base_url: document.getElementById('washBaseUrlInput').value.trim(),
   };
   const stateEl = document.getElementById('settingsState');
 
@@ -922,7 +964,7 @@ async function saveSettings() {
     if (!confirm(msg)) {
       stateEl.textContent = '已取消保存';
       stateEl.className = 'settings-foot-state text-warning';
-      return;
+      return false;
     }
   }
 
@@ -938,6 +980,7 @@ async function saveSettings() {
     if (out.config) applyCredentialFields(out.config);
     if (out.config) applyOpenaiFields(out.config);
     if (out.config) applyEngineFields(out.config);
+    if (out.config) applyWashFields(out.config);
     // 保存成功 = 当前值就是已落盘的值，快照要跟着更新。
     // 否则刚保存完关窗，拦截器还会拿旧快照比对，弹出「有未保存改动」。
     // 注意凭据框已被清空，readSettingsFields 读到的 appId/secret 是 ''
@@ -954,7 +997,9 @@ async function saveSettings() {
   } catch (e) {
     stateEl.textContent = '';
     toast('保存失败：' + e.message, 'danger');
+    return false;
   }
+  return true;
 }
 
 
@@ -1600,8 +1645,11 @@ function bindEvents() {
     }
   };
   document.getElementById('btnSaveSettings').onclick = async () => {
-    await saveSettings();
-    await saveRecaptionPrompts();
+    // 主保存失败就不要再存提示词。以前是无条件连调两个，于是配置保存失败时
+    // 界面上会同时出现红「保存失败：模板文件不存在」和绿「提示词已保存」，
+    // 用户没法判断到底成没成。现在让 saveSettings 返回成败。
+    const ok = await saveSettings();
+    if (ok) await saveRecaptionPrompts();
   };
   document.getElementById('btnRecaptionPromptsReset').onclick = resetRecaptionPrompts;
   document.getElementById('btnThumbClean').onclick = cleanThumbCache;

@@ -523,6 +523,12 @@ function settingsDirtyFields(current, saved) {
   if (text(cur.openaiModel) !== text(old.openaiModel)) pending.push('API 翻译模型名');
   if (text(cur.recaptionBackend) !== text(old.recaptionBackend)) pending.push('重新描述后端');
   if (text(cur.recaptionModel) !== text(old.recaptionModel)) pending.push('重新描述模型名');
+  // 工作流加工的模板与地址：路径要归一化（E:\x、E:/x、大小写都是同一个），
+  // 否则用户换个斜杠方向就被判成"有改动"。
+  if (path(cur.comfyWashTemplate) !== path(old.comfyWashTemplate)) pending.push('工作流模板');
+  // 地址只去尾斜杠：http://h:8188 与 http://h:8188/ 是同一个，但大小写有意义的部分不管。
+  const noSlash = (v) => text(v).replace(/\/+$/, '');
+  if (noSlash(cur.comfyBaseUrl) !== noSlash(old.comfyBaseUrl)) pending.push('ComfyUI 地址');
 
   const applied = [];
   if (text(cur.translate_engine) && text(cur.translate_engine) !== text(old.translate_engine)) {

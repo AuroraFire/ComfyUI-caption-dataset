@@ -2013,6 +2013,37 @@ textarea.zh-hit {
   line-height: 1.55;
 }
 
+/* 工作流加工「当前使用」：状态点 + 明确文件名。
+   这个区块的存在理由不是好看 —— 模板路径填了但文件不存在时后端报错而不
+   静默回退，用户只能靠这里确认「到底生效了没有」。 */
+.wash-current {
+  display: flex;
+  /* center 而不是 baseline：这个 span 是空元素，baseline 对齐会把它放到
+     文字下缘以下，视觉上像"点挂在了行外"。 */
+  align-items: center;
+  gap: .42rem;
+  margin-top: .4rem;
+  font-size: .78rem;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+.wash-current-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--bs-success, #198754);
+  /* 深色主题下 8px 实心点容易被看成脏点，加一圈淡光让它读作"状态灯"。 */
+  box-shadow: 0 0 0 2px rgba(25, 135, 84, .22);
+}
+
+/* 自定义模板用蓝色：与内置区分开，一眼能看出「我换过了」。 */
+.wash-current-dot.custom {
+  background: var(--bs-primary, #0d6efd);
+  box-shadow: 0 0 0 2px rgba(13, 110, 253, .22);
+}
+
 .settings-row-ctl {
   flex: 0 0 auto;
   display: flex;

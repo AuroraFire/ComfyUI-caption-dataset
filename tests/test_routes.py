@@ -2118,6 +2118,43 @@ try:
           (body or {}).get("comfy_base_url") == "http://127.0.0.1:9999", str(body)[:200])
     check("config 回显空模板路径", (body or {}).get("comfy_wash_template") == "")
 
+    # 模板路径保存在时校验存在性：坏路径立刻 400，不等到用户点加工才报。
+    tpl_real = os.path.join(tmp, "my_wash.api.json")
+    with open(tpl_real, "w", encoding="utf-8") as f:
+        json.dump({"1": {"class_type": "LoadImage", "inputs": {}}}, f)
+    st, body, err = call(routes.api_save_config,
+                         FakeRequest({}, {"comfy_wash_template": tpl_real}))
+    check("保存存在的模板 200", st == 200, f"{st} {body} {err}")
+    st, body, err = call(routes.api_config, FakeRequest({}))
+    check("模板路径已落盘且归一成绝对路径",
+          os.path.isabs((body or {}).get("comfy_wash_template") or ""),
+          str((body or {}).get("comfy_wash_template")))
+
+    st, body, err = call(routes.api_save_config,
+                         FakeRequest({}, {"comfy_wash_template": os.path.join(tmp, "nope.json")}))
+    check("不存在的模板路径 400", st == 400, f"{st} {body}")
+    check("错误里带路径", "nope.json" in str((body or {}).get("error")), str(body)[:160])
+
+    # 关键：坏模板路径必须在所有字段之前挡掉，否则它后面的字段（API Key 等）
+    # 会因为提前 return 而整批丢掉 —— 用户填了 Key 又填了坏路径，Key 就白填了。
+    st, body, err = call(routes.api_save_config, FakeRequest({}, {
+        "comfy_wash_template": os.path.join(tmp, "nope2.json"),
+        "openai_model": "should-not-be-saved",
+    }))
+    check("坏模板 + 其它字段 → 400", st == 400, f"{st}")
+    st, body, err = call(routes.api_config, FakeRequest({}))
+    check("坏模板时其它字段确实没落盘（整批拒绝）",
+          (body or {}).get("openai_model") != "should-not-be-saved",
+          str((body or {}).get("openai_model")))
+
+    # 清空 = 回内置
+    st, body, err = call(routes.api_save_config,
+                         FakeRequest({}, {"comfy_wash_template": ""}))
+    check("清空模板路径 200", st == 200, f"{st} {err}")
+    st, body, err = call(routes.api_config, FakeRequest({}))
+    check("清空后回内置（空串）", (body or {}).get("comfy_wash_template") == "",
+          repr((body or {}).get("comfy_wash_template")))
+
 finally:
     routes.CONFIG_FILE = cfg_backup_global
     shutil.rmtree(tmp, ignore_errors=True)

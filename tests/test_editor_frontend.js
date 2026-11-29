@@ -1445,6 +1445,75 @@ check('29.1 弹窗有替换/放弃两个按钮', !!byId('btnWashApply') && !!byI
 check('29.2 fmtDim 正常', get('fmtDim')([832, 1216]) === '832×1216', get('fmtDim')([832, 1216]));
 check('29.2 fmtDim null 给破折号', get('fmtDim')(null) === '—');
 check('29.2 fmtDim 零尺寸给破折号', get('fmtDim')([0, 0]) === '—');
+
+// 29.4 工作流加工设置面板：入口、两个输入框、当前使用状态
+{
+  const byId2 = (id) => documentStub.getElementById(id);
+  // 入口存在性看 index.html 原文：DOM 桩的 getElementById 是懒生成的，
+  // 查元素只会得到「代码引用过这个名字」，不能证明模板里真有这一组。
+  const html = require('fs').readFileSync(require('path').join(__dirname, '..', 'editor', 'index.html'), 'utf8');
+  check('29.4 index.html 有 data-tab="wash" 入口', html.includes('data-tab="wash"'));
+  check('29.4 index.html 有 data-panel="wash" 面板', html.includes('data-panel="wash"'));
+  check('29.4 模板输入框存在', !!byId2('washTemplateInput'));
+  check('29.4 地址输入框存在', !!byId2('washBaseUrlInput'));
+  check('29.4 当前使用状态存在', !!byId2('washCurrentLabel'));
+
+  // 内置：绿点 + 明确文件名
+  get('applyWashFields')({ comfy_base_url: '', comfy_wash_template: '' });
+  check('29.4 内置模板文案含 9 步',
+    String(byId2('washCurrentLabel').textContent).includes('9 步'),
+    byId2('washCurrentLabel').textContent);
+  check('29.4 内置时状态点不带 custom',
+    !String(byId2('washCurrentDot').className).includes('custom'),
+    byId2('washCurrentDot').className);
+
+  // 自定义：蓝点 + basename，完整路径在 hint 里。
+  // 反斜杠用 BS 拼，别写字面量：'D:\workflows\...' 里的 \w 会被 JS 当转义吃掉，
+  // 变成 'D:workflows...' —— 那样测的是错数据，看不出真实问题（踩过）。
+  const BS = String.fromCharCode(92);
+  const CUSTOM = 'D:' + BS + 'workflows' + BS + 'my_wash.api.json';
+  get('applyWashFields')({
+    comfy_base_url: 'http://127.0.0.1:8199',
+    comfy_wash_template: CUSTOM,
+  });
+  check('29.4 自定义模板只显示 basename',
+    String(byId2('washCurrentLabel').textContent).includes('my_wash.api.json')
+    && !String(byId2('washCurrentLabel').textContent).includes('D:'),
+    byId2('washCurrentLabel').textContent);
+  check('29.4 自定义时状态点带 custom',
+    String(byId2('washCurrentDot').className).includes('custom'),
+    byId2('washCurrentDot').className);
+  check('29.4 完整路径在 hint 里',
+    String(byId2('washCurrentHint').textContent).includes('D:' + BS + 'workflows'),
+    byId2('washCurrentHint').textContent);
+  check('29.4 地址回填', byId2('washBaseUrlInput').value === 'http://127.0.0.1:8199',
+    byId2('washBaseUrlInput').value);
+}
+
+// 29.5 判脏：模板路径归一化（斜杠方向/大小写不算改动），地址去尾斜杠
+{
+  const BS2 = String.fromCharCode(92);
+  const saved = { comfyWashTemplate: 'D:' + BS2 + 'wf' + BS2 + 'a.json',
+                  comfyBaseUrl: 'http://h:8188' };
+  const same = { comfyWashTemplate: 'd:/wf/a.json/', comfyBaseUrl: 'http://h:8188/' };
+  const d1 = get('settingsDirtyFields')(same, saved);
+  check('29.5 同路径不同斜杠不算改动',
+    d1.pending.indexOf('工作流模板') === -1, JSON.stringify(d1));
+  check('29.5 地址只差尾斜杠不算改动',
+    d1.pending.indexOf('ComfyUI 地址') === -1, JSON.stringify(d1));
+
+  const changed = { comfyWashTemplate: 'D:' + BS2 + 'wf' + BS2 + 'b.json',
+                    comfyBaseUrl: 'http://h:9000' };
+  const d2 = get('settingsDirtyFields')(changed, saved);
+  check('29.5 换模板 → pending', d2.pending.indexOf('工作流模板') !== -1, JSON.stringify(d2));
+  check('29.5 换地址 → pending', d2.pending.indexOf('ComfyUI 地址') !== -1, JSON.stringify(d2));
+
+  // 清空模板 = 切回内置，也算改动
+  const cleared = { comfyWashTemplate: '', comfyBaseUrl: 'http://h:8188' };
+  const d3 = get('settingsDirtyFields')(cleared, saved);
+  check('29.5 清空模板算改动（切回内置）',
+    d3.pending.indexOf('工作流模板') !== -1, JSON.stringify(d3));
+}
 // 29.3 未保存草稿时 washCurrent 必须直接返回、不发请求。
 // 它的第一个分支就是 if (state.unsaved) return，所以在第一个 await 之前就已决定。
 {

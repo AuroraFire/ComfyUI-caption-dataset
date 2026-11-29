@@ -605,6 +605,21 @@ async def api_save_config(request):
         cfg["recent_roots"] = ([root] + recent)[:8]
         _save_config(cfg)
 
+    # 工作流模板的路径校验必须在**所有字段之前**。
+    # 每个字段分支各自 _save_config，如果校验放在 comfy_wash_template 那一段里，
+    # 它后面的字段（API Key、百度凭据）会因为提前 return 400 而整批丢掉 ——
+    # 用户填了 Key 又填了坏路径，Key 就白填了。与上面 root 的校验同一模式。
+    want_tpl = ""
+    if "comfy_wash_template" in body:
+        want_tpl = str(body.get("comfy_wash_template") or "").strip().strip('"')
+        if want_tpl:
+            # 归一成绝对路径再验存在：相对路径按 ComfyUI 的 cwd 解析，
+            # 那与用户心里的位置未必是同一个地方。
+            want_tpl = os.path.abspath(want_tpl)
+            if not os.path.isfile(want_tpl):
+                return web.json_response(
+                    {"ok": False, "error": f"模板文件不存在：{want_tpl}"}, status=400)
+
     # 翻译引擎选择。非法值不落盘（沿用原值），并回报实际生效的值。
     # 单独判断"字段是否出现"而不是"值是否非空"：切回 baidu 时必须能保存，
     # 若按非空判断就永远切不回去。
@@ -655,9 +670,9 @@ async def api_save_config(request):
             cfg.pop("comfy_base_url", None)
         _save_config(cfg)
     if "comfy_wash_template" in body:
-        want = str(body.get("comfy_wash_template") or "").strip().strip('"')
-        if want:
-            cfg["comfy_wash_template"] = os.path.abspath(want)
+        # 路径已在校验段归一成绝对路径并确认存在，这里只决定存还是清。
+        if want_tpl:
+            cfg["comfy_wash_template"] = want_tpl
         else:
             cfg.pop("comfy_wash_template", None)
         _save_config(cfg)
