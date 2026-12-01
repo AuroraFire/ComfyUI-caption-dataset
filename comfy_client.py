@@ -237,9 +237,14 @@ def resolve_slots(data: dict) -> dict:
     """把槽位解析成节点 id。"""
     in_id, _ = _pick_one(data, INPUT_CLASSES, "输入图")
     # 产物节点：先找保存节点，没有就接受 PreviewImage（用户可能导出的就是预览版）。
-    try:
+    #
+    # 先数个数再决定要不要回退，而不是 `except ComfyError: 回退`：用 except 会把
+    # 「有多个保存节点」的歧义错误一起吞掉，转去查 PreviewImage，于是用户看到
+    # 「找不到输出节点（期望类型：PreviewImage）」——与事实相反，他明明有两个
+    # 保存节点。歧义必须原样传出去：规格要求同类多个时 MUST 拒绝并说明歧义。
+    if any(find_nodes(data, ct) for ct in OUTPUT_CLASSES):
         out_id, _ = _pick_one(data, OUTPUT_CLASSES, "保存")
-    except ComfyError:
+    else:
         out_id, _ = _pick_one(data, OUTPUT_FALLBACK_CLASSES, "输出")
     seeds = [(nid, ct) for ct in SEED_CLASSES for nid in find_nodes(data, ct)]
     if len(seeds) > 1:

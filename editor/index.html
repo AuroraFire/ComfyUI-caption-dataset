@@ -321,6 +321,22 @@
             </svg>
             缓存
           </button>
+
+          <!-- 环境检查不属于「存储」也不属于「生成」：它回答的是「这台机器现在
+               能不能跑那些功能」。所以单开一组，且列在最末——它是排查用的，
+               不是日常要改的东西。 -->
+          <div class="settings-nav-label">状态</div>
+          <button type="button" class="settings-nav-item" role="tab"
+                  aria-selected="false" data-tab="env">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v4M12 17v4M3 12h4M17 12h4"/>
+              <circle cx="12" cy="12" r="3.2"/>
+              <path d="M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/>
+            </svg>
+            环境检查
+            <span class="settings-nav-dot" id="navDotEnv" hidden></span>
+          </button>
         </nav>
 
         <!-- 右栏内容 -->
@@ -617,6 +633,24 @@
                         id="btnThumbClean">清理可回收项</button>
               </div>
             </div>
+          </div>
+
+          <!-- 环境检查：只读的静态体检。不加载模型、不联网、不计费，
+               所以随便点多少次都行——文案里要说清这一点，否则用户不敢点。 -->
+          <div class="settings-panel" role="tabpanel" data-panel="env" hidden>
+            <div class="settings-group-head">
+              <h6>环境检查</h6>
+              <p>分别查看文件、当前配置与运行状态。
+                 <b>只读</b>：不加载模型、不联网、不计费；检查通过不代表已试运行。</p>
+            </div>
+
+            <div class="env-summary" id="envSummary">
+              <span class="env-summary-text" id="envSummaryText">检查中…</span>
+              <button type="button" class="btn btn-sm btn-outline-secondary"
+                      id="btnEnvRecheck">重新检查</button>
+            </div>
+
+            <div class="env-groups" id="envGroups"></div>
           </div>
 
         </div>
@@ -1082,6 +1116,7 @@
 <script src="/caption-editor/web/app-fav.js"></script>
 <script src="/caption-editor/web/app-history.js"></script>
 <script src="/caption-editor/web/app-images.js"></script>
+<script src="/caption-editor/web/app-env.js"></script>
 <script src="/caption-editor/web/app-core.js"></script>
 </body>
 </html>

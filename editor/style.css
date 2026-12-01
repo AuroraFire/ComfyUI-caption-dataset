@@ -2285,3 +2285,145 @@ textarea.zh-hit {
   .wash-compare { grid-template-columns: 1fr; }
   .wash-cmp-body { height: 220px; }
 }
+
+/* ------------------------------------------------------------------ */
+/* 环境检查面板                                                        */
+/* ------------------------------------------------------------------ */
+
+/* 汇总行：一行文字 + 右侧按钮。左对齐文字、右对齐按钮，和 settings-foot 同一手法。 */
+.env-summary {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  padding: .5rem .15rem .6rem;
+  border-bottom: 1px solid var(--ce-border);
+  margin-bottom: .6rem;
+}
+
+.env-summary-text {
+  font-size: .8rem;
+  font-weight: 500;
+}
+
+.env-groups { display: flex; flex-direction: column; gap: .9rem; }
+
+.env-group-head {
+  font-size: .74rem;
+  font-weight: 600;
+  letter-spacing: .02em;
+  color: var(--ce-muted);
+  text-transform: none;
+  margin-bottom: .3rem;
+}
+
+.env-item {
+  display: flex;
+  gap: .55rem;
+  padding: .45rem .6rem;
+  border-radius: 8px;
+  border: 1px solid var(--ce-border);
+  background: var(--ce-panel-bg);
+  margin-bottom: .35rem;
+}
+
+/* 状态色只染左边记号与徽章，不整行铺底色。 */
+.env-mark {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  line-height: 18px;
+  text-align: center;
+  border-radius: 50%;
+  font-size: .72rem;
+  font-weight: 700;
+  color: #fff;
+  background: var(--ce-muted);
+}
+
+.env-item-main { min-width: 0; flex: 1 1 auto; }
+
+.env-item-title {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  font-size: .82rem;
+  font-weight: 500;
+  color: var(--ce-en-text);
+}
+
+.env-badge {
+  font-size: .68rem;
+  font-weight: 600;
+  padding: 0 .35rem;
+  border-radius: 4px;
+  line-height: 1.5;
+  color: #fff;
+  background: var(--ce-muted);
+}
+
+.env-item-detail {
+  font-size: .76rem;
+  color: var(--ce-zh-text);
+  margin-top: .12rem;
+}
+
+.env-item-path {
+  font-size: .72rem;
+  color: var(--ce-muted);
+  margin-top: .18rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.env-item-fix {
+  font-size: .75rem;
+  color: var(--ce-zh-text);
+  margin-top: .3rem;
+  padding: .35rem .5rem;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ce-page-bg) 70%, transparent);
+  border-left: 2px solid var(--ce-border-strong);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 文件检测只染左边记号与徽章。配置启用、运行状态是另外两条轴，不参与健康色。 */
+.env-ok .env-mark, .env-ok .env-badge { background: var(--bs-success); }
+.env-warn .env-mark, .env-warn .env-badge { background: var(--bs-warning); color: #212529; }
+.env-fail .env-mark, .env-fail .env-badge { background: var(--bs-danger); }
+
+.env-ok { border-color: color-mix(in srgb, var(--bs-success) 35%, var(--ce-border)); }
+.env-warn { border-color: color-mix(in srgb, var(--bs-warning) 45%, var(--ce-border)); }
+.env-fail { border-color: color-mix(in srgb, var(--bs-danger) 40%, var(--ce-border)); }
+
+.env-item-config,
+.env-item-runtime {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  margin-top: .18rem;
+  font-size: .74rem;
+  color: var(--ce-muted);
+}
+
+.env-config-off { color: var(--ce-zh-text); }
+
+.env-runtime-running {
+  color: var(--ce-en-text);
+  font-weight: 600;
+}
+
+.env-item-runtime { flex-wrap: wrap; }
+
+.env-reveal {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.env-runtime-note { color: var(--ce-muted); }
+
+.env-reveal-error {
+  font-size: .72rem;
+  overflow-wrap: anywhere;
+}

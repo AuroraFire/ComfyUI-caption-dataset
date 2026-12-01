@@ -70,22 +70,46 @@ function makeEl(tag) {
     },
     append(...nodes) {
       nodes.forEach((n) => {
-        if (n && typeof n === 'object') this.children.push(n);
-        else this._text += String(n);
+        if (n && typeof n === 'object') {
+          n.parentNode = this;
+          this.children.push(n);
+        } else this._text += String(n);
       });
     },
     appendChild(n) { this.append(n); return n; },
     setAttribute(k, v) { this.attributes[k] = String(v); },
     getAttribute(k) { return this.attributes[k]; },
     removeAttribute(k) { delete this.attributes[k]; },
-    addEventListener() {},
+    addEventListener(type, fn) {
+      this._listeners = this._listeners || {};
+      (this._listeners[type] = this._listeners[type] || []).push(fn);
+    },
     removeEventListener() {},
-    querySelector() { return null; },
+    querySelector(sel) {
+      if (String(sel).startsWith('.')) {
+        const cls = String(sel).slice(1);
+        const walk = (node) => {
+          for (const child of node.children || []) {
+            if (String(child.className || '').split(/\s+/).includes(cls)) return child;
+            const found = walk(child);
+            if (found) return found;
+          }
+          return null;
+        };
+        return walk(this);
+      }
+      return null;
+    },
     querySelectorAll() { return []; },
     closest() { return null; },
     focus() {},
     blur() {},
-    click() {},
+    async click() {
+      for (const fn of (this._listeners && this._listeners.click || [])) await fn();
+    },
+    remove() {
+      if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((n) => n !== this);
+    },
     contains() { return false; },
     getBoundingClientRect() {
       return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
@@ -1535,10 +1559,208 @@ check('29.2 fmtDim 零尺寸给破折号', get('fmtDim')([0, 0]) === '—');
   p.catch(() => {});
 }
 
+// 30. 环境检查面板（app-env.js）
+console.log('\n30. 环境检查面板 renderEnvReport');
+
+const envReport = {
+  groups: [
+    {
+      id: 'models', name: '模型文件',
+      items: [
+        { id: 'localmt_model', name: '本地翻译模型', group: 'models', status: 'ok',
+          enabled: true, runtime: { state: 'loaded', label: '已加载，32 秒后卸载' },
+          detail: '已找到 · 4.8 GB', path: 'D:\\llama\\Hy-MT3.gguf', fix: '' },
+        { id: 'recaption_model', name: '重新描述模型（ToriiGate）', group: 'models',
+          status: 'ok', enabled: false,
+          runtime: { state: 'on_demand', label: '按需运行' },
+          detail: '已找到 · 3.6 GB · 当前配置未启用',
+          path: 'C:\\models\\ToriiGate.gguf', fix: '' },
+        { id: 'recaption_mmproj', name: '重新描述的视觉投影（mmproj）', group: 'models',
+          status: 'fail', enabled: true, runtime: { state: 'on_demand', label: '按需运行' },
+          detail: '文件不存在', path: 'C:\\models\\mmproj_BF16.gguf',
+          fix: '把 mmproj_BF16.gguf 放到 models/LLM/ 下。' },
+      ],
+    },
+    {
+      id: 'workflows', name: '工作流模板',
+      items: [
+        { id: 'wash_template', name: '工作流模板', group: 'workflows', status: 'ok',
+          enabled: true, runtime: { state: 'running', label: '运行中' },
+          detail: '内置模板 · 13 个节点', path: 'C:\\wf\\a.api.json', fix: '' },
+      ],
+    },
+  ],
+  summary: { ok: 2, warn: 0, fail: 1, enabled: 3, disabled: 1, total: 4, healthy: false },
+};
+
+const envBefore = innerHTMLLog.length;
+get('renderEnvReport')(envReport);
+const envGroups = el('envGroups');
+
+check('30.1 两个分组都渲染', envGroups.children.length === 2,
+  String(envGroups.children.length));
+check('30.2 全部条目都渲染，不只列问题项',
+  envGroups.children[0].children.length === 4,
+  String(envGroups.children[0].children.length));
+
+const envItems = [];
+envGroups.children.forEach((g) => g.children.forEach((c) => {
+  if (c.dataset && c.dataset.envId) envItems.push(c);
+}));
+check('30.3 四条条目都带 envId', envItems.length === 4, String(envItems.length));
+check('30.4 文件状态类名带上（ok/warn/fail）',
+  ['env-ok', 'env-fail'].every((c) => envItems.some((r) => r.className.includes(c))),
+  envItems.map((r) => r.className).join(' | '));
+check('30.5 不再使用 unused 类名',
+  !envItems.some((r) => r.className.includes('env-unused')));
+
+const failRow = envItems.find((r) => r.dataset.envId === 'recaption_mmproj');
+const mtRow = envItems.find((r) => r.dataset.envId === 'localmt_model');
+const offRow = envItems.find((r) => r.dataset.envId === 'recaption_model');
+const wfRow = envItems.find((r) => r.dataset.envId === 'wash_template');
+const mainOf = (row) => row.children[1];
+const rowText = (row) => {
+  const textOf = (node) => (node.children || []).map(textOf).join(' ') + ' ' + (node._text || '');
+  return textOf(mainOf(row));
+};
+check('30.6 失败项带修复指引', rowText(failRow).includes('放到 models/LLM/'));
+check('30.7 通过项不渲染修复指引', mainOf(mtRow).children.length === 5,
+  String(mainOf(mtRow).children.length));
+check('30.8 配置启用独立显示',
+  rowText(mtRow).includes('当前配置已启用') && rowText(offRow).includes('当前配置未启用'));
+check('30.9 翻译倒计时独立显示', rowText(mtRow).includes('已加载，32 秒后卸载'));
+check('30.9b 运行状态标明检查时快照', rowText(mtRow).includes('检查时快照'));
+check('30.10 工作流运行中独立显示', rowText(wfRow).includes('运行中'));
+check('30.11 每条都有目录按钮',
+  envItems.every((r) => rowText(r).includes('打开所在目录')));
+check('30.12 有问题时汇总说「需要注意」',
+  el('envSummaryText').textContent.includes('1 项需要注意'),
+  el('envSummaryText').textContent);
+check('30.13 有问题时左栏角标显示', el('navDotEnv').hidden === false);
+
+get('renderEnvReport')({
+  groups: [{ id: 'models', name: '模型文件', items: [
+    { id: 'a', name: 'A', group: 'models', status: 'fail', enabled: false,
+      runtime: { state: 'on_demand', label: '按需运行' },
+      detail: '文件不存在 · 当前配置未启用', path: 'x', fix: '' }] }],
+  summary: { ok: 0, warn: 0, fail: 0, enabled: 0, disabled: 1, total: 1, healthy: true },
+});
+check('30.14 停用项文件失败不影响汇总', el('navDotEnv').hidden === true);
+check('30.15 汇总显示停用项数',
+  el('envSummaryText').textContent.includes('其中 1 项未启用'),
+  el('envSummaryText').textContent);
+check('30.16 汇总不再说「环境正常」',
+  !el('envSummaryText').textContent.includes('环境正常'),
+  el('envSummaryText').textContent);
+check('30.17 渲染不写 innerHTML',
+  innerHTMLLog.length === envBefore, `新增 ${innerHTMLLog.length - envBefore} 次`);
+
+console.log('\n30b. refreshEnvCheck 只发一次请求');
+
+// 这两节都是异步的，而 28.8 的 IIFE 负责在最后调 finish()。所以这里不自己
+// 起一个并行 IIFE（那样断言会和 finish 抢跑、被吞掉），而是把 Promise 交给
+// 28.8 的 IIFE 去 await —— 顺序变成：30b → 28.8 → finish。
+const envAsyncChecks = (async () => {
+  const realFetch = sandbox.fetch;
+  let envCalls = 0;
+  // 只数 /env/check：前面的测试可能已经让别的路径调过 fetch，
+  // 数总调用次数会把它们算进来（实测拿到 6）。
+  sandbox.fetch = async (url) => {
+    if (String(url).includes('/env/check')) envCalls += 1;
+    return { ok: true, status: 200, text: async () => JSON.stringify({
+      groups: [], summary: { ok: 0, warn: 0, fail: 0, enabled: 0, disabled: 0, total: 0, healthy: true },
+    }) };
+  };
+  await get('refreshEnvCheck')();
+  check('30b.1 调了一次 /env/check', envCalls === 1, String(envCalls));
+  // 并发重复调用：第二次应被 envChecking 挡住
+  const p1 = get('refreshEnvCheck')();
+  const p2 = get('refreshEnvCheck')();
+  await Promise.all([p1, p2]);
+  check('30b.3 并发重复调用只多一次请求', envCalls === 2, String(envCalls));
+
+  // 每次进入环境检查都取新快照，不依赖第一次的旧结果。
+  const realGetById = documentStub.getElementById;
+  let onEnvClick = null;
+  documentStub.getElementById = (id) => {
+    if (id === 'settingsNav') {
+      return { querySelector: () => ({
+        addEventListener: (type, fn) => { if (type === 'click') onEnvClick = fn; },
+      }) };
+    }
+    return realGetById(id);
+  };
+  try {
+    get('wireEnvPanel')();
+    const firstClick = onEnvClick();
+    await firstClick;
+    const secondClick = onEnvClick();
+    await secondClick;
+    check('30b.3b 每次进入都重新检查', envCalls === 4, String(envCalls));
+  } finally {
+    documentStub.getElementById = realGetById;
+  }
+
+  // 先渲染非空旧结果，再让重查失败：旧快照不得继续冒充当前结论。
+  get('renderEnvReport')(envReport);
+  sandbox.fetch = async () => ({ ok: false, status: 500, text: async () => '{"error":"boom"}' });
+  let threw = null;
+  try { await get('refreshEnvCheck')(); } catch (e) { threw = String(e); }
+  check('30b.4 接口失败不抛', threw === null, threw || '');
+  check('30b.5 失败时面板显示错误',
+    el('envSummaryText').textContent.includes('检查失败'),
+    el('envSummaryText').textContent);
+  check('30b.5b 失败时清空旧快照', el('envGroups').children.length === 0,
+    String(el('envGroups').children.length));
+  envCalls = 0;
+  sandbox.fetch = async (url) => {
+    if (String(url).includes('/env/check')) envCalls += 1;
+    return { ok: true, status: 200, text: async () => JSON.stringify({
+      groups: [], summary: { ok: 0, warn: 0, fail: 0, enabled: 0, disabled: 0, total: 0, healthy: true },
+    }) };
+  };
+
+  const revealRequests = [];
+  sandbox.fetch = async (url, options) => {
+    revealRequests.push({ url, options });
+    return { ok: true, status: 200, text: async () => '{"ok":true}' };
+  };
+  get('renderEnvReport')(envReport);
+  const renderedGroups = documentStub.getElementById('envGroups');
+  const renderedMtRow = renderedGroups.children[0].children[1];
+  const revealButton = mainOf(renderedMtRow).children[4].children[2];
+  check('30b.5c 找到真实目录按钮', revealButton
+    && revealButton.textContent === '打开所在目录',
+    mainOf(renderedMtRow).children.map((n) => n.className).join(' | '));
+  await revealButton.click();
+  check('30b.6 真实渲染按钮 POST /env/reveal', revealRequests.length === 1
+    && revealRequests[0].url.endsWith('/env/reveal')
+    && revealRequests[0].options.method === 'POST', JSON.stringify(revealRequests));
+  check('30b.7 只提交条目 ID，不提交路径',
+    revealRequests[0].options.body === '{"id":"localmt_model"}',
+    revealRequests[0].options.body);
+  check('30b.8 打开后恢复按钮', !revealButton.disabled
+    && revealButton.textContent === '打开所在目录');
+
+  sandbox.fetch = async () => ({ ok: false, status: 500, text: async () => '{"error":"boom"}' });
+  let revealThrew = null;
+  try { await revealButton.click(); } catch (e) { revealThrew = String(e); }
+  check('30b.9 目录打开失败不抛', revealThrew === null, revealThrew || '');
+  check('30b.10 目录打开失败也恢复按钮', !revealButton.disabled
+    && revealButton.textContent === '打开所在目录');
+  check('30b.11 目录失败在条目内显示',
+    rowText(renderedMtRow).includes('打开失败：boom'), rowText(renderedMtRow));
+  sandbox.fetch = realFetch;
+})().catch((e) => {
+  check('30b 未抛异常', false, String(e));
+});
+
 // 28.8 放弃改动关窗后，界面要回到服务端的真实值。
 // 这一节要等异步的 syncSettingsAfterClose 落定，所以是异步自执行；文件末尾的汇总
 // 改由它收尾后调用 finish()，否则汇总会抢在断言之前打印。
+// 它先 await 30b 的异步检查，保证 30b 的断言在 finish 之前跑完。
 (async () => {
+  await envAsyncChecks;
   const realFetch = sandbox.fetch;
   const serverCfg = {
     root: 'D:/data', translate_engine: 'api', baidu_configured: true,

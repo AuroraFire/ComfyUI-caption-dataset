@@ -104,7 +104,8 @@ for need in ("/caption-editor/api/config", "/caption-editor/api/list",
              "/caption-editor/api/favorites/add",
              "/caption-editor/api/favorites/gloss",
              "/caption-editor/api/favorites/remove",
-             "/caption-editor/api/favorites/use"):
+             "/caption-editor/api/favorites/use",
+             "/caption-editor/api/env/check", "/caption-editor/api/env/reveal"):
     check(f"接口 {need}", need in paths)
 
 methods = {(m, p) for m, p, _ in ROUTES}
@@ -1150,9 +1151,11 @@ try:
     # 打桩 _run_recaption_subprocess —— 它才是真正起子进程的地方，handler 通过
     # asyncio.to_thread 调它。换掉它就不需要碰真模型，也不需要 mock subprocess。
     orig_recaption = routes._run_recaption_subprocess
+    observed_tasks = []
     try:
         # 成功：假子进程返回散文，正文不得含子进程 stdout 日志
         def fake_ok(image_path, mode, *a, **kw):
+            observed_tasks.append(routes._inference_task)
             return "A goat woman stands...\n\nShe wears a cloak."
 
         routes._run_recaption_subprocess = fake_ok
@@ -1166,6 +1169,9 @@ try:
         check("正文不含子进程日志",
               "[llama-cpp-python]" not in body.get("text", ""),
               str(body.get("text"))[:80])
+        check("本地重写记录实际任务类型", observed_tasks[-1] == "recaption_local",
+              str(observed_tasks))
+        check("本地重写完成后清空任务类型", routes._inference_task == "")
 
         # mode 非法 → 400
         st, body, err = call(routes.api_recaption,
@@ -1598,6 +1604,7 @@ try:
 
         def fake_run(image_path, mode, backend="local", cfg=None):
             seen.append(backend)
+            observed_tasks.append(routes._inference_task)
             return "A goat woman stands via API.\n\nShe wears a cloak."
         routes._run_recaption_subprocess = fake_run
         st, body, err = call(routes.api_recaption, FakeRequest(
@@ -1606,6 +1613,9 @@ try:
         check("子进程收到 backend=api", seen == ["api"], str(seen))
         check("API 重写不卸载本地模型", fake_lm_api.unload_calls == 0,
               str(fake_lm_api.unload_calls))
+        check("API 重写记录实际任务类型", observed_tasks[-1] == "recaption_api",
+              str(observed_tasks))
+        check("API 重写完成后清空任务类型", routes._inference_task == "")
         check("released_localmt 为假", body.get("released_localmt") is False, str(body))
 
         # 缺重新描述模型名：500 + 指明缺项，不起子进程
@@ -2154,6 +2164,194 @@ try:
     st, body, err = call(routes.api_config, FakeRequest({}))
     check("清空后回内置（空串）", (body or {}).get("comfy_wash_template") == "",
           repr((body or {}).get("comfy_wash_template")))
+
+    print("\n25. 环境检查接口（只读、无参数）")
+    # 三条模型路径都指向不存在的位置：这样文件失败与配置停用能独立观察。
+    # **必须连两个 gguf 也一起改**：它们由 recaption.model_paths() 从环境变量/
+    # models/LLM 推导，本机可能真有文件，那样断言会依赖这台机器装了什么。
+    gone_model = os.path.join(tmp, "no_such_model.gguf")
+    gone_torii = os.path.join(tmp, "no_such_torii.gguf")
+    gone_mmproj = os.path.join(tmp, "no_such_mmproj.gguf")
+    env_backup = {k: os.environ.get(k) for k in ("RECAPTION_MODEL", "RECAPTION_MMPROJ")}
+    os.environ["RECAPTION_MODEL"] = gone_torii
+    os.environ["RECAPTION_MMPROJ"] = gone_mmproj
+    cfg_backup_env = routes.CONFIG_FILE
+    routes.CONFIG_FILE = os.path.join(tmp, "env_config.json")
+    try:
+        def save_cfg(d):
+            with open(routes.CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(d, f)
+
+        save_cfg({"translate_engine": "baidu", "recaption_backend": "api",
+                  "localmt_model": gone_model})
+        st, body, err = call(routes.api_env_check, FakeRequest({}))
+        check("环境检查 200", st == 200, f"{st} {err}")
+        check("响应只有 groups 与 summary",
+              set(body or {}) == {"groups", "summary"}, str(sorted(body or {})))
+        summary = (body or {}).get("summary") or {}
+        check("三条模型文件不可用但配置停用 -> 不计问题、零 fail",
+              summary.get("disabled") == 3 and summary.get("fail") == 0,
+              str(summary))
+        check("停用项仍如实报告文件失败",
+              all(it["status"] == "fail" and it["enabled"] is False
+                  for g in (body or {}).get("groups", [])
+                  for it in g["items"] if it["id"] != "wash_template"),
+              str([(it["id"], it["status"], it["enabled"])
+                   for g in (body or {}).get("groups", []) for it in g["items"]]))
+        check("模板项通过（内置）", summary.get("ok") == 1, str(summary))
+
+        print("   请求参数被忽略")
+        # 只读接口不能被用来探测任意路径：带什么参数都不该改变结论。
+        st1, b1, _ = call(routes.api_env_check,
+                          FakeRequest({"path": "C:\\Windows\\win.ini"}))
+        st2, b2, _ = call(routes.api_env_check, FakeRequest({}))
+        check("带 path 参数与不带结果相同", (b1 or {}) == (b2 or {}),
+              f"{st1} vs {st2}")
+
+        print("   配置变化后检查跟随")
+        save_cfg({"translate_engine": "local", "recaption_backend": "local",
+                  "localmt_model": gone_model})
+        st, body, err = call(routes.api_env_check, FakeRequest({}))
+        summary = (body or {}).get("summary") or {}
+        check("切到本地后三条模型都失败",
+              summary.get("fail") == 3 and summary.get("disabled") == 0,
+              str(summary))
+        check("失败项带修复指引",
+              all(it["fix"] for g in (body or {}).get("groups", [])
+                  for it in g["items"] if it["status"] == "fail"),
+              str([it["id"] for g in (body or {}).get("groups", [])
+                   for it in g["items"] if it["status"] == "fail"]))
+        check("失败项带上被检查的路径",
+              all(it["path"] for g in (body or {}).get("groups", [])
+                  for it in g["items"] if it["status"] == "fail"),
+              str([it["id"] for g in (body or {}).get("groups", [])
+                   for it in g["items"] if it["status"] == "fail"]))
+
+        print("   检查结论不阻断保存配置")
+        # 环境里已经有三条 fail；保存一个无关字段仍必须成功。
+        st, body, err = call(routes.api_save_config,
+                             FakeRequest({}, {"openai_model": "after-env-fail"}))
+        check("有失败项时保存仍 200", st == 200, f"{st} {err}")
+        st, body, err = call(routes.api_config, FakeRequest({}))
+        check("保存确实生效", (body or {}).get("openai_model") == "after-env-fail",
+              str((body or {}).get("openai_model")))
+
+        print("   目录定位：固定 ID 白名单")
+        model_dir = os.path.join(tmp, "model_dir")
+        os.makedirs(model_dir)
+        model_file = os.path.join(model_dir, "translation.gguf")
+        with open(model_file, "wb") as f:
+            f.write(b"GGUF")
+        save_cfg({"translate_engine": "local", "recaption_backend": "api",
+                  "localmt_model": model_file})
+        opened = []
+        open_backup = routes._open_path
+        routes._open_path = lambda path, select=False: opened.append((path, select))
+        try:
+            st, body, err = call(routes.api_env_reveal,
+                                 FakeRequest({}, {"id": "localmt_model"}))
+            check("打开模型目录 200", st == 200, f"{st} {err}")
+            check("打开的是父目录且不选中文件",
+                  opened == [(model_dir, False)], str(opened))
+
+            opened.clear()
+            call(routes.api_env_reveal, FakeRequest({}, {
+                "id": "localmt_model", "path": "C:\\Windows"}))
+            check("附带任意 path 被忽略",
+                  opened == [(model_dir, False)], str(opened))
+
+            opened.clear()
+            st, _, _ = call(routes.api_env_reveal, FakeRequest({}, {"id": "nope"}))
+            check("未知 ID -> 400", st == 400 and not opened, f"{st} {opened}")
+
+            missing_cfg = os.path.join(tmp, "missing_dir", "x.gguf")
+            save_cfg({"translate_engine": "local", "localmt_model": missing_cfg})
+            st, _, _ = call(routes.api_env_reveal,
+                            FakeRequest({}, {"id": "localmt_model"}))
+            check("目录缺失 -> 404", st == 404 and not opened, f"{st} {opened}")
+
+            save_cfg({"translate_engine": "local", "localmt_model": model_file})
+            routes._open_path = lambda *a, **k: (_ for _ in ()).throw(OSError("boom"))
+            st, _, _ = call(routes.api_env_reveal,
+                            FakeRequest({}, {"id": "localmt_model"}))
+            check("打开失败 -> 500", st == 500, str(st))
+
+            task_backup = routes._inference_task
+            try:
+                routes._inference_task = "recaption_local"
+                save_cfg({"translate_engine": "local", "recaption_backend": "api",
+                          "localmt_model": model_file})
+                st, body, err = call(routes.api_env_check, FakeRequest({}))
+                items = {it["id"]: it for g in (body or {}).get("groups", [])
+                         for it in g["items"]}
+                check("本地任务已启动后切换配置仍显示运行中",
+                      items["recaption_model"]["runtime"]["state"] == "running"
+                      and items["recaption_model"]["enabled"] is False,
+                      str(items["recaption_model"]))
+                check("本地重新描述不点亮工作流",
+                      items["wash_template"]["runtime"]["state"] == "on_demand",
+                      str(items["wash_template"]))
+                routes._inference_task = "recaption_api"
+                st, body, err = call(routes.api_env_check, FakeRequest({}))
+                items = {it["id"]: it for g in (body or {}).get("groups", [])
+                         for it in g["items"]}
+                check("API 重新描述不点亮本地模型与工作流",
+                      items["recaption_model"]["runtime"]["state"] == "on_demand"
+                      and items["wash_template"]["runtime"]["state"] == "on_demand")
+                routes._inference_task = "wash"
+                st, body, err = call(routes.api_env_check, FakeRequest({}))
+                items = {it["id"]: it for g in (body or {}).get("groups", [])
+                         for it in g["items"]}
+                check("工作流执行只点亮工作流条目",
+                      items["wash_template"]["runtime"]["state"] == "running"
+                      and items["recaption_model"]["runtime"]["state"] == "on_demand")
+            finally:
+                routes._inference_task = task_backup
+        finally:
+            routes._open_path = open_backup
+
+        print("   共享锁的任务名在异常后清掉")
+        async def check_task_scope():
+            before = routes._inference_task
+            try:
+                async with routes._inference_task_scope("wash"):
+                    check("持锁时记录任务名", routes._inference_task == "wash")
+                    raise RuntimeError("boom")
+            except RuntimeError:
+                pass
+            check("异常后任务名清空", routes._inference_task == before)
+        asyncio.run(check_task_scope())
+
+        print("   运行状态来自现有实例，检查不创建实例")
+        class FakeStatusLM:
+            model_path = model_file
+            calls = []
+            def quick_status(self):
+                self.calls.append("quick")
+                return {"loaded": True, "busy": False, "unload_in_seconds": 42.0}
+
+        fake_lm = FakeStatusLM()
+        lm_backup = routes._localmt
+        routes._localmt = fake_lm
+        try:
+            st, body, err = call(routes.api_env_check, FakeRequest({}))
+            items = {it["id"]: it for g in (body or {}).get("groups", [])
+                     for it in g["items"]}
+            check("翻译已加载且带倒计时",
+                  items["localmt_model"]["runtime"]["state"] == "loaded"
+                  and "42 秒后卸载" in items["localmt_model"]["runtime"]["label"],
+                  str(items["localmt_model"]["runtime"]))
+            check("状态查询走非阻塞快照", fake_lm.calls == ["quick"], str(fake_lm.calls))
+            check("检查不替换现有实例", routes._localmt is fake_lm)
+        finally:
+            routes._localmt = lm_backup
+    finally:
+        routes.CONFIG_FILE = cfg_backup_env
+        for k, v in env_backup.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 finally:
     routes.CONFIG_FILE = cfg_backup_global

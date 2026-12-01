@@ -246,6 +246,29 @@ try:
     except cc.ComfyError as e:
         check("没有保存节点报错", "保存" in str(e) or "输出" in str(e), str(e)[:120])
 
+    # 回归：多个保存节点曾经被吞成「找不到输出节点」。resolve_slots 原先写的是
+    # `except ComfyError: 回退 PreviewImage`，把 _pick_one 的歧义错误一起吃掉了，
+    # 于是用户看到「找不到输出节点（期望类型：PreviewImage）」——与事实相反。
+    t6 = json.loads(json.dumps(TEMPLATE))
+    t6["18"] = {"class_type": "SaveImage", "inputs": {"images": ["15", 0]}}
+    try:
+        cc.resolve_slots(t6)
+        check("两个保存节点报歧义", False, "没抛")
+    except cc.ComfyError as e:
+        msg = str(e)
+        check("两个保存节点报歧义而非「找不到」",
+              "无法确定" in msg and "#9" in msg and "#18" in msg, msg[:160])
+
+    # 只有 PreviewImage 没有保存节点时，回退仍然有效（这条不能被上面的修复弄坏）
+    t7 = {k: v for k, v in json.loads(json.dumps(TEMPLATE)).items() if k != "9"}
+    t7["19"] = {"class_type": "PreviewImage", "inputs": {"images": ["15", 0]}}
+    try:
+        check("只有 PreviewImage 时回退成功",
+              cc.resolve_slots(t7)["output"] == "19",
+              str(cc.resolve_slots(t7)))
+    except cc.ComfyError as e:
+        check("只有 PreviewImage 时回退成功", False, str(e)[:160])
+
     print("\n3. 裁剪：只留保存链")
     pruned = cc.prune_to_output(TEMPLATE, "9")
     check("MarkdownNote 被剔除", "10" not in pruned, str(sorted(pruned)))

@@ -648,6 +648,27 @@ def _models_dir() -> str:
     )
 
 
+# 约定文件名。检查（envcheck.py）与推理共用这两个名字，改这里就两边一起变——
+# 两处各写一份会表现为「环境检查说有文件、跑起来说找不到」。
+TORIIGATE_MODEL_NAME = "ToriiGate-0.5_Q5_K_L.gguf"
+TORIIGATE_MMPROJ_NAME = "mmproj_BF16.gguf"
+
+
+def model_paths() -> tuple[str, str]:
+    """本地重新描述要用的两个 gguf 路径：(模型权重, mmproj)。
+
+    环境变量逐个优先、缺一个就单独回退到 models/LLM/ 下的约定名。抽成函数是因为
+    环境检查需要和推理看到**同一份路径推导**：检查在 envcheck.py 里自己拼一遍，
+    会让「检查说文件在、推理说找不到」这种最难查的症状有机会出现。
+    """
+    models_dir = _models_dir()
+    model_path = os.environ.get("RECAPTION_MODEL") or os.path.join(
+        models_dir, TORIIGATE_MODEL_NAME)
+    mmproj = os.environ.get("RECAPTION_MMPROJ") or os.path.join(
+        models_dir, TORIIGATE_MMPROJ_NAME)
+    return model_path, mmproj
+
+
 def _caption_local(prompt: str, image_path: str) -> str:
     """本地 ToriiGate：惰性加载 llama_cpp（import 时打 4 行横幅），跑一次补全。"""
     # Imported lazily: llama_cpp prints 4 banner lines to stdout on import, and the
@@ -655,12 +676,7 @@ def _caption_local(prompt: str, image_path: str) -> str:
     from llama_cpp import Llama
     from llama_cpp.llama_chat_format import Qwen35ChatHandler
 
-    model_path = os.environ.get("RECAPTION_MODEL")
-    mmproj = os.environ.get("RECAPTION_MMPROJ")
-    if not model_path or not mmproj:
-        models_dir = _models_dir()
-        model_path = model_path or os.path.join(models_dir, "ToriiGate-0.5_Q5_K_L.gguf")
-        mmproj = mmproj or os.path.join(models_dir, "mmproj_BF16.gguf")
+    model_path, mmproj = model_paths()
 
     try:
         handler = Qwen35ChatHandler(clip_model_path=mmproj, verbose=False,

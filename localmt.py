@@ -443,6 +443,27 @@ class LocalMT:
             if not self._alive():
                 self._start()
 
+    def quick_status(self) -> dict:
+        """Non-blocking snapshot for the environment panel. Never starts the worker.
+
+        Loading and translating hold the same lock. A busy snapshot says so instead of
+        waiting behind a multi-minute request, and deliberately skips memory probes.
+        """
+        if not self._lock.acquire(blocking=False):
+            return {"loaded": None, "busy": True, "unload_in_seconds": None}
+        try:
+            alive = self._alive()
+            now = time.time()
+            idle = (now - self._last_used) if alive and self._last_used else 0.0
+            return {
+                "loaded": alive,
+                "busy": False,
+                "unload_in_seconds": (round(max(0.0, self.idle_timeout - idle), 1)
+                                      if alive else None),
+            }
+        finally:
+            self._lock.release()
+
     def status(self) -> dict:
         """Describe the worker. Must not start it."""
         with self._lock:
@@ -479,5 +500,5 @@ class LocalMT:
                                    if alive and self._loaded_at else 0.0),
                 "last_error": self._last_error,
                 "free_vram_gb": (lambda v: round(v, 2) if v is not None else None)(
-                    probe_free_vram_gb()),
+                    free_gb),
             }

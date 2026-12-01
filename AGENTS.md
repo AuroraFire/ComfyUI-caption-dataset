@@ -61,6 +61,7 @@ ComfyUI-caption-dataset/
 | `favorites.py` | 219 | 跨数据集收藏夹存取（含中文释义） | 低：文本快照，不碰数据集路径 |
 | `datasets.py` | 642 | 图片增删改名 + `index.tsv` 同步 | **高**：会搬动用户文件；见 §5.19 |
 | `reviewed.py` | 105 | 人工审阅标记存取（`.caption_reviewed.json`） | 低：新文件，不碰字幕与图片；见 §5.22 |
+| `envcheck.py` | 190 | 环境检查：模型文件、模板、配置启用与运行状态的**只读**报告 | 低：只 stat + 读 4 字节 + 解析 JSON + 读运行快照；见 §5.25 |
 | `editor/core.js` | 513 | **纯逻辑**：切句/拼接、tag 切分、词区间、替换、查找匹配、路径压缩、收藏键、设置改动判据 | 低：无 DOM、不读 state |
 | `editor/app-core.js` | 1811 | 基础设施（`API`/`state`/`toast`/撤销/配置/文件列表/选文件）+ **事件绑定** + **启动** | 高：所有功能都挂在它上面 |
 | `editor/app-editor.js` | 1354 | 逐句编辑：渲染、悬浮放大镜、选词、替换弹窗、原文模式、翻译、保存、查找替换 | 高 |
@@ -68,6 +69,7 @@ ComfyUI-caption-dataset/
 | `editor/app-fav.js` | 449 | 词汇收藏夹（双语释义、两处列表共用渲染） | 低 |
 | `editor/app-history.js` | 474 | 版本历史时间线 + 跨文件改动总览 | 中 |
 | `editor/app-images.js` | 551 | 图片管理（上传/删/改名）、重新描述、资源管理器、目录浏览、定位到列表、审阅标记 | 中 |
+| `editor/app-env.js` | 191 | 环境检查面板渲染与目录定位（只画，不判定） | 低：状态全由服务端给 |
 | `editor/style.css` | 1795 | 样式 | 中：见 §6 的按钮尺寸陷阱 |
 | `editor/index.html` | 717 | 编辑器结构 | 中：id 被 app-*.js 大量引用 |
 | `editor/manage.js` | 483 | 译文管理页 | 低 |
@@ -181,8 +183,8 @@ node custom_nodes/ComfyUI-caption-dataset/tests/test_editor_frontend.js
 
 - **`-I` 是必须的**：隔离模式，避免 `sys.path` 里混进别的东西。
 - **必须用 ComfyUI 的 `.venv`**，不是系统 Python。`nodes.py` / `routes.py` 依赖 `torch`。
-- **十三套全绿才算改完**（11 套 Python + 1 套前端 + 1 套全局符号检查）。其中 9 套不需要 torch，
-  系统 Python 也能跑——`docs/RELEASING.md` 的 CI 示例靠这个。
+- **十五套全绿才算改完**（13 套 Python + 1 套前端 + 1 套全局符号检查）。其中 12 套不需要 torch，
+  系统 Python 也能跑（`--fast` 实测：12 通过 / 3 跳过）——`docs/RELEASING.md` 的 CI 示例靠这个。
 - 每个测试里 `HERE` 是 `tests/`（临时文件写这里），`PKG` 是包根（源码在这里）。
   新增测试要照抄这两行，别把源码路径写成 `HERE/xxx.py`。
 - `test_nodes.py` 自己生成测试图片，无外部依赖。
@@ -816,6 +818,82 @@ API 重新描述过完整清洗链，保证三个来源的描述风格一致。
 原来是无条件 `await saveSettings(); await saveRecaptionPrompts();`，
 于是配置保存失败时界面同时弹红「保存失败：模板文件不存在」和绿「提示词已保存」，
 用户没法判断到底成没成。现在 `saveSettings()` 返回布尔，失败就不存提示词。
+
+---
+
+### 5.25 环境检查：文件、配置、运行三条轴分开
+
+实现在 `envcheck.py`，接口 `GET /caption-editor/api/env/check`，面板在设置 › 状态 › 环境检查。
+行为契约见 `openspec/specs/environment-check/`。
+
+**① 只读：不加载模型、不联网、不写盘、不占显存。** 检查只做五件事：`stat` 拿体积、
+读前 4 字节判 GGUF 魔数、解析模板 JSON、比对配置里的启用状态、读取已有子进程与
+执行锁的快照。因此它可以被点任意多次，也不产生费用。**不要为了"更准"加一次试加载**
+——那是 5 GB 的显存与十几秒等待，换来的信息（能不能真跑起来）静态检查本来也给不出。
+运行状态由所有者提供：翻译直接读已有 `_localmt.quick_status()`，**不能调
+`_get_localmt()`**——配置变化时它会卸载旧子进程，检查不能因此产生副作用。
+
+**② 路径只从服务端配置推导，接口不接受任何参数。** 三条路径分别来自
+`routes._localmt_model()`、`recaption.model_paths()`、`routes._comfy_wash_template()`。
+`test_routes.py` 有一条断言专门对比「带 path 参数」与「不带」的响应必须完全相同——
+这是防「接口被用来探测任意路径」，与 `api_reveal` 的白名单是同一条思路（§5.4）。
+
+**③ 模型路径知识只在 `recaption.model_paths()` 一处。** 它原来是 `_caption_local()`
+里的内联代码，抽出来是为了让检查与推理看到同一份推导。两处各写一份的典型症状是
+「检查说有文件、跑起来说找不到」——最难查的一类，因为两边各自看起来都对。
+`TORIIGATE_MODEL_NAME` / `TORIIGATE_MMPROJ_NAME` 两个常量也在这里，改名字要一起改。
+
+**④ 模板校验必须复用 `comfy_client.load_template()` 与 `resolve_slots()`。**
+四类错误（不存在 / 不是 JSON / 画布存档 / 缺 class_type）的文案都经过真机验证（§5.24 ②③）。
+在 `envcheck` 里重写一份必然漂移，更糟的是会出现「检查通过但运行时失败」。
+`ComfyError` 的 message 直接放进 `fix`，`detail` 只写一句短结论。
+
+**⑤ 不再有 `unused`：文件状态与配置启用是两条轴。** `status` 只用
+`ok` / `warn` / `fail` 描述磁盘事实，`enabled` 单独表达当前配置是否启用。
+停用项仍如实显示「文件正常」或「文件缺失」，但**不计入 `summary.fail` / `warn`，
+也不影响 `healthy`**。绝不能把「配置停用」「按需未加载」「已经成功用过」都写成
+「未使用」——本地翻译有 120 秒空闲卸载，重新描述是一次性子进程，它们不常驻是正常语义。
+
+**⑥ 运行状态只由对象所有者提供。** 翻译的 `loaded` 与 `unload_in_seconds` 来自
+`LocalMT.quick_status()`：它用非阻塞 `acquire(False)`，锁忙就返回「加载或翻译中」，
+绝不等待完整推理，也不做任何显存探测。重新描述与工作流虽然共用 `_recaption_lock`，
+但必须由 `_inference_task` 区分持锁任务；**锁忙不等于两项都在运行**，API 重新描述
+也不能点亮本地模型或工作流。重新描述在选定本次执行后端后写入 `recaption_local` /
+`recaption_api`，**运行中切换配置不改变这次任务的归属**。运行状态不影响文件检测与汇总。
+配置停用后仍存活的翻译
+进程必须继续显示已加载与倒计时，不能把它藏成按需运行。检查不创建实例、不启动或
+卸载模型；配置路径已变但尚未发起翻译时，旧实例的驻留状态不属于新配置。
+
+**⑦ 每项独立失败，`run_check` 从不抛异常。** 检查是报告不是断言：一项意外出错
+（路径里有非法字符、字段类型不对）只让那一项变 `fail`，其余项的结论仍有价值。
+整份面板显示「读取失败」等于把已知信息也一起丢了。
+
+**⑧ 检查结论不阻断任何既有功能。** 有 `fail` 时保存配置照样成功、引擎照样能切、
+编辑器照样能打开。它也不参与 `settingsDirtyFields`——不修改任何可保存字段，
+纳入会让「打开设置立刻关窗」误报有改动。
+
+**⑨ 体积只报 `warn`，文件头才报 `fail`。** 阈值是宽松下限（抓残文件与占位文件），
+不同量化档会落在阈值附近，所以不能当硬判据。`MIN_BYTES` 集中成一个字典。
+
+**⑩ 目录定位是固定 ID 白名单，不是通用 reveal。** `POST /api/env/reveal` 只收
+条目 `id`，由服务端重算路径并打开父目录；浏览器带的 `path` 一律忽略。
+未知 ID 400、目录缺失 404、打开失败 500。不能接受任意路径，也不能复用数据集
+`api_reveal` 的白名单——这里打开的是模型目录，不是数据集目录。
+
+**⑪ 顺带修掉的一个 bug（2026-11-29）**：`comfy_client.resolve_slots()` 原来写的是
+
+```python
+try:
+    out_id, _ = _pick_one(data, OUTPUT_CLASSES, "保存")
+except ComfyError:
+    out_id, _ = _pick_one(data, OUTPUT_FALLBACK_CLASSES, "输出")
+```
+
+`except` 把「有多个保存节点」的歧义错误一起吞掉了，转去查 PreviewImage，于是用户
+看到「找不到输出节点（期望类型：PreviewImage）」——与事实相反（他有两个保存节点）。
+违反 `openspec/specs/comfy-workflow-invocation/spec.md` 的「同类多个 MUST 拒绝并说明歧义」。
+改成先 `any(find_nodes(...))` 数个数再决定回退。**教训**：用 `except` 做「没有就试下一个」
+时，要确认被吞掉的只有「没有」这一种，不是「没有 + 有多个」。
 
 ## 6. 前端陷阱（都实际踩过）
 

@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "target": "es2022",
+    "lib": ["es2022", "dom"]
+  },
+  "include": ["editor/*.js"],
+  "exclude": ["editor/manage.js", "editor/vendor"]
+}

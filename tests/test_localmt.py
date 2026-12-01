@@ -268,6 +268,58 @@ check("默认空闲时长 120s", lm.DEFAULT_IDLE_TIMEOUT == 120.0)
 check("默认空闲时长可覆盖",
       lm.LocalMT("x", idle_timeout=45).idle_timeout == 45.0)
 
+# 环境检查的快照必须不等待推理锁，也不做任何显存探测。
+import threading
+import time
+
+engine = lm.LocalMT(os.path.join(HERE, "nope.gguf"))
+real_memory = lm._proc_memory_mb
+real_free = lm.probe_free_vram_gb
+real_used = lm.probe_used_vram_gb
+probe_calls = []
+lm._proc_memory_mb = lambda pid: probe_calls.append("process") or (1.0, None)
+lm.probe_free_vram_gb = lambda: probe_calls.append("free") or 1.0
+lm.probe_used_vram_gb = lambda: probe_calls.append("used") or 2.0
+try:
+    class FakeProc:
+        pid = 123
+        def poll(self): return None
+
+    engine._proc = FakeProc()
+    engine._last_used = time.time()
+    light = engine.quick_status()
+    check("已加载时 quick_status 也不探测显存", probe_calls == [], str(probe_calls))
+    check("quick_status 报告已加载", light["loaded"] is True, str(light))
+    check("quick_status 带卸载倒计时", light["unload_in_seconds"] is not None, str(light))
+
+    default = engine.status()
+    check("默认状态仍探测显存", probe_calls == ["process", "free", "used"],
+          str(probe_calls))
+
+    probe_calls.clear()
+    acquired = threading.Event()
+    release = threading.Event()
+    def hold_lock():
+        with engine._lock:
+            acquired.set()
+            release.wait(2)
+    holder = threading.Thread(target=hold_lock)
+    holder.start()
+    acquired.wait(1)
+    started = time.monotonic()
+    busy = engine.quick_status()
+    elapsed = time.monotonic() - started
+    release.set()
+    holder.join()
+    check("锁忙时 quick_status 立即返回", busy.get("busy") is True, str(busy))
+    check("锁忙时不伪造已加载", busy.get("loaded") is None, str(busy))
+    check("锁忙等待小于 0.1 秒", elapsed < 0.1, f"{elapsed:.3f}s")
+finally:
+    engine._proc = None
+    lm._proc_memory_mb = real_memory
+    lm.probe_free_vram_gb = real_free
+    lm.probe_used_vram_gb = real_used
+
 
 print("\n" + "=" * 68)
 if FAILED:

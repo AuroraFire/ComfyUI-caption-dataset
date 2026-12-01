@@ -24,11 +24,14 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import asynccontextmanager
 
 from aiohttp import web
 
 from . import translate as tr
 from . import tagdict as td
+from . import comfy_client as cc
+from . import recaption as rc
 from . import history as hist
 from . import difftext as dt
 from . import favorites as fav
@@ -412,6 +415,50 @@ async def api_config(request):
         **_openai_public(cfg),
         **_comfy_public(cfg),
     })
+
+
+def _env_paths(cfg: dict) -> dict:
+    """环境检查与目录定位共用的固定目标，路径知识仍只在既有推导函数里。"""
+    model, mmproj = rc.model_paths()
+    return {
+        "localmt_model": _localmt_model(cfg),
+        "recaption_model": model,
+        "recaption_mmproj": mmproj,
+        "wash_template": _comfy_wash_template(cfg) or cc.BUILTIN_TEMPLATE,
+    }
+
+
+async def api_env_check(request):
+    """环境检查：本地模型文件与工作流模板是否就位、格式对不对。**只读。**
+
+    不接收任何参数。每一次被检查的路径都由本机配置推导（`_localmt_model` /
+    `recaption.model_paths` / `_comfy_wash_template`），所以：
+
+    - 请求里带来的 root / path / template 全被忽略，接口不能被用来探测任意路径；
+    - 改了配置再查就跟着变，不会出现「检查用旧路径、执行用新路径」。
+
+    检查本身不加载模型、不发网络请求、不写盘、不占显存（见 envcheck 模块文档），
+    所以可以被任意重复调用。结论不做缓存：十几次 stat 加两次小 JSON 解析，
+    缓存带来的失效问题比它省下的时间更贵。
+    """
+    from . import envcheck as ec
+
+    cfg = _load_config()
+    paths = _env_paths(cfg)
+    # 直接读已有实例：_get_localmt() 在配置变化时会卸载旧子进程，检查不能有副作用。
+    # 配置已改成另一个模型、但还没发起翻译时，旧实例的驻留状态不属于新配置。
+    lm = _localmt if _localmt and _localmt.model_path == paths["localmt_model"] else None
+    return web.json_response(ec.run_check(
+        localmt_model=paths["localmt_model"],
+        template_path=_comfy_wash_template(cfg),
+        # 「当前是否启用」也在这里算好：envcheck 不认识配置字段与合法值集合，
+        # 归一化规则只留在 routes 一处（与 GET /api/config 用的是同一组函数）。
+        localmt_enabled=_translate_engine(cfg) == "local",
+        local_recaption_enabled=_recaption_backend(cfg) == "local",
+        localmt_status=lm.quick_status() if lm else None,
+        local_recaption_running=_inference_task == "recaption_local",
+        wash_running=_inference_task == "wash",
+    ))
 
 
 # --------------------------------------------------------------------------- #
@@ -1802,26 +1849,59 @@ async def api_reveal(request):
             _safe_join(target, os.path.basename(stem))
             target = picked
 
+    _open_path(target, select=bool(stem))
+    return web.json_response({"ok": True, "path": target, "selected": bool(stem)})
+
+
+def _open_path(target: str, *, select: bool = False) -> None:
+    """打开目录，或选中一个文件。平台差异只在这一处。"""
     try:
         if sys.platform == "win32":
             # explorer 选中文件用 /select,；打开目录直接给路径。
             # 注意它常常返回非 0 退出码，所以不检查 returncode。
-            args = ["explorer", f"/select,{target}"] if stem else ["explorer", target]
+            args = ["explorer", f"/select,{target}"] if select else ["explorer", target]
             subprocess.Popen(args, close_fds=True)
         elif sys.platform == "darwin":
-            subprocess.Popen(["open", "-R", target] if stem else ["open", target],
+            subprocess.Popen(["open", "-R", target] if select else ["open", target],
                              close_fds=True)
         else:
-            subprocess.Popen(["xdg-open", os.path.dirname(target) if stem else target],
+            subprocess.Popen(["xdg-open", os.path.dirname(target) if select else target],
                              close_fds=True)
     except OSError as e:
         raise web.HTTPInternalServerError(text=f"打开资源管理器失败: {e}") from e
 
-    return web.json_response({"ok": True, "path": target, "selected": bool(stem)})
+
+async def api_env_reveal(request):
+    """打开环境检查条目所在目录。只接受固定 ID，不接受客户端路径。"""
+    body = await request.json()
+    item_id = str(body.get("id") or "").strip()
+    paths = _env_paths(_load_config())
+    if item_id not in paths:
+        raise web.HTTPBadRequest(text="未知的环境检查条目")
+
+    target = os.path.dirname(os.path.abspath(paths[item_id]))
+    if not os.path.isdir(target):
+        raise web.HTTPNotFound(text=f"目录不存在: {target}")
+
+    _open_path(target)
+    return web.json_response({"ok": True, "path": target})
 
 
 RECAPTION_TIMEOUT = DEFAULT_RECAPTION_TIMEOUT
 _recaption_lock = asyncio.Lock()
+_inference_task = ""
+
+
+@asynccontextmanager
+async def _inference_task_scope(kind: str):
+    """Name the lock holder so read-only panels never confuse API recaption with a local job."""
+    global _inference_task
+    async with _recaption_lock:
+        _inference_task = kind
+        try:
+            yield
+        finally:
+            _inference_task = ""
 
 
 async def _release_localmt_for_recaption() -> bool:
@@ -1922,28 +2002,34 @@ async def api_recaption(request):
     if _recaption_lock.locked():
         return web.json_response({"ok": False, "error": "已有一次重新描述在运行，请稍候"},
                                  status=409)
-    async with _recaption_lock:
-        # 两个模型在 8GB 卡上装不下（ToriiGate ~4.6GB + MT3 ~5.6GB > 7.96GB 上限）。
-        # 实测不卸载也不会崩——Windows WDDM 会把 MT3 的权重换页到系统内存，
-        # 重写照样成功、MT3 之后也能用。但那是环境行为，不是契约：
-        # 独占显存模式会直接 OOM，而 recaption.py 的 except 会把它吞成一句
-        # 看不出原因的 "recaption failed: ..."。所以主动腾地方。
-        #
-        # 卸载放在锁内：并发到达的第二个重写请求已被上面的 409 拦下，
-        # 这里不会出现两次卸载。
-        backend = _recaption_backend(_load_config())
-        if backend == "api":
-            # API 推理在服务端，不占本机显存：没有理由卸载用户的本地翻译模型。
-            st = _openai_settings(_load_config())
-            missing = "、".join(st["missing_common"] + st["missing_recaption"])
-            if missing:
-                raise web.HTTPInternalServerError(
-                    text=f"API 重新描述未配置：缺少{missing}（在设置里填写）")
-            freed = False
-        else:
-            freed = await _release_localmt_for_recaption()
-        text = await asyncio.to_thread(_run_recaption_subprocess, image_path, mode,
-                                       backend, _load_config())
+    async with _inference_task_scope("recaption"):
+        return await _run_recaption_task(image_path, mode)
+
+
+async def _run_recaption_task(image_path, mode):
+    global _inference_task
+    # 两个模型在 8GB 卡上装不下（ToriiGate ~4.6GB + MT3 ~5.6GB > 7.96GB 上限）。
+    # 实测不卸载也不会崩——Windows WDDM 会把 MT3 的权重换页到系统内存，
+    # 重写照样成功、MT3 之后也能用。但那是环境行为，不是契约：
+    # 独占显存模式会直接 OOM，而 recaption.py 的 except 会把它吞成一句
+    # 看不出原因的 "recaption failed: ..."。所以主动腾地方。
+    #
+    # 卸载放在锁内：并发到达的第二个重写请求已被上面的 409 拦下，
+    # 这里不会出现两次卸载。
+    backend = _recaption_backend(_load_config())
+    _inference_task = "recaption_api" if backend == "api" else "recaption_local"
+    if backend == "api":
+        # API 推理在服务端，不占本机显存：没有理由卸载用户的本地翻译模型。
+        st = _openai_settings(_load_config())
+        missing = "、".join(st["missing_common"] + st["missing_recaption"])
+        if missing:
+            raise web.HTTPInternalServerError(
+                text=f"API 重新描述未配置：缺少{missing}（在设置里填写）")
+        freed = False
+    else:
+        freed = await _release_localmt_for_recaption()
+    text = await asyncio.to_thread(_run_recaption_subprocess, image_path, mode,
+                                   backend, _load_config())
 
     return web.json_response({"ok": True, "text": text,
                               "released_localmt": freed})
@@ -2057,7 +2143,7 @@ async def api_wash_run(request):
     except cc.ComfyError as e:
         return web.json_response({"ok": False, "error": str(e)}, status=502)
 
-    async with _recaption_lock:
+    async with _inference_task_scope("wash"):
         # 去水印在 ComfyUI 里跑、ToriiGate 在自己的子进程里跑，争的是同一块显卡。
         # 放进同一把锁是正确语义，也顺带让并发变明确的 409。
         freed = await _release_localmt_for_recaption()
@@ -2657,6 +2743,9 @@ ROUTES = [
     ("GET", "/caption-editor/web/{name:.+}", static),
     ("GET", "/caption-editor/api/config", api_config),
     ("POST", "/caption-editor/api/config", api_save_config),
+    # 环境检查：只读、无参数，路径全部来自本机配置（见 api_env_check）
+    ("GET", "/caption-editor/api/env/check", api_env_check),
+    ("POST", "/caption-editor/api/env/reveal", api_env_reveal),
     ("GET", "/caption-editor/api/tags/search", api_tags_search),
     ("GET", "/caption-editor/api/tags/lookup", api_tags_lookup),
     ("GET", "/caption-editor/api/tags/info", api_tags_info),

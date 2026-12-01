@@ -1691,6 +1691,10 @@ function bindEvents() {
   wireSettingsNav();
   wireEngineSeg();
   wireRecaptionBackendSeg();
+  // 环境检查面板：按钮 + 首次切入时自动跑一次（实现在 app-env.js）。
+  // 刻意不参与 settingsDirtyFields —— 它不修改任何可保存字段，纳入会让
+  // 「打开设置立刻关窗」误报有改动。
+  wireEnvPanel();
 
   document.getElementById('btnBrowse').onclick = () => {
     const start = document.getElementById('rootInput').value.trim();

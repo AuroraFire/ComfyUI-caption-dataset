@@ -1,0 +1,197 @@
+"""环境检查：本地模型文件、工作流模板与当前运行状态。
+
+这个模块**只读**：`stat` 文件、读前 4 字节、解析 json、读取调用方给的运行快照。
+不加载推理模型、不发网络请求、不写盘、不碰显存。
+
+路径与启用状态由 `routes` 按既有规则解析后传入；运行快照也由对象的所有者提供。
+本模块不认识配置字段，也不拥有任何模型生命周期。
+
+文件检测与配置启用是两条独立的轴：停用的功能仍如实报告磁盘状态，但不计入当前
+配置的问题汇总。运行状态只是快照，不影响文件检测或汇总。
+"""
+
+from __future__ import annotations
+
+import os
+
+from . import comfy_client as cc
+from . import recaption as rc
+
+STATUS_OK = "ok"
+STATUS_WARN = "warn"
+STATUS_FAIL = "fail"
+
+GGUF_MAGIC = b"GGUF"
+
+# 体积下限（字节）。取的是「这个模型最薄的量化档也不应该低于」的宽松值 ——
+# 目的是抓「下到一半的残文件」与「Git LFS 指针、网页占位文件」这类情况，
+# 不是精确判断量化档。**体积问题只报警告**，硬判据是文件头。
+MIN_BYTES = {
+    "localmt": 1 << 30,        # 1 GiB。Hy-MT3-7B 最薄的量化也在 4 GiB 量级
+    "torii": 256 << 20,        # 256 MiB。ToriiGate-0.5 的 Q5_K_L 约 3.6 GiB
+    "mmproj": 64 << 20,        # 64 MiB。BF16 mmproj 约 644 MiB
+}
+
+
+def _human_size(n: int) -> str:
+    """给用户看的体积。用 GB 而不是 GiB —— 训练集里的人说的是 GB。"""
+    if n >= 1 << 30:
+        return f"{n / (1 << 30):.1f} GB"
+    return f"{n / (1 << 20):.0f} MB"
+
+
+def _item(item_id: str, name: str, group: str, status: str,
+          detail: str, path: str = "", fix: str = "", *, enabled: bool = True,
+          runtime: dict | None = None) -> dict:
+    """一条检查结论。`fix` 只在启用项需要动手时才给。"""
+    return {"id": item_id, "name": name, "group": group, "status": status,
+            "detail": detail, "path": path, "fix": fix, "enabled": enabled,
+            "runtime": runtime or {"state": "on_demand", "label": "按需运行"}}
+
+
+def _check_model(item_id: str, name: str, group: str, path: str, min_bytes: int,
+                 *, enabled: bool, runtime: dict, fix_hint: str) -> dict:
+    """一个 gguf 文件的四步判定：存在 → 可读 → 魔数 → 体积。"""
+    suffix = "" if enabled else " · 当前配置未启用"
+
+    if not path:
+        return _item(item_id, name, group, STATUS_FAIL,
+                     ("配置里没有路径" if enabled else "未配置路径") + suffix, path,
+                     fix_hint if enabled else "", enabled=enabled, runtime=runtime)
+
+    if not os.path.isfile(path):
+        return _item(item_id, name, group, STATUS_FAIL, "文件不存在" + suffix, path,
+                     fix_hint if enabled else "", enabled=enabled, runtime=runtime)
+
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            head = f.read(4)
+    except OSError as e:
+        return _item(item_id, name, group, STATUS_FAIL,
+                     f"无法读取（{type(e).__name__}）{suffix}", path,
+                     fix_hint if enabled else "", enabled=enabled, runtime=runtime)
+
+    if head != GGUF_MAGIC:
+        fix = ("这个文件可能是下错的文件、或下载中断留下的残片。"
+               "重新下载完整的 .gguf 覆盖它。" + fix_hint)
+        return _item(item_id, name, group, STATUS_FAIL,
+                     f"不是 GGUF 文件（开头是 {head!r}）{suffix}", path,
+                     fix if enabled else "", enabled=enabled, runtime=runtime)
+
+    if size < min_bytes:
+        fix = ("文件头是对的，但体积远小于常规大小。"
+               "确认下载是否中断，必要时重新下载。")
+        return _item(item_id, name, group, STATUS_WARN,
+                     f"只有 {_human_size(size)}，可能没下载完整{suffix}", path,
+                     fix if enabled else "", enabled=enabled, runtime=runtime)
+
+    return _item(item_id, name, group, STATUS_OK,
+                 f"已找到 · {_human_size(size)}{suffix}", path,
+                 enabled=enabled, runtime=runtime)
+
+
+def _check_template(item_id: str, name: str, group: str, template_path: str,
+                    *, runtime: dict) -> dict:
+    """工作流模板：存在性 → JSON → API 格式 → 槽位，复用运行时校验。"""
+    custom = bool(template_path)
+    shown = template_path or cc.BUILTIN_TEMPLATE
+    kind = "自定义模板" if custom else "内置模板"
+
+    try:
+        data = cc.load_template(template_path or None)
+    except cc.ComfyError as e:
+        fix = str(e).replace(shown, "模板文件")
+        return _item(item_id, name, group, STATUS_FAIL,
+                     f"{kind}不可用", shown, fix, runtime=runtime)
+
+    try:
+        slots = cc.resolve_slots(data)
+    except cc.ComfyError as e:
+        return _item(item_id, name, group, STATUS_FAIL,
+                     f"{kind}槽位不完整", shown, str(e), runtime=runtime)
+
+    in_cls = data[slots["input"]].get("class_type", "?")
+    out_cls = data[slots["output"]].get("class_type", "?")
+    return _item(item_id, name, group, STATUS_OK,
+                 f"{kind} · {len(data)} 个节点 · {in_cls} → {out_cls}", shown,
+                 runtime=runtime)
+
+
+def _run_one(builder, *, item_id: str, name: str, group: str, path: str = "",
+             **kwargs) -> dict:
+    """跑一项检查，任何意外都变成这一项的 `fail`，不带倒整份结果。"""
+    try:
+        return builder(item_id, name, group, path, **kwargs)
+    except Exception as e:  # noqa: BLE001
+        return _item(item_id, name, group, STATUS_FAIL,
+                     f"检查本身出错（{type(e).__name__}: {e}）", path,
+                     enabled=kwargs.get("enabled", True),
+                     runtime=kwargs.get("runtime"))
+
+
+def run_check(*, localmt_model: str, template_path: str,
+              localmt_enabled: bool, local_recaption_enabled: bool,
+              localmt_status: dict | None, local_recaption_running: bool,
+              wash_running: bool) -> dict:
+    """跑一遍全部检查，返回可直接渲染的结构；从不抛异常。"""
+    model, mmproj = rc.model_paths()
+
+    if localmt_status and localmt_status.get("busy"):
+        localmt_runtime = {"state": "running", "label": "加载或翻译中"}
+    elif localmt_status and localmt_status.get("loaded"):
+        remaining = localmt_status.get("unload_in_seconds")
+        label = (f"已加载，{remaining:.0f} 秒后卸载" if remaining is not None
+                 else "已加载")
+        localmt_runtime = {"state": "loaded", "label": label}
+    else:
+        localmt_runtime = {"state": "on_demand", "label": "按需运行"}
+
+    recaption_runtime = ({"state": "running", "label": "运行中"}
+                         if local_recaption_running
+                         else {"state": "on_demand", "label": "按需运行"})
+    workflow_runtime = ({"state": "running", "label": "运行中"} if wash_running
+                        else {"state": "on_demand", "label": "按需运行"})
+
+    models = [
+        _run_one(_check_model, item_id="localmt_model", name="本地翻译模型",
+                 group="models", path=localmt_model,
+                 min_bytes=MIN_BYTES["localmt"], enabled=localmt_enabled,
+                 runtime=localmt_runtime,
+                 fix_hint="把 Hy-MT3 的 .gguf 放到 models/LLM/ 下，"
+                          "或在设置 › 翻译 › 引擎里把模型路径改到实际位置。"),
+        _run_one(_check_model, item_id="recaption_model",
+                 name="重新描述模型（ToriiGate）", group="models", path=model,
+                 min_bytes=MIN_BYTES["torii"], enabled=local_recaption_enabled,
+                 runtime=recaption_runtime,
+                 fix_hint="把 ToriiGate-0.5_Q5_K_L.gguf 放到 models/LLM/ 下，"
+                          "或用环境变量 RECAPTION_MODEL 指定路径。"),
+        _run_one(_check_model, item_id="recaption_mmproj",
+                 name="重新描述的视觉投影（mmproj）", group="models", path=mmproj,
+                 min_bytes=MIN_BYTES["mmproj"], enabled=local_recaption_enabled,
+                 runtime=recaption_runtime,
+                 fix_hint="把 mmproj_BF16.gguf 放到 models/LLM/ 下，"
+                          "或用环境变量 RECAPTION_MMPROJ 指定路径。"
+                          "它必须和模型权重来自同一次下载。"),
+    ]
+
+    workflows = [_run_one(_check_template, item_id="wash_template",
+                          name="工作流模板", group="workflows",
+                          path=template_path, runtime=workflow_runtime)]
+
+    groups = [
+        {"id": "models", "name": "模型文件", "items": models},
+        {"id": "workflows", "name": "工作流模板", "items": workflows},
+    ]
+
+    active = [it for g in groups for it in g["items"] if it["enabled"]]
+    summary = {
+        "ok": sum(it["status"] == STATUS_OK for it in active),
+        "warn": sum(it["status"] == STATUS_WARN for it in active),
+        "fail": sum(it["status"] == STATUS_FAIL for it in active),
+        "enabled": len(active),
+        "disabled": sum(not it["enabled"] for g in groups for it in g["items"]),
+        "total": sum(len(g["items"]) for g in groups),
+        "healthy": all(it["status"] == STATUS_OK for it in active),
+    }
+    return {"groups": groups, "summary": summary}

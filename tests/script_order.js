@@ -30,6 +30,7 @@ const SCRIPTS = [
   'app-fav.js',
   'app-history.js',
   'app-images.js',
+  'app-env.js',
   'app-core.js',
 ];
 

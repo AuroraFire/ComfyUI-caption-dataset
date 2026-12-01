@@ -115,6 +115,41 @@ try:
     except ValueError as e:
         check("非法模式抛 ValueError", True, str(e))
 
+    print("\n5b. model_paths 路径推导")
+    # 环境检查（envcheck.py）与推理共用这一处推导。两份各写一份会让
+    # 「检查说有文件、跑起来说找不到」这种症状有机会出现，所以这条要守。
+    saved_model = os.environ.pop("RECAPTION_MODEL", None)
+    saved_mmproj = os.environ.pop("RECAPTION_MMPROJ", None)
+    try:
+        models_dir = rec._models_dir()
+        m, p = rec.model_paths()
+        check("两个环境变量都缺时用 models/LLM 约定名",
+              m == os.path.join(models_dir, rec.TORIIGATE_MODEL_NAME)
+              and p == os.path.join(models_dir, rec.TORIIGATE_MMPROJ_NAME),
+              f"{m} | {p}")
+
+        os.environ["RECAPTION_MODEL"] = r"D:\x\custom.gguf"
+        os.environ["RECAPTION_MMPROJ"] = r"D:\x\custom_mmproj.gguf"
+        m, p = rec.model_paths()
+        check("环境变量齐全时原样返回",
+              m == r"D:\x\custom.gguf" and p == r"D:\x\custom_mmproj.gguf",
+              f"{m} | {p}")
+
+        # 只设一个：另一个单独回退默认，不是两个一起回退
+        os.environ.pop("RECAPTION_MMPROJ", None)
+        m, p = rec.model_paths()
+        check("只设模型时 mmproj 单独回退默认",
+              m == r"D:\x\custom.gguf"
+              and p == os.path.join(models_dir, rec.TORIIGATE_MMPROJ_NAME),
+              f"{m} | {p}")
+    finally:
+        for k, v in (("RECAPTION_MODEL", saved_model),
+                     ("RECAPTION_MMPROJ", saved_mmproj)):
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
     print("\n6. 清洗链（与 ComfyUI-caption-clean 对齐）")
     # 提示词管不住模型：ToriiGate 会以 "The image features..." 开头、命名泄漏、
     # 塞评价句。清洗链 process() 就是 workflow 里 CaptionClean 的那半部分。
