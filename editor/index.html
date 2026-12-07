@@ -567,6 +567,19 @@
                 </select>
               </div>
             </div>
+
+            <!-- 索引状态与显式重建。词库更新后索引会过期，重建走后台线程（分钟级），
+                 所以这里只显示状态 + 触发，不等待。状态行是唯一能自证「到底生效了没有」的地方。 -->
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">索引状态</p>
+                <p class="settings-row-desc" id="semanticIndexState">未启用</p>
+              </div>
+              <div class="settings-row-ctl">
+                <button type="button" class="btn btn-sm btn-outline-secondary"
+                        id="btnSemanticRebuild">重建索引</button>
+              </div>
+            </div>
           </div>
 
           <!-- 重新描述：后端 + 提示词 -->

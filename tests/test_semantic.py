@@ -281,6 +281,211 @@ def test_search(tmp):
 
 
 # --------------------------------------------------------------------------- #
+# 4. 增量重建
+# --------------------------------------------------------------------------- #
+
+def test_incremental(tmp):
+    print("\n4. 增量重建：只重嵌变化的条目")
+    srv = FakeOllama()
+    # 统计 embed 实际收到的文本总量
+    orig_do_post = None
+    seen = {"n": 0}
+    real_embed = semantic.embed
+
+    def counting_embed(texts, **kw):
+        seen["n"] += len(texts)
+        return real_embed(texts, **kw)
+
+    semantic.embed = counting_embed
+    try:
+        data_dir = os.path.join(tmp, "incr_data")
+        runtime_dir = os.path.join(tmp, "incr_rt")
+        rows = [(f"tag_{i}", f"中文{i}") for i in range(100)]
+        _write_zh_csv(data_dir, rows)
+
+        seen["n"] = 0
+        res = semantic.build_index(data_dir=data_dir, runtime_dir=runtime_dir,
+                                   model="m", base_url=srv.base_url, num_gpu=0)
+        check("首次全量嵌入 100 条", seen["n"] == 100, str(seen["n"]))
+        check("首次 reused=0", res["reused"] == 0, str(res))
+
+        # 导入 numpy 检查 hashes 列
+        import numpy as np
+        with np.load(os.path.join(runtime_dir, semantic.INDEX_FILENAME),
+                     allow_pickle=True) as z:
+            hs = [str(x) for x in z["hashes"]]
+            old_vecs = np.asarray(z["vectors"], dtype=np.float32)
+        check("npz 含 hashes 列", len(hs) == 100, str(len(hs)))
+
+        # 改 1 行 + 加 1 条
+        import time as _t
+        _t.sleep(0.01)
+        rows2 = list(rows)
+        rows2[50] = ("tag_50", "改过的释义")
+        rows2.append(("brand_new", "全新的"))
+        _write_zh_csv(data_dir, rows2)
+
+        seen["n"] = 0
+        res = semantic.build_index(data_dir=data_dir, runtime_dir=runtime_dir,
+                                   model="m", base_url=srv.base_url, num_gpu=0)
+        check("增量只嵌 2 条（不是 101 条）", seen["n"] == 2, str(seen["n"]))
+        check("增量 reused=99", res["reused"] == 99, str(res))
+        check("增量后条目数 = 101", res["count"] == 101, str(res["count"]))
+
+        # 未变化的行向量逐位不变；变化的行向量变了
+        with np.load(os.path.join(runtime_dir, semantic.INDEX_FILENAME),
+                     allow_pickle=True) as z:
+            new_names = [str(x) for x in z["names"]]
+            new_vecs = np.asarray(z["vectors"], dtype=np.float32)
+        old_by_name = {f"tag_{i}": old_vecs[i] for i in range(100)}
+        same = [i for i in range(100) if i != 50 and
+                np.array_equal(new_vecs[new_names.index(f"tag_{i}")],
+                               old_by_name[f"tag_{i}"])]
+        check("未变化行向量逐位相同", len(same) == 99, f"{len(same)}/99")
+        check("变化行向量确实变了",
+              not np.array_equal(new_vecs[new_names.index("tag_50")],
+                                 old_by_name["tag_50"]))
+
+        # 换模型 → 全量（不复用，向量空间不同）
+        seen["n"] = 0
+        res = semantic.build_index(data_dir=data_dir, runtime_dir=runtime_dir,
+                                   model="other", base_url=srv.base_url, num_gpu=0)
+        check("换模型后全量重嵌 101 条", seen["n"] == 101, str(seen["n"]))
+        check("换模型后 reused=0", res["reused"] == 0, str(res))
+    finally:
+        semantic.embed = real_embed
+        srv.stop()
+
+
+def test_legacy_index(tmp):
+    print("\n5. 旧版索引（无 hashes 列）视为缺失")
+    import numpy as np
+    runtime_dir = os.path.join(tmp, "legacy_rt")
+    data_dir = os.path.join(tmp, "legacy_data")
+    _write_zh_csv(data_dir, [("a", "甲"), ("b", "乙")])
+    os.makedirs(runtime_dir, exist_ok=True)
+    arr = np.zeros((2, 4), dtype=np.float32)
+    np.savez_compressed(
+        os.path.join(runtime_dir, semantic.INDEX_FILENAME),
+        vectors=arr,
+        names=np.asarray(["a", "b"], dtype=object),
+        zh=np.asarray(["甲", "乙"], dtype=object),
+        model=np.asarray("m"),
+        dim=np.asarray(4, dtype=np.int64),
+        csv_mtime=np.asarray(1, dtype=np.int64),
+        csv_size=np.asarray(2, dtype=np.int64),
+    )
+    st = semantic.index_status(data_dir=data_dir, runtime_dir=runtime_dir,
+                               model="m")
+    check("缺 hashes 列的索引判为 missing", st["state"] == "missing", str(st))
+
+
+# --------------------------------------------------------------------------- #
+# 6. 后台构建：不阻塞、单飞、状态可查
+# --------------------------------------------------------------------------- #
+
+def test_background_build(tmp):
+    print("\n6. 后台构建不阻塞检索")
+    import time as _t
+
+    srv = FakeOllama()
+    data_dir = os.path.join(tmp, "bg_data")
+    runtime_dir = os.path.join(tmp, "bg_rt")
+    _write_zh_csv(data_dir, [(f"tag_{i}", f"中文{i}") for i in range(64)])
+
+    # 让 build_index 变慢：包一层带 sleep 的 embed
+    real_embed = semantic.embed
+
+    def slow_embed(texts, **kw):
+        _t.sleep(0.5)
+        return real_embed(texts, **kw)
+
+    try:
+        # 清空缓存（前面测试可能留下别的索引）
+        semantic._CACHE = semantic._IndexCache()
+
+        # 索引缺失：首查必须立即返回空，并在后台起构建
+        semantic.embed = slow_embed
+        t0 = _t.time()
+        res = semantic.search("中文1", 5, data_dir=data_dir,
+                              runtime_dir=runtime_dir, model="m",
+                              base_url=srv.base_url, num_gpu=0)
+        dt = _t.time() - t0
+        check("索引缺失时首查立即返回空", res == [], str(res))
+        check("首查不等构建（< 0.3s）", dt < 0.3, f"{dt:.2f}s")
+        check("构建状态 running=True", semantic.build_status()["running"] is True,
+              str(semantic.build_status()))
+
+        # 等构建结束
+        for _ in range(40):
+            if not semantic.build_status()["running"]:
+                break
+            _t.sleep(0.1)
+        check("构建结束后 running=False", semantic.build_status()["running"] is False)
+        check("构建结束后 last_count=64",
+              semantic.build_status()["last_count"] == 64,
+              str(semantic.build_status()))
+
+        # 构建完成后检索可用
+        semantic.embed = real_embed
+        res = semantic.search("中文1", 5, data_dir=data_dir,
+                              runtime_dir=runtime_dir, model="m",
+                              base_url=srv.base_url, num_gpu=0)
+        check("构建完成后检索有结果", len(res) > 0, str(len(res)))
+
+        # stale 时：起后台构建但本次仍返回旧索引结果（不等）
+        _t.sleep(0.01)
+        _write_zh_csv(data_dir, [(f"tag_{i}", f"中文{i}") for i in range(64)]
+                      + [("newtag", "新")])
+        st = semantic.index_status(data_dir=data_dir, runtime_dir=runtime_dir,
+                                   model="m")
+        check("词库改动后索引 stale", st["state"] == "stale", str(st))
+        semantic.embed = slow_embed
+        t0 = _t.time()
+        res = semantic.search("中文1", 5, data_dir=data_dir,
+                              runtime_dir=runtime_dir, model="m",
+                              base_url=srv.base_url, num_gpu=0)
+        dt = _t.time() - t0
+        check("stale 时仍返回旧索引结果", len(res) > 0, str(len(res)))
+        check("stale 时不阻塞（< 1.0s，未等增量构建）", dt < 1.0, f"{dt:.2f}s")
+
+        for _ in range(40):
+            if not semantic.build_status()["running"]:
+                break
+            _t.sleep(0.1)
+
+        # 单飞：构建在跑时重复触发不应再起第二个
+        semantic.embed = slow_embed
+        # 手动占住构建锁模拟「已有构建在跑」
+        got = semantic._BUILD_LOCK.acquire(blocking=False)
+        check("测试前置：能拿到构建锁", got is True)
+        try:
+            started = semantic.start_rebuild(
+                data_dir=data_dir, runtime_dir=runtime_dir, model="m",
+                base_url=srv.base_url, num_gpu=0)
+            check("已有构建在跑时不再起新的", started is False, str(started))
+        finally:
+            semantic._BUILD_LOCK.release()
+
+        # 显式重建接口：立即返回是否已启动
+        semantic.embed = real_embed
+        started = semantic.start_rebuild(
+            data_dir=data_dir, runtime_dir=runtime_dir, model="m",
+            base_url=srv.base_url, num_gpu=0)
+        check("空闲时可启动后台构建", started is True, str(started))
+        for _ in range(40):
+            if not semantic.build_status()["running"]:
+                break
+            _t.sleep(0.1)
+        check("显式构建后索引 ready",
+              semantic.index_status(data_dir=data_dir, runtime_dir=runtime_dir,
+                                    model="m")["state"] == "ready")
+    finally:
+        semantic.embed = real_embed
+        srv.stop()
+
+
+# --------------------------------------------------------------------------- #
 
 def main():
     tmp = tempfile.mkdtemp(prefix="sem_test_")
@@ -288,6 +493,9 @@ def main():
         test_protocol(tmp)
         test_index(tmp)
         test_search(tmp)
+        test_incremental(tmp)
+        test_legacy_index(tmp)
+        test_background_build(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

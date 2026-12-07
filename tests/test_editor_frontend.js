@@ -2002,6 +2002,87 @@ check('保存后拿到新结果（含语义项）',
   Array.isArray(r3) && r3.length === 2 && r3[1].source === 'semantic',
   JSON.stringify(r3));
 vm.runInContext(`api = globalThis.__origApi;`, sandbox);
+
+// 28.12 语义索引状态行与重建触发
+// semanticStatusText 是纯函数，先把各分支锁死；再验 rebuild 的请求与按钮禁用逻辑。
+const semText = get('semanticStatusText');
+check('状态：未启用', semText(null).tone === 'muted', JSON.stringify(semText(null)));
+check('状态：未启用文案',
+  semText({ enabled: false }).text.includes('未启用'), semText({ enabled: false }).text);
+check('状态：就绪带条数', (() => {
+  const r = semText({ enabled: true, index: { state: 'ready', count: 10633 }, build: {} });
+  return r.tone === 'ok' && r.text.includes('10633');
+})(), JSON.stringify(semText({ enabled: true, index: { state: 'ready', count: 10633 }, build: {} })));
+check('状态：过期-词库更新文案', (() => {
+  const r = semText({ enabled: true, index: { state: 'stale', reason: 'dictionary_changed', count: 5 }, build: {} });
+  return r.tone === 'warn' && r.text.includes('词库已更新');
+})(), '');
+check('状态：过期-模型更换文案', (() => {
+  const r = semText({ enabled: true, index: { state: 'stale', reason: 'model_changed' }, build: {} });
+  return r.tone === 'warn' && r.text.includes('模型已更换');
+})(), '');
+check('状态：缺失', (() => {
+  const r = semText({ enabled: true, index: { state: 'missing' }, build: {} });
+  return r.tone === 'warn' && r.text.includes('尚未构建');
+})(), '');
+check('状态：构建中优先于过期', (() => {
+  const r = semText({ enabled: true, index: { state: 'stale', reason: 'dictionary_changed' },
+    build: { running: true } });
+  return r.tone === 'busy' && r.text.includes('构建中');
+})(), '');
+check('状态：构建失败显示错误', (() => {
+  const r = semText({ enabled: true, index: { state: 'stale' }, build: { last_error: 'TimeoutError: x' } });
+  return r.tone === 'warn' && r.text.includes('TimeoutError');
+})(), '');
+
+// rebuildSemanticIndex：POST /semantic/rebuild 后轮询（沙箱 setInterval 是空实现，
+// 所以只验证「立即刷一次 + 按钮禁用 + 结束恢复」这条路径）。
+const rebuildCalls = [];
+sandbox.__rebuildResponses = {
+  '/semantic/rebuild': { ok: true, started: true },
+  '/semantic/status': { enabled: true, index: { state: 'ready', count: 7 }, build: { running: false } },
+};
+sandbox.__origApi2 = get('api');
+vm.runInContext(`
+  api = async (url, opts) => {
+    globalThis.__rebuildCalls.push({ url: String(url), method: (opts && opts.method) || 'GET' });
+    const key = Object.keys(globalThis.__rebuildResponses)
+      .find((k) => String(url).indexOf(k) >= 0);
+    return key ? globalThis.__rebuildResponses[key] : {};
+  };
+`, sandbox);
+sandbox.__rebuildCalls = rebuildCalls;
+get('wireSemanticIndexControls')();
+const rebuildBtn = el('btnSemanticRebuild');
+check('重建按钮已绑定 onclick', typeof rebuildBtn.onclick === 'function', typeof rebuildBtn.onclick);
+await rebuildBtn.onclick();
+const posted = rebuildCalls.find((c) => c.url.includes('/semantic/rebuild'));
+check('点重建发出 POST /semantic/rebuild',
+  posted && posted.method === 'POST', JSON.stringify(rebuildCalls));
+check('重建后立即拉了一次 status',
+  rebuildCalls.some((c) => c.url.includes('/semantic/status')), JSON.stringify(rebuildCalls));
+check('构建结束（running=false）后按钮恢复可用', rebuildBtn.disabled === false,
+  String(rebuildBtn.disabled));
+check('状态行更新为就绪',
+  el('semanticIndexState').textContent.includes('就绪'),
+  el('semanticIndexState').textContent);
+
+// already_running 分支：started=false 时要显示「构建已在进行中」
+sandbox.__rebuildResponses['/semantic/rebuild'] = { ok: true, started: false, reason: 'already_running' };
+sandbox.__rebuildResponses['/semantic/status'] = {
+  enabled: true, index: { state: 'ready', count: 7 }, build: { running: true } };
+rebuildCalls.length = 0;
+await rebuildBtn.onclick();
+check('已在进行中时文案',
+  el('semanticIndexState').textContent.includes('构建中') ||
+  el('semanticIndexState').textContent.includes('已在进行'),
+  el('semanticIndexState').textContent);
+check('构建中（running=true）时按钮保持禁用', rebuildBtn.disabled === true,
+  String(rebuildBtn.disabled));
+// 清理：停轮询，恢复 api
+get('stopSemanticPoll')();
+vm.runInContext(`api = globalThis.__origApi2;`, sandbox);
+
 }
 
 // 汇总由最后一节（异步）收尾后调用，见 28.8。

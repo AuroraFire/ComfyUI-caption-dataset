@@ -629,6 +629,128 @@ function applySemanticFields(cfg) {
     gpu.value = Number(cfg.embedding_num_gpu) ? '-1' : '0';
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* 语义索引状态与重建                                                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 把 /api/semantic/status 的返回翻译成状态行文案。
+ *
+ * 纯函数（无 DOM、无请求），便于在 vm 测试里单独断言。返回
+ * `{ text, tone }`，tone 供调用方决定要不要染成警告色。
+ *
+ * 为什么需要一个专门的映射：后端给的是 `state` + `reason` 两个维度
+ * （ready/missing/stale × dictionary_changed/model_changed），
+ * 文案若散落在渲染处，加一个 reason 就会漏。
+ */
+function semanticStatusText(st) {
+  if (!st || st.enabled === false) {
+    return { text: '未启用（开启后才会建索引）', tone: 'muted' };
+  }
+  const idx = st.index || {};
+  const build = st.build || {};
+  const count = Number(idx.count) || 0;
+  const countText = count > 0 ? ` · ${count} 条` : '';
+
+  if (build.running) {
+    return { text: `构建中…${countText ? `（现有${countText.replace(' · ', ' ')}可用）` : ''}`,
+             tone: 'busy' };
+  }
+  if (build.last_error) {
+    return { text: `上次构建失败：${build.last_error}`, tone: 'warn' };
+  }
+  switch (idx.state) {
+    case 'ready':
+      return { text: `就绪${countText}`, tone: 'ok' };
+    case 'missing':
+      return { text: '尚未构建（首次检索时会在后台建）', tone: 'warn' };
+    case 'stale':
+      if (idx.reason === 'model_changed') {
+        return { text: `已过期：嵌入模型已更换${countText}`, tone: 'warn' };
+      }
+      if (idx.reason === 'dictionary_changed') {
+        return { text: `已过期：词库已更新${countText}`, tone: 'warn' };
+      }
+      return { text: `已过期${countText}`, tone: 'warn' };
+    default:
+      return { text: '状态未知', tone: 'muted' };
+  }
+}
+
+// 轮询重建进度的定时器。构建是分钟级的，只在用户点了「重建索引」后才启动，
+// 构建结束（running=false）或面板关闭时停掉——不留后台定时器空转。
+let semanticPollTimer = null;
+
+function stopSemanticPoll() {
+  if (semanticPollTimer) {
+    clearInterval(semanticPollTimer);
+    semanticPollTimer = null;
+  }
+}
+
+/** 拉一次状态并渲染。失败时把状态行写成可读的提示，不抛。 */
+async function refreshSemanticStatus() {
+  const el = document.getElementById('semanticIndexState');
+  try {
+    const st = await api('/semantic/status');
+    if (el) {
+      const r = semanticStatusText(st);
+      el.textContent = r.text;
+      el.dataset.tone = r.tone;
+    }
+    return st;
+  } catch (e) {
+    if (el) {
+      el.textContent = '读取状态失败：' + e.message;
+      el.dataset.tone = 'warn';
+    }
+    return null;
+  }
+}
+
+/**
+ * 点「重建索引」：POST 触发，然后轮询直到构建结束。
+ *
+ * 不等待请求返回重建结果——接口本身立即返回 `started`，真正的构建在
+ * 服务端后台线程里跑（真实规模约 6 分钟）。轮询间隔 2 秒，够细也不吵。
+ * 若 `started=false`（已有构建在跑），照样开始轮询，因为那就是「正在构建」。
+ */
+async function rebuildSemanticIndex() {
+  const btn = document.getElementById('btnSemanticRebuild');
+  const el = document.getElementById('semanticIndexState');
+  try {
+    const out = await api('/semantic/rebuild', { method: 'POST' });
+    if (el && out && out.started === false && out.reason === 'already_running') {
+      el.textContent = '构建已在进行中…';
+      el.dataset.tone = 'busy';
+    }
+    if (btn) btn.disabled = true;
+  } catch (e) {
+    if (el) {
+      el.textContent = '触发重建失败：' + e.message;
+      el.dataset.tone = 'warn';
+    }
+    if (btn) btn.disabled = false;
+    return;
+  }
+  stopSemanticPoll();
+  const tick = async () => {
+    const st = await refreshSemanticStatus();
+    const running = !!(st && st.build && st.build.running);
+    if (!running) {
+      stopSemanticPoll();
+      if (btn) btn.disabled = false;
+    }
+  };
+  await tick();                 // 先立即刷新一次，别等 2 秒
+  semanticPollTimer = setInterval(tick, 2000);
+}
+
+function wireSemanticIndexControls() {
+  const btn = document.getElementById('btnSemanticRebuild');
+  if (btn) btn.onclick = rebuildSemanticIndex;
+}
 function wireRecaptionBackendSeg() {
   const seg = document.getElementById('recaptionBackendSeg');
   const sel = document.getElementById('recaptionBackendSelect');
@@ -1065,6 +1187,12 @@ function selectSettingsTab(name) {
   document.querySelectorAll('.settings-panel').forEach((p) => {
     p.hidden = p.dataset.panel !== name;
   });
+  // 进入语义检索页才拉索引状态；离开就停掉轮询（不留后台定时器）。
+  if (name === 'semantic') {
+    refreshSemanticStatus();
+  } else {
+    stopSemanticPoll();
+  }
 }
 
 function wireSettingsNav() {
@@ -1725,6 +1853,8 @@ function bindEvents() {
   wireSettingsNav();
   wireEngineSeg();
   wireRecaptionBackendSeg();
+  // 语义索引：状态行 + 「重建索引」按钮（不参与 dirty，只读或触发后台构建）
+  wireSemanticIndexControls();
   // 环境检查面板：按钮 + 首次切入时自动跑一次（实现在 app-env.js）。
   // 刻意不参与 settingsDirtyFields —— 它不修改任何可保存字段，纳入会让
   // 「打开设置立刻关窗」误报有改动。

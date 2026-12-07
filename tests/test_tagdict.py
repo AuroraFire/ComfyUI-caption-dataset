@@ -81,6 +81,95 @@ check("limit 被限制在 50 以内", len(D.search("a", 999)) <= 50)
 check("大小写不敏感", [x["name"] for x in D.search("BREASTS", 3)] ==
       [x["name"] for x in D.search("breasts", 3)])
 
+print("\n7. 词库热重载（文件变化后不重启即可见）")
+import shutil
+import tempfile
+import time as _time
+
+tmp = tempfile.mkdtemp(prefix="tdreload_")
+try:
+    ddir = os.path.join(tmp, "data")
+    os.makedirs(ddir)
+    dan = os.path.join(ddir, "danbooru.csv")
+    zhp = os.path.join(ddir, "Tags-zh-full-pack.csv")
+
+    def write_csv(path, rows):
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("".join(r + "\n" for r in rows))
+
+    write_csv(dan, ["white_hair,0,100,", "long_hair,0,200,"])
+    write_csv(zhp, ["white_hair,白发"])
+
+    # 换掉模块级路径（真实 CSV 不动）
+    real_dan, real_zh = tagdict.DANBOORU_CSV, tagdict.ZH_CSV
+    tagdict.DANBOORU_CSV, tagdict.ZH_CSV = dan, zhp
+    try:
+        T = tagdict.TagDict()
+        T.ensure_loaded()
+        check("热重载：初始加载", "white_hair" in T._by_name)
+        check("热重载：初始查不到 silver_hair",
+              [h["name"] for h in T.search("silver", 5)] == [])
+        check("热重载：初始中文查不到银发",
+              T.search_chinese("银发", 5) == [])
+
+        # 模拟用户加词（mtime 需要跨过一个时间戳粒度）
+        _time.sleep(1.05)
+        write_csv(dan, ["white_hair,0,100,", "long_hair,0,200,", "silver_hair,0,50,"])
+        write_csv(zhp, ["white_hair,白发", "silver_hair,银发"])
+
+        T.ensure_loaded()
+        check("新增词条立即可查（英文）",
+              [h["name"] for h in T.search("silver", 5)] == ["silver_hair"],
+              str([h["name"] for h in T.search("silver", 5)]))
+        check("新增词条立即可查（中文）",
+              [h["name"] for h in T.search_chinese("银发", 5)] == ["silver_hair"],
+              str([h["name"] for h in T.search_chinese("银发", 5)]))
+        check("新增词条带中文", (T.get("silver_hair") or {}).get("zh") == "银发")
+
+        # 改释义
+        _time.sleep(1.05)
+        write_csv(zhp, ["white_hair,白发", "silver_hair,银白色头发"])
+        T.ensure_loaded()
+        check("修改释义立即可见",
+              (T.get("silver_hair") or {}).get("zh") == "银白色头发",
+              str((T.get("silver_hair") or {}).get("zh")))
+
+        # 指纹未变不重读：统计 csv 的 open 次数，未变时应为 0
+        import builtins
+        real_open = builtins.open
+        calls = {"n": 0}
+
+        def counting_open(*a, **kw):
+            path = a[0] if a else kw.get("file")
+            if isinstance(path, str) and path.endswith(".csv"):
+                calls["n"] += 1
+            return real_open(*a, **kw)
+
+        builtins.open = counting_open
+        try:
+            T.ensure_loaded()
+            T.ensure_loaded()
+        finally:
+            builtins.open = real_open
+        check("文件未变不重读（0 次 open）", calls["n"] == 0, f"{calls['n']} 次")
+
+        # 重载失败保留旧表：删掉 CSV 后仍能查旧数据
+        good_zh = (T.get("silver_hair") or {}).get("zh")
+        os.remove(dan)
+        _time.sleep(1.05)
+        T.ensure_loaded()
+        check("重载失败保留旧词库", (T.get("silver_hair") or {}).get("zh") == good_zh,
+              "旧数据丢了")
+        # 文件恢复后应能再次读到
+        write_csv(dan, ["silver_hair,0,50,"])
+        _time.sleep(1.05)
+        T.ensure_loaded()
+        check("文件恢复后重新加载", "silver_hair" in T._by_name)
+    finally:
+        tagdict.DANBOORU_CSV, tagdict.ZH_CSV = real_dan, real_zh
+finally:
+    shutil.rmtree(tmp, ignore_errors=True)
+
 print("\n" + "=" * 60)
 if failures:
     print(f"失败 {len(failures)} 项: {', '.join(failures)}")

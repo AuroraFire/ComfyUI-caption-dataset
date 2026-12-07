@@ -2540,6 +2540,7 @@ try:
         print("   语义检索依赖检查")
         # 打桩 probe / index_status，既不碰真 Ollama 也不读写真实索引。
         sem_backup = (routes.sem.probe_service, routes.sem.index_status)
+        sem_build_backup = routes.sem.build_status
         try:
             def stub_sem(*, reachable, models, index_state, count=0):
                 routes.sem.probe_service = lambda base, timeout=2.0: {
@@ -2628,8 +2629,92 @@ try:
                 check("带任意 path 被忽略", len(opened2) == 1, str(opened2))
             finally:
                 routes._open_path = open_backup
+
+            print("   语义索引状态与重建接口")
+            # 关闭时不探测、不建索引，返回 enabled=false
+            save_cfg({"embedding_enabled": False})
+            called3 = {"n": 0}
+            routes.sem.probe_service = lambda base, timeout=2.0: (
+                called3.__setitem__("n", called3["n"] + 1)
+                or {"reachable": True, "models": [], "error": ""})
+            st, body, err = call(routes.api_semantic_status, FakeRequest({}))
+            check("关闭时 status 200", st == 200, f"{st} {err}")
+            check("关闭时 enabled=false", body.get("enabled") is False, str(body))
+            check("关闭时 status 不探测服务", called3["n"] == 0, str(called3["n"]))
+
+            st, body, err = call(routes.api_semantic_rebuild,
+                                 FakeRequest({}, {}))
+            check("关闭时 rebuild 返回 400", st == 400, f"{st} {err}")
+
+            # 开启后：status 透传 state/count/reason 与 build 快照
+            save_cfg({"embedding_enabled": True})
+            routes.sem.index_status = lambda **kw: {
+                "state": "stale", "count": 10633, "reason": "dictionary_changed"}
+            routes.sem.build_status = lambda: {
+                "running": False, "started_at": 0.0, "last_error": "",
+                "last_count": 10633}
+            st, body, err = call(routes.api_semantic_status, FakeRequest({}))
+            check("开启时 status 200", st == 200, f"{st} {err}")
+            check("status 透传 index.state", body["index"]["state"] == "stale", str(body))
+            check("status 透传 index.reason",
+                  body["index"]["reason"] == "dictionary_changed", str(body))
+            check("status 透传 build.running",
+                  body["build"]["running"] is False, str(body))
+
+            # rebuild：已启动
+            started_calls = {"n": 0}
+
+            def fake_start(**kw):
+                started_calls["n"] += 1
+                return True
+
+            backup_start = routes.sem.start_rebuild
+            routes.sem.start_rebuild = fake_start
+            try:
+                st, body, err = call(routes.api_semantic_rebuild, FakeRequest({}, {}))
+                check("rebuild 200", st == 200, f"{st} {err}")
+                check("rebuild started=true", body.get("started") is True, str(body))
+                check("rebuild 调了一次 start_rebuild",
+                      started_calls["n"] == 1, str(started_calls["n"]))
+
+                # 已在构建 → started=false + reason
+                routes.sem.start_rebuild = lambda **kw: False
+                st, body, err = call(routes.api_semantic_rebuild, FakeRequest({}, {}))
+                check("已构建时 rebuild 200", st == 200, f"{st} {err}")
+                check("已构建时 started=false", body.get("started") is False, str(body))
+                check("已构建时带 reason",
+                      body.get("reason") == "already_running", str(body))
+            finally:
+                routes.sem.start_rebuild = backup_start
+
+            # 环境检查：过期原因进文案
+            save_cfg({"embedding_enabled": True})
+            r = routes._semantic_snapshot(routes._load_config())
+            check("snapshot 带 index.reason",
+                  r["index"].get("reason") == "dictionary_changed", str(r))
+
+            # 构建中：环境检查文案要说「构建中」而非「过期」
+            routes.sem.probe_service = lambda base, timeout=2.0: {
+                "reachable": True,
+                "models": [routes._embedding_model(routes._load_config())],
+                "error": ""}
+            routes.sem.build_status = lambda: {
+                "running": True, "started_at": 1.0, "last_error": "",
+                "last_count": 10633}
+            st, body, err = call(routes.api_env_check, FakeRequest({}))
+            sem_item = None
+            for g in body.get("groups", []):
+                for it in g.get("items", []):
+                    if it.get("id") == "semantic":
+                        sem_item = it
+            check("构建中语义条目为 ok", sem_item and sem_item["status"] == "ok",
+                  str(sem_item))
+            check("构建中文案提到「构建中」",
+                  sem_item and "构建中" in sem_item["detail"],
+                  str(sem_item and sem_item.get("detail")))
         finally:
             routes.sem.probe_service, routes.sem.index_status = sem_backup
+            routes.sem.build_status = sem_build_backup
     finally:
         routes.CONFIG_FILE = cfg_backup_env
         for k, v in env_backup.items():

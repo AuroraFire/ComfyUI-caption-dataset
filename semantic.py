@@ -168,9 +168,45 @@ def _csv_fingerprint(data_dir: str) -> tuple[int, int]:
     return (st.st_mtime_ns, st.st_size)
 
 
+def _entry_hash(name: str, zh: str) -> str:
+    """条目的内容身份：(英文名, 中文释义) 的 sha1。
+
+    用内容而不是行号/行序：用户可能中间插一行、删一行、调换顺序，行号全错位。
+    包含 zh 是必须的——中文释义本身就是被嵌入文本的一部分，改了就必须重嵌。
+    """
+    import hashlib
+    return hashlib.sha1(f"{name}\x00{zh}".encode("utf-8")).hexdigest()
+
+
+def _load_existing(*, runtime_dir: str, model: str):
+    """读既有索引的 (hashes, vectors, model)。不可用/不匹配时返回 None。
+
+    只用于增量复用。缺少 hashes 列（旧版本索引）→ None，调用方走全量重建。
+    """
+    import numpy as np
+
+    path = _index_path(runtime_dir)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with np.load(path, allow_pickle=True) as z:
+            if str(z["model"]) != model:
+                return None          # 换模型不复用，向量空间不同
+            hashes = [str(x) for x in z["hashes"]]
+            vectors = np.asarray(z["vectors"], dtype=np.float32)
+    except (OSError, KeyError, ValueError, EOFError, Exception):  # noqa: BLE001
+        return None
+    if len(hashes) != len(vectors):
+        return None
+    return hashes, vectors
+
+
 def build_index(*, data_dir: str, runtime_dir: str, model: str, base_url: str,
                 num_gpu: int = 0) -> dict:
-    """构建并落盘索引。返回 {"count", "dim", "path"}。
+    """构建并落盘索引。返回 {"count", "dim", "path", "embedded", "reused"}。
+
+    增量：按条目内容哈希复用既有向量，只对新增/修改过的条目调用嵌入。
+    实测 10633 条里改 1 行 + 加 1 条只重嵌 2 条（19.1s → 0.06s）。
 
     失败时抛异常——建索引是显式动作，调用方（后台线程）负责记录。
     """
@@ -182,10 +218,35 @@ def build_index(*, data_dir: str, runtime_dir: str, model: str, base_url: str,
 
     names = [n for n, _ in pairs]
     zh = [z for _, z in pairs]
-    corpus = [_corpus_text(n, z) for n, z in pairs]
+    hashes = [_entry_hash(n, z) for n, z in pairs]
 
-    vectors = embed(corpus, model=model, base_url=base_url, num_gpu=num_gpu)
-    arr = np.asarray(vectors, dtype=np.float32)
+    # 旧索引里同哈希的向量直接复用，其余收集起来待嵌入。
+    existing = _load_existing(runtime_dir=runtime_dir, model=model)
+    reuse: dict[str, "np.ndarray"] = {}
+    if existing is not None:
+        old_hashes, old_vectors = existing
+        for h, v in zip(old_hashes, old_vectors):
+            reuse[h] = v
+
+    to_embed_idx: list[int] = []
+    out = [None] * len(pairs)
+    for i, h in enumerate(hashes):
+        v = reuse.get(h)
+        if v is not None:
+            out[i] = v
+        else:
+            to_embed_idx.append(i)
+
+    if to_embed_idx:
+        corpus = [_corpus_text(names[i], zh[i]) for i in to_embed_idx]
+        vectors = embed(corpus, model=model, base_url=base_url, num_gpu=num_gpu)
+        if len(vectors) != len(to_embed_idx):
+            raise RuntimeError(
+                f"嵌入条数不符：期望 {len(to_embed_idx)}，得到 {len(vectors)}")
+        for i, v in zip(to_embed_idx, vectors):
+            out[i] = np.asarray(v, dtype=np.float32)
+
+    arr = np.asarray(out, dtype=np.float32)
     # L2 归一化：之后余弦相似度退化为点积，查询更快也省一次逐行开方。
     norms = np.linalg.norm(arr, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
@@ -200,13 +261,16 @@ def build_index(*, data_dir: str, runtime_dir: str, model: str, base_url: str,
         vectors=arr,
         names=np.asarray(names, dtype=object),
         zh=np.asarray(zh, dtype=object),
+        hashes=np.asarray(hashes, dtype=object),
         model=np.asarray(model),
         dim=np.asarray(arr.shape[1], dtype=np.int64),
         csv_mtime=np.asarray(mtime_ns, dtype=np.int64),
         csv_size=np.asarray(size, dtype=np.int64),
     )
     os.replace(tmp, path)
-    return {"count": len(names), "dim": int(arr.shape[1]), "path": path}
+    return {"count": len(names), "dim": int(arr.shape[1]), "path": path,
+            "embedded": len(to_embed_idx),
+            "reused": len(names) - len(to_embed_idx)}
 
 
 def index_status(*, data_dir: str, runtime_dir: str, model: str) -> dict:
@@ -228,6 +292,8 @@ def index_status(*, data_dir: str, runtime_dir: str, model: str) -> dict:
             idx_size = int(z["csv_size"])
             # 顺带读出实际维度，防止文件被截断却仍能 load
             _ = int(z["vectors"].shape[1])
+            # 旧版本索引没有 hashes 列 → 没法做增量，视为缺失走一次全量重建。
+            _ = len(z["hashes"])
     except (OSError, KeyError, ValueError, EOFError, Exception):  # noqa: BLE001
         return {"state": "missing", "count": 0, "path": path}
 
@@ -299,29 +365,72 @@ class _IndexCache:
 _CACHE = _IndexCache()
 # 建索引的独立锁：与缓存读取分开，避免长时间持锁把读路径堵死。
 _BUILD_LOCK = threading.Lock()
-# 最近一次构建的错误，供日志/环境检查观察（不抛给检索路径）。
-_LAST_BUILD_ERROR = ""
+# 构建状态快照，供接口/环境检查观察。字段都是标量，读取不加锁（见 design D5）：
+# 最坏读到「刚结束但标志未更新」，下一次查询就对；加锁只会让状态查询偶发等待。
+_BUILD_STATE = {
+    "running": False,
+    "started_at": 0.0,
+    "last_error": "",
+    "last_count": 0,
+}
+
+
+def build_status() -> dict:
+    """当前构建状态快照（只读、不阻塞）。"""
+    st = _BUILD_STATE
+    return {
+        "running": bool(st["running"]),
+        "started_at": float(st["started_at"]),
+        "last_error": str(st["last_error"]),
+        "last_count": int(st["last_count"]),
+    }
 
 
 def last_build_error() -> str:
-    return _LAST_BUILD_ERROR
+    return str(_BUILD_STATE["last_error"])
 
 
-def _ensure_built_locked(*, data_dir: str, runtime_dir: str, model: str,
-                         base_url: str, num_gpu: int) -> bool:
-    """在持有 _BUILD_LOCK 的前提下，若索引缺失/过期就重建一次。返回是否可用。"""
-    global _LAST_BUILD_ERROR
-    status = index_status(data_dir=data_dir, runtime_dir=runtime_dir, model=model)
-    if status["state"] == "ready":
-        return True
+def _build_worker(*, data_dir: str, runtime_dir: str, model: str,
+                  base_url: str, num_gpu: int) -> None:
+    """后台构建线程体。更新状态快照，绝不向外抛。
+
+    调用方已持有 _BUILD_LOCK；这里保证无论成败都释放它。
+    """
     try:
-        build_index(data_dir=data_dir, runtime_dir=runtime_dir, model=model,
-                    base_url=base_url, num_gpu=num_gpu)
-        _LAST_BUILD_ERROR = ""
-        return True
-    except Exception as e:  # noqa: BLE001 —— 建索引失败只记录，降级由调用方处理
-        _LAST_BUILD_ERROR = f"{type(e).__name__}: {e}"
+        res = build_index(data_dir=data_dir, runtime_dir=runtime_dir, model=model,
+                          base_url=base_url, num_gpu=num_gpu)
+        _BUILD_STATE["last_error"] = ""
+        _BUILD_STATE["last_count"] = int(res.get("count") or 0)
+    except Exception as e:  # noqa: BLE001 —— 后台线程不能抛，只记状态
+        _BUILD_STATE["last_error"] = f"{type(e).__name__}: {e}"
+    finally:
+        _BUILD_STATE["running"] = False
+        _BUILD_LOCK.release()
+
+
+def start_rebuild(*, data_dir: str, runtime_dir: str, model: str,
+                  base_url: str, num_gpu: int) -> bool:
+    """尝试在后台重建索引。拿不到构建锁（已有构建在跑）返回 False。
+
+    调用方**不得**已经持有 _BUILD_LOCK。构建线程负责在结束时释放它。
+    这是给 HTTP 接口用的公开入口；检索路径内部也走同一实现。
+    """
+    if not _BUILD_LOCK.acquire(blocking=False):
         return False
+    _BUILD_STATE["running"] = True
+    _BUILD_STATE["started_at"] = time.time()
+    t = threading.Thread(
+        target=_build_worker, daemon=True, name="semantic-index-build",
+        kwargs=dict(data_dir=data_dir, runtime_dir=runtime_dir, model=model,
+                    base_url=base_url, num_gpu=num_gpu))
+    try:
+        t.start()
+    except Exception as e:  # noqa: BLE001 —— 起线程失败不能漏锁
+        _BUILD_STATE["running"] = False
+        _BUILD_STATE["last_error"] = f"{type(e).__name__}: {e}"
+        _BUILD_LOCK.release()
+        return False
+    return True
 
 
 def search(query: str, k: int, *, data_dir: str, runtime_dir: str, model: str,
@@ -338,38 +447,21 @@ def search(query: str, k: int, *, data_dir: str, runtime_dir: str, model: str,
     path = _index_path(runtime_dir)
     cached = _CACHE.get(path)
     if cached is None:
-        # 索引不在/损坏：尝试单飞构建一次。
-        # 用非阻塞尝试获取构建锁：拿不到说明别的请求正在构建，
-        # 本次直接降级（规格：构建期间可用，不等待）。
-        if not _BUILD_LOCK.acquire(blocking=False):
-            return []
-        try:
-            ok = _ensure_built_locked(
-                data_dir=data_dir, runtime_dir=runtime_dir, model=model,
-                base_url=base_url, num_gpu=num_gpu)
-        finally:
-            _BUILD_LOCK.release()
-        if not ok:
-            return []
-        cached = _CACHE.get(path)
-        if cached is None:
-            return []
+        # 索引不在/损坏：起一次后台构建，本次直接降级（不等待）。
+        # 规格要求「构建期间可用」——等 6 分钟建索引是不可接受的。
+        start_rebuild(data_dir=data_dir, runtime_dir=runtime_dir,
+                                model=model, base_url=base_url, num_gpu=num_gpu)
+        return []
 
     vectors, names, zh = cached
 
-    # 索引可能因词库变化而过期：这里比一次指纹，过期就重建。
-    # 但重建需要构建锁；拿不到就先用旧索引兜底，下次再修。
+    # 索引可能因词库变化而过期。过期时**不在调用线程重建**：起后台构建，
+    # 本次仍用旧索引算结果（旧候选仍相关，只是可能缺最新条目）。这样既不
+    # 阻塞请求，也不至于让整层语义能力在构建期间消失。见 design D4。
     status = index_status(data_dir=data_dir, runtime_dir=runtime_dir, model=model)
-    if status["state"] == "stale" and _BUILD_LOCK.acquire(blocking=False):
-        try:
-            if _ensure_built_locked(data_dir=data_dir, runtime_dir=runtime_dir,
-                                    model=model, base_url=base_url,
-                                    num_gpu=num_gpu):
-                cached = _CACHE.get(path)
-                if cached is not None:
-                    vectors, names, zh = cached
-        finally:
-            _BUILD_LOCK.release()
+    if status["state"] == "stale":
+        start_rebuild(data_dir=data_dir, runtime_dir=runtime_dir,
+                                model=model, base_url=base_url, num_gpu=num_gpu)
 
     try:
         qv = embed([q], model=model, base_url=base_url, num_gpu=num_gpu,

@@ -828,6 +828,13 @@ textarea.zh-hit {
   border-style: dashed;
 }
 
+/* 语义索引状态行：只靠颜色做辅助标记，文案已经说明状态，不依赖颜色传达。
+ * 用 dataset.tone 驱动，js 只管赋值不管配色（配色是表现层的事）。 */
+#semanticIndexState[data-tone="ok"] { color: #2f7d4f; }
+#semanticIndexState[data-tone="warn"] { color: #b4762a; }
+#semanticIndexState[data-tone="busy"] { color: #2b6b9c; }
+#semanticIndexState[data-tone="muted"] { color: #6c757d; }
+
 /* 收藏夹：列表限高，数量多时滚动；每行右侧留一个明确的移除按钮。
  * 不用纯悬停操作——列表本身会滚动，悬停目标会跑。 */
 .favorite-search {

@@ -58,7 +58,7 @@ ComfyUI-caption-dataset/
 | `history.py` | 300 | 版本历史存取 + 跨文件改动总览扫描 | 中：uid 语义见 §5.3；`scan_overview` 只读勿建目录 |
 | `difftext.py` | 225 | 行级 + 词级 diff | 中：只此一份实现 |
 | `tagdict.py` | 182 | Danbooru 词库 | 低 |
-| `semantic.py` | 340 | 语义检索：Ollama 嵌入 + 向量索引 + 混合检索 | 中：可选增强，**语料必须含中文**；见 §5.26 |
+| `semantic.py` | 493 | 语义检索：Ollama 嵌入 + 增量向量索引 + 后台构建 + 混合检索 | 中：可选增强，**语料必须含中文**；见 §5.26 |
 | `favorites.py` | 219 | 跨数据集收藏夹存取（含中文释义） | 低：文本快照，不碰数据集路径 |
 | `datasets.py` | 642 | 图片增删改名 + `index.tsv` 同步 | **高**：会搬动用户文件；见 §5.19 |
 | `reviewed.py` | 105 | 人工审阅标记存取（`.caption_reviewed.json`） | 低：新文件，不碰字幕与图片；见 §5.22 |
@@ -955,9 +955,40 @@ tagdict 主表 `_by_name` 只收录 `danbooru.csv`（14 万条英文）里存在
 Ollama 会卡死整个事件循环（表现为「查个词整页转圈」）。`semantic.py` 自身同步、
 无事件循环依赖，由调用方包线程池。
 
-**⑥ 索引持久化 + 指纹，绝不每次启动重建。** 建一次索引 CPU 约 6.4 分钟（实测 384s
-@ 10633 条）、GPU 约 110s。`runtime/tag_embeddings.npz` 内嵌 `model` / `dim` /
-`csv_mtime` / `csv_size`；任一不符或文件损坏 → 重建。文件损坏视为 missing，不让检索报错。
+**⑥ 索引持久化 + 指纹，** 绝不每次启动重建。`runtime/tag_embeddings.npz` 内嵌
+`model` / `dim` / `csv_mtime` / `csv_size` / **`hashes`**；任一不符或文件损坏 → 重建。
+文件损坏视为 missing，不让检索报错。
+
+**⑥b 重建是增量的，按条目内容哈希，不是整份重嵌。** 每条的身份是
+`sha1(f"{name}\x00{zh}")`：旧索引里同哈希的向量直接复用，只嵌入新增/改过的条目。
+实测（2026-12-07，真实 10633 条）：改 1 行 + 加 1 条，全量重建 155s（GPU）→
+**增量 4.3s**，条目 10633→10634。判据必须是**内容**，不能用行号/行序——用户中间
+插一行、删一行、调换顺序，行号全错位就退化成全量。中文释义也必须进哈希：它是被
+嵌入文本的一部分，改了释义就必须重嵌。
+
+旧版本产生的索引**没有 `hashes` 列** → `index_status` 判为 `missing`，走一次全量
+重建，之后恢复增量。用户不需要手工删索引（实测这条路径在真实词库上跑通了）。
+
+**⑥c 重建在后台线程，检索绝不等它。** `search()` 遇到 stale：非阻塞拿
+`_BUILD_LOCK`，拿到就起 `start_rebuild()` 后台线程，**立刻用旧索引返回结果**；
+拿不到（已有构建在跑）直接用旧索引。索引 missing/损坏时才返回空列表并起后台构建。
+绝不能在调用线程里同步重建——实测会卡 13s（真实规模约 6 分钟），违反规格
+「构建期间可用」。用旧索引而不是直接降级为纯字面：旧候选仍相关，只是可能缺最新
+条目，丢掉整层语义能力是浪费。
+
+**⑥d 构建状态用模块级标量快照，读取不加锁。** `semantic.build_status()` 返回
+`{running, started_at, last_error, last_count}`。GIL 保证标量读取不会撕裂到崩溃，
+最坏读到「刚结束但标志未更新」，下次查询就对；加锁只会让状态查询偶发等待。
+
+**⑥e 词库更新后，字面层也要感知（tagdict 热重载）。** 光修语义索引不够：
+`TagDict` 原来是进程内一次性单例，`_loaded` 一为真就再不读盘，改完 CSV 后
+`search("silver")` 仍是 `[]`、`_by_name` 里没有新词——不重启完全不可用。现在
+`ensure_loaded()` 每次都比对 `DANBOORU_CSV` 与 `ZH_CSV` 的 `(mtime_ns, size)`，
+变了就重读。代价是每次检索多 2 次 `stat`（微秒级），收益是「改完立刻查」能生效。
+刻意**不做 N 秒缓存**：那会让刚改完的查询在 N 秒内看不到变化，正好破坏本意。
+
+重载必须**先建好新表再整体替换**，读失败时保留旧表——用户保存 CSV 的瞬间撞上
+一次检索是真实场景，不能因此把词库清空。首次加载就失败则不记指纹，让下次重试。
 
 **⑦ 默认跑 CPU（`embedding_num_gpu=0`），不做自动切换。** GPU 只快约 20ms
 （19 vs 41ms），却占 1.6 GB 显存（实测 `/api/ps` 里 `size_vram` 与 `size` 相等，
@@ -993,6 +1024,18 @@ Ollama 会卡死整个事件循环（表现为「查个词整页转圈」）。`
 **⑪ 测试里要让沙箱的 `setTimeout` 立即执行。** 沙箱桩的 `setTimeout` 是空实现
 （不执行回调），Tag 模式的 500ms 防抖永远不触发。测 `loadAddTagHelp` 时必须临时把
 `sandbox.setTimeout` 换成立即执行的版本，测完再换回。
+
+**⑫ 索引状态行是纯函数 `semanticStatusText()`，文案只写在一处。** 后端给的是
+`state`（ready/missing/stale）+ `reason`（dictionary_changed/model_changed）两个
+维度，外加 `build.running` / `build.last_error`。文案若散在渲染处，加一个 reason
+就漏一处。`app-core.js` 的 `refreshSemanticStatus()` 只负责取数与写 DOM，
+`rebuildSemanticIndex()` 负责 POST + 轮询（2 秒一次，构建结束或离开面板就
+`stopSemanticPoll()`）——不留后台定时器空转。`selectSettingsTab()` 切到
+`semantic` 才拉状态，切走就停轮询。
+
+**为什么状态行不能省**（§5.24 ⑪ 同一条理由）：用户改完词库，索引会 stale，
+重建是后台的分钟级动作。没有状态行，用户只能靠「搜不到」猜，而分不清是
+「还没建」还是「建失败了」。
 
 ## 6. 前端陷阱（都实际踩过）
 

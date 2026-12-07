@@ -31,7 +31,7 @@ CATEGORY_NAMES = {
 
 
 class TagDict:
-    """不可变的内存索引。加载一次，之后只读。"""
+    """内存索引。词库文件变化时自动重载，其余时候只读。"""
 
     def __init__(self) -> None:
         # 主表：name -> {"name", "count", "category", "aliases", "zh"}
@@ -39,21 +39,50 @@ class TagDict:
         # 别名 -> 正名。Danbooru 里 /b、boobs 都指向 breasts
         self._alias: dict[str, str] = {}
         self._loaded = False
+        # 加载时的文件指纹，用来判断词库有没有被更新（见 _files_changed）。
+        self._fingerprint_at = None
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------ #
 
     def ensure_loaded(self) -> None:
-        if self._loaded:
+        """确保词库与磁盘一致。文件没变时只是两次 stat，不读盘。
+
+        词库是用户可改的数据文件（会自己加 tag、修释义）。原来只靠
+        `_loaded` 一次性开关，进程起来后永远看不到更新——追加一行 CSV
+        也得重启 ComfyUI 才生效。现在按 (mtime_ns, size) 比对，变了就重读。
+        """
+        if self._loaded and not self._files_changed():
             return
         with self._lock:
-            if self._loaded:      # 另一个线程刚加载完
-                return
-            self._load()
-            self._loaded = True
+            if self._loaded and not self._files_changed():
+                return          # 另一个线程刚重载完
+            self._reload()
 
-    def _load(self) -> None:
+    @staticmethod
+    def _stamp(path: str) -> tuple[int, int]:
+        """单个数据文件的 (mtime 纳秒, size)。取纳秒避免同一秒内两次修改分不开。"""
+        try:
+            st = os.stat(path)
+        except OSError:
+            return (0, 0)
+        return (st.st_mtime_ns, st.st_size)
+
+    def _files_changed(self) -> bool:
+        cur = (self._stamp(DANBOORU_CSV), self._stamp(ZH_CSV))
+        return cur != self._fingerprint_at
+
+    def _reload(self) -> None:
+        """重建索引表。失败时保留上一份可用词库，绝不把它清空。
+
+        先建好新表再整体替换：中途读到半份损坏的 CSV 时，用户手里还有
+        一份能用的旧词库，而不是一个空索引（实测用户保存 CSV 的瞬间
+        正好撞上一次检索就是这个场景）。
+        """
         zh = self._load_zh()
+        by_name: dict[str, dict] = {}
+        alias: dict[str, str] = {}
+        failed = False
         try:
             with open(DANBOORU_CSV, encoding="utf-8-sig", newline="") as f:
                 for row in csv.reader(f):
@@ -68,7 +97,7 @@ class TagDict:
                         count = 0
                     aliases = [a.strip() for a in (row[3] if len(row) > 3 else "").split(",")
                                if a.strip()]
-                    self._by_name[name] = {
+                    by_name[name] = {
                         "name": name,
                         "count": count,
                         "category": CATEGORY_NAMES.get(row[1].strip(), "general")
@@ -79,12 +108,22 @@ class TagDict:
                     for a in aliases:
                         # 别名可能和正名撞车（同一个词是 A 的别名又是 B 的正名），
                         # 只认第一次出现的，避免来回覆盖
-                        self._alias.setdefault(a.casefold(), name)
+                        alias.setdefault(a.casefold(), name)
         except OSError:
             # 词库缺失不该让整个插件挂掉：没有它编辑器照常工作，
-            # 只是补全和中文解释为空
-            self._by_name = {}
-            self._alias = {}
+            # 只是补全和中文解释为空。
+            # 但**已经加载过**的情况下要保留旧表——那才是「文件暂时读不到，
+            # 用户手里还有一份能用的」；首次加载失败才落到空词库。
+            failed = True
+
+        if failed and self._loaded:
+            return
+        self._by_name = by_name
+        self._alias = alias
+        self._loaded = True
+        # 首次加载就失败：不记指纹，好让下一次检索重试（文件可能只是暂时被占用）。
+        self._fingerprint_at = None if failed else (
+            self._stamp(DANBOORU_CSV), self._stamp(ZH_CSV))
 
     @staticmethod
     def _load_zh() -> dict[str, str]:

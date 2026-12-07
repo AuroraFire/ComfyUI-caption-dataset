@@ -210,9 +210,10 @@ def run_check(*, localmt_model: str, template_path: str,
 
 
 def _check_semantic(st: dict | None) -> dict | None:
-    """语义检索条目。st 缺失（routes 判定能力未启用）时返回「未启用」条目。
+    """语义检索条目。st 缺失（routes 判定能力未启用）时返回 None。
 
-    三项事实：服务可达、模型存在、索引状态（就绪 / 缺失 / 过期）。
+    四项事实：服务可达、模型存在、索引状态（就绪 / 缺失 / 过期，过期时
+    区分词库更新与模型更换）、是否有后台构建在进行。
     索引缺失/过期只报 warn——下次检索会自动重建，不算环境故障。
     """
     if st is None:
@@ -240,12 +241,24 @@ def _check_semantic(st: dict | None) -> dict | None:
 
     index = st.get("index") or {}
     state = index.get("state")
+    reason = index.get("reason") or ""
     count = int(index.get("count") or 0)
+    build = st.get("build") or {}
+    if build.get("running"):
+        return _item("semantic", "语义检索（tag 向量索引）", group, STATUS_OK,
+                     f"索引构建中（原有 {count} 条，构建期间检索仍可用）",
+                     base_url, enabled=True)
     if state == "ready":
         return _item("semantic", "语义检索（tag 向量索引）", group, STATUS_OK,
                      f"就绪 · {count} 条", base_url, enabled=True)
     # missing / stale → warn：检索时会自动重建
-    detail = ("索引尚未构建（首次检索时会在后台重建）" if state == "missing"
-              else f"索引已过期（词库或模型变化，下次检索会重建，当前 {count} 条）")
+    if state == "missing":
+        detail = "索引尚未构建（首次检索时会在后台重建）"
+    elif reason == "model_changed":
+        detail = "索引已过期：嵌入模型已更换，下次检索会重建"
+    elif reason == "dictionary_changed":
+        detail = f"索引已过期：词库已更新，下次检索会增量重建（当前 {count} 条）"
+    else:
+        detail = f"索引已过期（下次检索会重建，当前 {count} 条）"
     return _item("semantic", "语义检索（tag 向量索引）", group, STATUS_WARN,
                  detail, base_url, enabled=True)

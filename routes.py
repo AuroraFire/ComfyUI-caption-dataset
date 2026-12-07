@@ -561,13 +561,18 @@ def _semantic_snapshot(cfg: dict) -> dict | None:
     probe = sem.probe_service(base_url)
     st = sem.index_status(data_dir=td.DATA_DIR, runtime_dir=RUNTIME_DIR,
                           model=model)
+    build = sem.build_status()
     return {
         "enabled": True,
         "reachable": bool(probe.get("reachable")),
         "models": probe.get("models") or [],
         "base_url": base_url,
         "model": model,
-        "index": {"state": st.get("state"), "count": st.get("count") or 0},
+        # reason：stale 时区分「词库已更新」与「模型已更换」，界面据此给不同文案。
+        "index": {"state": st.get("state"), "count": st.get("count") or 0,
+                  "reason": st.get("reason") or ""},
+        "build": {"running": build["running"],
+                  "last_error": build["last_error"]},
     }
 
 
@@ -670,6 +675,50 @@ async def api_tags_lookup(request):
 async def api_tags_info(request):
     """词库规模，用来在界面上显示「已加载 14 万条」。"""
     return web.json_response({"size": td.DICT.size})
+
+
+async def api_semantic_status(request):
+    """语义索引与构建状态（只读、不触发构建、不探测 Ollama 是否健康）。
+
+    能力关闭时返回 enabled=false 且**不探测服务**——保持「能力没开就不碰
+    Ollama」的边界（与 _semantic_snapshot 一致）。
+    """
+    cfg = _load_config()
+    if not _embedding_enabled(cfg):
+        return web.json_response({"ok": True, "enabled": False})
+    model = _embedding_model(cfg)
+    st = sem.index_status(data_dir=td.DATA_DIR, runtime_dir=RUNTIME_DIR,
+                          model=model)
+    build = sem.build_status()
+    return web.json_response({
+        "ok": True,
+        "enabled": True,
+        "model": model,
+        "index": {"state": st.get("state"), "count": st.get("count") or 0,
+                  "reason": st.get("reason") or ""},
+        "build": {"running": build["running"],
+                  "last_error": build["last_error"]},
+    })
+
+
+async def api_semantic_rebuild(request):
+    """显式触发索引重建。**立即返回**，构建在后台线程进行（分钟级）。
+
+    不等待的理由：真实规模 CPU 建索引约 6 分钟，等待会先撞上 HTTP 超时，
+    界面也只能转圈。前端拿到 started 后自行轮询 status 看进度。
+    """
+    cfg = _load_config()
+    if not _embedding_enabled(cfg):
+        return web.json_response(
+            {"ok": False, "error": "语义检索未启用"}, status=400)
+    started = sem.start_rebuild(
+        data_dir=td.DATA_DIR, runtime_dir=RUNTIME_DIR,
+        model=_embedding_model(cfg), base_url=_ollama_base_url(cfg),
+        num_gpu=_embedding_num_gpu(cfg))
+    if not started:
+        return web.json_response({"ok": True, "started": False,
+                                  "reason": "already_running"})
+    return web.json_response({"ok": True, "started": True})
 
 
 # --------------------------------------------------------------------------- #
@@ -2949,6 +2998,9 @@ ROUTES = [
     ("GET", "/caption-editor/api/tags/search", api_tags_search),
     ("GET", "/caption-editor/api/tags/lookup", api_tags_lookup),
     ("GET", "/caption-editor/api/tags/info", api_tags_info),
+    # 语义索引状态与显式重建（rebuild 立即返回，构建在后台）
+    ("GET", "/caption-editor/api/semantic/status", api_semantic_status),
+    ("POST", "/caption-editor/api/semantic/rebuild", api_semantic_rebuild),
     ("GET", "/caption-editor/api/favorites", api_favorites),
     ("POST", "/caption-editor/api/favorites/add", api_favorite_add),
     ("POST", "/caption-editor/api/favorites/gloss", api_favorite_gloss),
