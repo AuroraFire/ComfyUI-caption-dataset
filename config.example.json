@@ -9,5 +9,10 @@
   "recaption_backend": "local",
   "recaption_model": "",
   "localmt_model": "",
-  "localmt_idle_timeout": 120
+  "localmt_idle_timeout": 120,
+  "embedding_enabled": false,
+  "_embedding_comment": "语义检索（可选）：用本机 Ollama 的嵌入模型补足 tag 的中文/描述性检索。默认关闭。ollama_base_url 只支持回环地址（127.0.0.1 / localhost / ::1）。embedding_num_gpu=0 表示纯 CPU 跑，避免和本地翻译/重新描述抢显存。",
+  "ollama_base_url": "http://127.0.0.1:11434",
+  "embedding_model": "qwen3-embedding:0.6b",
+  "embedding_num_gpu": 0
 }

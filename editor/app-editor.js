@@ -550,10 +550,22 @@ function openReplaceDialog(index, picked, start, end) {
  */
 
 // 搜索接口结果缓存。选中同一个词反复打开弹窗时不必每次都打后端。
+//
+// `searchEpoch` 在保存设置时自增，作为缓存键的一部分：切换语义检索开关后
+// 同一个词的结果形状会变（关闭只有字面结果，开启会补足到 limit），
+// 若键里不含版本号，切完开关会一直拿到切换前的旧结果，直到缓存写满或手动刷新。
+// 只认「已保存」的状态：服务端行为只在保存时变，读 DOM 反而可能与真实配置不符。
+let searchEpoch = 0;
 const tagSearchCache = new Map();
 
+/** 作废全部搜索结果缓存。保存设置后调用（数据源可能已变）。 */
+function invalidateTagSearchCache() {
+  searchEpoch += 1;
+  tagSearchCache.clear();
+}
+
 async function searchTags(q, limit = 12) {
-  const key = `${q}\u0000${limit}`;
+  const key = `${q}\u0000${limit}\u0000${searchEpoch}`;
   if (tagSearchCache.has(key)) return tagSearchCache.get(key);
   try {
     const out = await api(`/tags/search?q=${encodeURIComponent(q)}&limit=${limit}`);
@@ -633,10 +645,14 @@ async function loadTagSuggestions(word, token, hit) {
   if (token !== replaceToken) return;
 
   const original = wordStem(word);
-  const siblings = items
-    .map((i) => i.name)
-    .filter((n) => n && wordStem(n) !== original)
-    .slice(0, 6);
+  // 语义扩展项（source=semantic）优先保留：它们是「字面没命中、由向量检索补上」
+  // 的候选，正是这个功能存在的理由，不能被同词干过滤或 slice 截掉。
+  const semantic = items.filter((i) => i && i.source === 'semantic' && i.name);
+  const literal = items.filter((i) => i && i.source !== 'semantic' && i.name);
+  const siblings = [
+    ...semantic.map((i) => i.name),
+    ...literal.map((i) => i.name).filter((n) => wordStem(n) !== original),
+  ].slice(0, 6);
 
   renderSuggest(siblings, items);
   wrap.hidden = false;
@@ -685,9 +701,21 @@ function renderSuggest(words, metaItems) {
     b.type = 'button';
     b.className = 'suggest-chip';
     b.textContent = w;
+    // 语义扩展项前置一个 ≈，标题里标来源——让用户知道这条是「猜的」，
+    // 与确定命中的字面结果区分开（source 由后端给，默认 exact）。
+    const isSemantic = !!(m && m.source === 'semantic');
+    if (isSemantic) {
+      b.classList.add('suggest-semantic');
+      const mark = document.createElement('span');
+      mark.className = 'chip-sem';
+      mark.textContent = '≈';
+      b.prepend(mark);
+    }
+    const semNote = isSemantic ? '语义扩展' : '';
     // 有热度/中文就带上，帮用户判断哪个更常见
     if (m) {
-      b.title = [m.zh || '', m.count ? `热度 ${m.count.toLocaleString()}` : '']
+      b.title = [semNote, m.zh || '',
+                 m.count ? `热度 ${m.count.toLocaleString()}` : '']
         .filter(Boolean).join(' · ') || '左键填入替换框；右键收藏';
       if (m.zh) {
         const z = document.createElement('span');
@@ -811,7 +839,17 @@ function showInputChips(names, metaItems) {
     b.type = 'button';
     b.className = 'suggest-chip';
     b.textContent = w;
-    b.title = [m.zh || '', m.count ? `热度 ${m.count.toLocaleString()}` : '']
+    // 与「还能怎么说」列表一致：语义扩展项前置 ≈，标题标来源。
+    const isSemantic = !!(m && m.source === 'semantic');
+    if (isSemantic) {
+      b.classList.add('suggest-semantic');
+      const mark = document.createElement('span');
+      mark.className = 'chip-sem';
+      mark.textContent = '≈';
+      b.prepend(mark);
+    }
+    const semNote = isSemantic ? '语义扩展' : '';
+    b.title = [semNote, m.zh || '', m.count ? `热度 ${m.count.toLocaleString()}` : '']
       .filter(Boolean).join(' · ') || '左键填入替换框；右键收藏';
     if (m.zh || m.count) b.title += '；右键收藏';
     if (m.zh) {

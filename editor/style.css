@@ -816,6 +816,18 @@ textarea.zh-hit {
   font-size: 11px;
 }
 
+/* 语义扩展候选：前置一个 ≈ 标记，提示「这条是猜的」，与字面命中区分开。
+ * 不用彩色整块 —— 语义项只是「可能相关」，染得太醒目会让人误以为更可信。 */
+.suggest-chip .chip-sem {
+  margin-right: .3rem;
+  color: #b4762a;
+  font-weight: 600;
+}
+
+.suggest-chip.suggest-semantic {
+  border-style: dashed;
+}
+
 /* 收藏夹：列表限高，数量多时滚动；每行右侧留一个明确的移除按钮。
  * 不用纯悬停操作——列表本身会滚动，悬停目标会跑。 */
 .favorite-search {

@@ -133,8 +133,14 @@ def _run_one(builder, *, item_id: str, name: str, group: str, path: str = "",
 def run_check(*, localmt_model: str, template_path: str,
               localmt_enabled: bool, local_recaption_enabled: bool,
               localmt_status: dict | None, local_recaption_running: bool,
-              wash_running: bool) -> dict:
-    """跑一遍全部检查，返回可直接渲染的结构；从不抛异常。"""
+              wash_running: bool, semantic_status: dict | None = None) -> dict:
+    """跑一遍全部检查，返回可直接渲染的结构；从不抛异常。
+
+    semantic_status 由 routes 组装（能力启用时才真的探测一次 Ollama）。
+    本模块不认识服务地址、不发网络请求——这是检查「只读」边界的一部分。
+    结构：{"enabled": bool, "reachable": bool, "models": [...],
+           "model": str, "index": {state, count}, "base_url": str}
+    """
     model, mmproj = rc.model_paths()
 
     if localmt_status and localmt_status.get("busy"):
@@ -184,6 +190,12 @@ def run_check(*, localmt_model: str, template_path: str,
         {"id": "workflows", "name": "工作流模板", "items": workflows},
     ]
 
+    # 语义检索依赖：能力启用时才出现并计入汇总；停用时如实报告但不算问题。
+    semantic_item = _check_semantic(semantic_status)
+    if semantic_item is not None:
+        groups.append({"id": "semantic", "name": "语义检索",
+                       "items": [semantic_item]})
+
     active = [it for g in groups for it in g["items"] if it["enabled"]]
     summary = {
         "ok": sum(it["status"] == STATUS_OK for it in active),
@@ -195,3 +207,45 @@ def run_check(*, localmt_model: str, template_path: str,
         "healthy": all(it["status"] == STATUS_OK for it in active),
     }
     return {"groups": groups, "summary": summary}
+
+
+def _check_semantic(st: dict | None) -> dict | None:
+    """语义检索条目。st 缺失（routes 判定能力未启用）时返回「未启用」条目。
+
+    三项事实：服务可达、模型存在、索引状态（就绪 / 缺失 / 过期）。
+    索引缺失/过期只报 warn——下次检索会自动重建，不算环境故障。
+    """
+    if st is None:
+        return None
+    enabled = bool(st.get("enabled"))
+    base_url = st.get("base_url") or ""
+    model = st.get("model") or ""
+    group = "semantic"
+
+    if not enabled:
+        return _item("semantic", "语义检索（tag 向量索引）", group, STATUS_OK,
+                     "当前配置未启用", base_url, enabled=False)
+
+    if not st.get("reachable"):
+        return _item("semantic", "语义检索（tag 向量索引）", group, STATUS_FAIL,
+                     f"本机嵌入服务不可达：{base_url}", base_url,
+                     fix="启动 Ollama（ollama serve），或确认设置里的服务地址。",
+                     enabled=True)
+
+    models = st.get("models") or []
+    if model and model not in models:
+        return _item("semantic", "语义检索（tag 向量索引）", group, STATUS_FAIL,
+                     f"服务可达，但缺少嵌入模型：{model}", base_url,
+                     fix=f"在终端运行 ollama pull {model}。", enabled=True)
+
+    index = st.get("index") or {}
+    state = index.get("state")
+    count = int(index.get("count") or 0)
+    if state == "ready":
+        return _item("semantic", "语义检索（tag 向量索引）", group, STATUS_OK,
+                     f"就绪 · {count} 条", base_url, enabled=True)
+    # missing / stale → warn：检索时会自动重建
+    detail = ("索引尚未构建（首次检索时会在后台重建）" if state == "missing"
+              else f"索引已过期（词库或模型变化，下次检索会重建，当前 {count} 条）")
+    return _item("semantic", "语义检索（tag 向量索引）", group, STATUS_WARN,
+                 detail, base_url, enabled=True)

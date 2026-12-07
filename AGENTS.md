@@ -58,6 +58,7 @@ ComfyUI-caption-dataset/
 | `history.py` | 300 | 版本历史存取 + 跨文件改动总览扫描 | 中：uid 语义见 §5.3；`scan_overview` 只读勿建目录 |
 | `difftext.py` | 225 | 行级 + 词级 diff | 中：只此一份实现 |
 | `tagdict.py` | 182 | Danbooru 词库 | 低 |
+| `semantic.py` | 340 | 语义检索：Ollama 嵌入 + 向量索引 + 混合检索 | 中：可选增强，**语料必须含中文**；见 §5.26 |
 | `favorites.py` | 219 | 跨数据集收藏夹存取（含中文释义） | 低：文本快照，不碰数据集路径 |
 | `datasets.py` | 642 | 图片增删改名 + `index.tsv` 同步 | **高**：会搬动用户文件；见 §5.19 |
 | `reviewed.py` | 105 | 人工审阅标记存取（`.caption_reviewed.json`） | 低：新文件，不碰字幕与图片；见 §5.22 |
@@ -894,6 +895,104 @@ except ComfyError:
 违反 `openspec/specs/comfy-workflow-invocation/spec.md` 的「同类多个 MUST 拒绝并说明歧义」。
 改成先 `any(find_nodes(...))` 数个数再决定回退。**教训**：用 `except` 做「没有就试下一个」
 时，要确认被吞掉的只有「没有」这一种，不是「没有 + 有多个」。
+
+---
+
+### 5.26 语义检索：语料必须含中文，且是可选增强
+
+实现在 `semantic.py`，接口在 `routes.api_tags_search`（混合模式）与
+`api_env_check`（依赖检查）。规格见 `openspec/specs/semantic-tag-retrieval/`。
+
+**① 被嵌入的文本必须同时含中文释义与英文名。** 这是功能成立与否的分界，不是偏好。
+实测（`qwen3-embedding:0.6b`）：只用英文名做语料时，中文查询「银发」返回
+`age_regression`（0.592，完全无关）；改成「中文 + 英文名」后同一查询返回
+`silver_hair`（0.771）。原因：中文查英文名是跨语言检索，单语语料必然失配。
+`semantic._corpus_text()` 是唯一构造点，改它要同步 `test_semantic.py`。
+
+**② 只索引有中文释义的条目（≈1.06 万条），不是全量 14 万。** 没有中文桥的条目
+在语义层没有增量价值（问中文答英文名）；扩到 14 万只让索引与建索引耗时放大 13 倍。
+冷门 tag 仍靠字面检索——那本来就是它们唯一可用的路径。
+
+**③ 混合检索：字面优先、语义补足、去重按正名。** `api_tags_search` 先跑字面；
+`len(literal) >= limit` 时不发 embed（常见前缀 `whi`/`bre` 永远走快路径）。
+语义项用 `td.DICT.get()` 补齐 count/中文后**按归一后的正名去重**——索引里存的是
+字幕写法（`older`），tagdict 把它解析成正名（`aged_up`），若按原始名去重，
+`older` 和 `aged_up` 会被当成两条分别放进结果（实测「银发」查询里 `aged_up` 重复
+出现两次，2026-12-07 修）。
+
+**③b 语义层能捞回字面层的结构性盲区——这是它最强的理由，不是「锦上添花」。**
+tagdict 主表 `_by_name` 只收录 `danbooru.csv`（14 万条英文）里存在的条目；中文包
+`Tags-zh-full-pack.csv`（2.1 万行）里有些条目**在 danbooru.csv 里一条都没有**，
+它们永远进不了 `_by_name`，字面检索也永远查不到。实测（2026-12-07）：
+
+- 中文包第 4253 行有 `bunny_girl,兔娘|兔女郎`，但 `grep '^bunny_girl,' danbooru.csv`
+  **命中 0** → `bunny_girl` 不在 `_by_name` 里
+- 所以 `search_chinese('兔女郎')` 只返回 3 条（`playboy_bunny` / `reverse_bunnysuit`
+  / `translucent_bunnysuit`），**漏掉释义字面完全吻合的 `bunny_girl`**
+- 语义索引的语料直接读中文包（不 join danbooru.csv），因此包含 `bunny_girl`，
+  开启后以 0.6815 把它补进结果
+
+**这是「语料必须含中文」（①）之外的另一条硬要求**：索引语料要**独立从中文包构建**，
+不能为了「只索引 danbooru 里有的」而 join——那会主动丢掉这类只有中文包才有的条目。
+
+**③c 搜索结果缓存必须随「保存设置」作废。** `app-editor.js` 的 `tagSearchCache`
+键里含 `searchEpoch`，`invalidateTagSearchCache()`（每次保存设置调用）自增它并清空
+缓存。原因：同一个词在语义开关两侧返回的条数不同（关闭只有字面、开启补足到 limit），
+若键里不含版本号，**切换开关后仍命中切换前的旧结果**，表现为「开关切了搜索没变」。
+只认「已保存」的状态，不读 DOM 当前值——服务端行为只在保存时变。
+
+**③d 「没开语义也有 10 个词」正常，不是缓存泄漏。** 实测最常见的查询字面本来就满
+10 条：`女仆`/`girl`/`花`/`猫`/`裙子`/`笑`/`whi`/`bre`/`long`/`hair`/`blue`/`dress`/
+`smile` 全是 10。字面满数时语义层**根本不发请求**（③ 的快路径）。只有字面不足 limit
+的查询（`兔女郎` 3、`白发` 1、`银发` 0、`背景虚化` 0、`手的纹身` 0）才会看到语义补足。
+
+**④ 默认关闭、不可用即降级。** `embedding_enabled` 缺省 `false`。关闭时不发请求、
+不建索引、不读索引。开启后 Ollama 没装/没起/模型没拉/超时——`sem.search` 一律返回
+空列表，检索走字面结果，**绝不抛异常**。环境检查的语义条目在停用时不显示，也就
+不会去探测服务（保持「能力没开就不碰 Ollama」的边界）。
+
+**⑤ 所有 embed 调用走 `asyncio.to_thread`。** `routes.py` 是 aiohttp 协程；同步等
+Ollama 会卡死整个事件循环（表现为「查个词整页转圈」）。`semantic.py` 自身同步、
+无事件循环依赖，由调用方包线程池。
+
+**⑥ 索引持久化 + 指纹，绝不每次启动重建。** 建一次索引 CPU 约 6.4 分钟（实测 384s
+@ 10633 条）、GPU 约 110s。`runtime/tag_embeddings.npz` 内嵌 `model` / `dim` /
+`csv_mtime` / `csv_size`；任一不符或文件损坏 → 重建。文件损坏视为 missing，不让检索报错。
+
+**⑦ 默认跑 CPU（`embedding_num_gpu=0`），不做自动切换。** GPU 只快约 20ms
+（19 vs 41ms），却占 1.6 GB 显存（实测 `/api/ps` 里 `size_vram` 与 `size` 相等，
+即全部权重进显存），会和 ToriiGate(4.6GB)/Hy-MT3(5.6GB) 抢 8 GB 卡
+（§5.13）。自动切换需要探测显存，那是副作用（§5.25）。要 GPU 在设置里显式开。
+
+**`num_gpu` 的取值是 `0` 或 `-1`，负数绝不能夹成 0。** Ollama 的语义是「层数」：
+未指定或负数 = 尽可能多加载到 GPU，`0` = 不进 GPU。前端下拉选 GPU 时发的就是
+`-1`。`routes._normalize_num_gpu()` 是唯一归一化点（读写共用），**曾经**在保存与
+读取两处都写 `max(0, n)`，把 `-1` 静默改成 `0` → 用户选了 GPU、磁盘存成 CPU、
+重新打开设置又显示「CPU（推荐）」，看着像显示 bug，实际是值被写坏。
+`test_routes.py` 里原先那条「num_gpu 负数夹到 0」断言把错误行为固化成了契约，
+已改成「`-1` 原样落盘、原样读回」。**修完必须重启 ComfyUI** 才生效
+（aiohttp 路由 import 时注册，§3.2）——用户「刚重启过 8188」仍看到 CPU，
+正是因为那次重启发生在修复之前。
+
+**⑧ `ollama_base_url` 只接受回环地址。** 这个地址会被服务端拿去发请求，接受任意
+主机等于开 SSRF 面（与 `api_reveal` 白名单同一思路）。`_is_loopback_url()` 用
+`urllib.parse` 解析而非字符串前缀——`http://127.0.0.1.evil.com` 前缀像回环、实际不是。
+校验放在所有配置字段之前（§5.24 ⑫ 的教训：提前 return 会丢掉后面的字段）。
+
+**⑨ 测试里 `\b` `\s` 别写进 JS 模板字符串。** `test_editor_frontend.js` 用
+`` vm.runInContext(`...`) `` 跑断言；正则里的 `\b` 会被转义成退格符 `\x08`、`\s`
+变成字面 `s`，导致匹配恒假。用 `String(x).split(' ').includes(c)` 这类不含反斜杠的写法。
+
+**⑩ `≈` 标记有三个渲染点，必须同时标。** 语义结果要让人能区分「词库确定命中」与
+「向量猜的」（`source: "exact" | "semantic"`）。渲染候选的地方是三处副本：
+`app-editor.js` 的 `renderSuggest`（「还能怎么说」）、`showInputChips`（替换框输入
+候选）、`app-tag.js` 的 `loadAddTagHelp`（Tag 模式新增 tag）。漏一处就出现
+「一个弹窗标了、另一个没标」。样式同为 `.suggest-semantic` 虚框 + `.chip-sem` 的 `≈`。
+`test_editor_frontend.js` §28.9/28.10 三处都有断言。
+
+**⑪ 测试里要让沙箱的 `setTimeout` 立即执行。** 沙箱桩的 `setTimeout` 是空实现
+（不执行回调），Tag 模式的 500ms 防抖永远不触发。测 `loadAddTagHelp` 时必须临时把
+`sandbox.setTimeout` 换成立即执行的版本，测完再换回。
 
 ## 6. 前端陷阱（都实际踩过）
 

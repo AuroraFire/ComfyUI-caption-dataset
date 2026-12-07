@@ -411,13 +411,24 @@ function loadAddTagHelp() {
       b.type = 'button';
       b.className = 'suggest-chip';
       b.textContent = h.name;
+      // 与替换弹窗一致：语义扩展项前置 ≈ 并标来源，让用户知道这条是「猜的」。
+      // source 由后端给，缺省视为字面命中（exact）。
+      const isSemantic = h.source === 'semantic';
+      if (isSemantic) {
+        b.classList.add('suggest-semantic');
+        const mark = document.createElement('span');
+        mark.className = 'chip-sem';
+        mark.textContent = '≈';
+        b.prepend(mark);
+      }
       if (h.zh) {
         const z = document.createElement('span');
         z.className = 'chip-zh';
         z.textContent = h.zh;
         b.append(z);
       }
-      b.title = h.zh || h.name;
+      b.title = [isSemantic ? '语义扩展' : '', h.zh || h.name]
+        .filter(Boolean).join(' · ');
       b.onclick = () => {
         input.value = h.name;
         loadAddTagHelp();

@@ -289,6 +289,18 @@
             百度凭据
           </button>
 
+          <!-- 语义检索：让「中文说法 / 描述性短语」也能搜到 tag。归在「翻译」组最后，
+               因为它服务的是词库检索这条链路。默认关闭，没装 Ollama 的人不必理会。 -->
+          <button type="button" class="settings-nav-item" role="tab"
+                  aria-selected="false" data-tab="semantic">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="6"/><path d="M20 20l-4.3-4.3"/>
+              <path d="M11 8.2v5.6M8.2 11h5.6"/>
+            </svg>
+            语义检索
+          </button>
+
           <div class="settings-nav-label">生成</div>
           <button type="button" class="settings-nav-item" role="tab"
                   aria-selected="false" data-tab="prompts">
@@ -489,6 +501,72 @@
 
             <!-- 凭据长度不对时在这里点明，而不是让人对着 52003 猜 -->
             <div class="cred-hint" id="credHint" hidden></div>
+          </div>
+
+          <!-- 语义检索：可选增强。用本机 Ollama 的嵌入模型给 tag 词库补一层语义召回，
+               让「银发」「半透明衣服」这类中文说法和组合短语也能找到官方 tag。
+               默认关闭：没装 Ollama 的人不该因为这项功能报错。
+               按 AGENTS.md §5.24 ⑪：有可替换配置就必须让人看见「当前用的是哪个」。 -->
+          <div class="settings-panel" role="tabpanel" data-panel="semantic" hidden>
+            <div class="settings-group-head">
+              <h6>语义检索</h6>
+              <p>让「中文说法 / 描述性短语」也能搜到 tag，是词库字面检索的可选增强。
+                 <b>默认关闭</b>。需要本机装 <code>Ollama</code> 并拉取嵌入模型；关着时完全不影响现有功能。</p>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">启用语义检索</p>
+                <p class="settings-row-desc">开启后，字面检索结果不足时用向量检索补足。
+                  字面命中的结果始终排在前面，语义结果带 <b>≈</b> 标记。</p>
+              </div>
+              <div class="settings-row-ctl">
+                <div class="form-check form-switch">
+                  <input class="form-check-input" type="checkbox" role="switch"
+                         id="embeddingEnabled">
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">服务地址</p>
+                <p class="settings-row-desc">只支持本机回环地址（<code>127.0.0.1</code> / <code>localhost</code> / <code>::1</code>）。
+                  留空 = 默认 <code>http://127.0.0.1:11434</code>。</p>
+                <div class="settings-cred-ctl">
+                  <input type="text" class="form-control form-control-sm mono" id="ollamaBaseUrlInput"
+                         placeholder="留空 = http://127.0.0.1:11434"
+                         autocomplete="off" spellcheck="false">
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">嵌入模型</p>
+                <p class="settings-row-desc">留空 = 默认 <code>qwen3-embedding:0.6b</code>。
+                  换模型后索引会自动重建。</p>
+                <div class="settings-cred-ctl">
+                  <input type="text" class="form-control form-control-sm mono" id="embeddingModelInput"
+                         placeholder="留空 = qwen3-embedding:0.6b"
+                         autocomplete="off" spellcheck="false">
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">运行设备</p>
+                <p class="settings-row-desc">默认纯 CPU：GPU 只快约 20ms，却要占约 1.2 GB 显存，
+                  会和本地翻译 / 重新描述抢显卡。显存宽裕才建议开 GPU。</p>
+              </div>
+              <div class="settings-row-ctl">
+                <select class="form-select form-select-sm" id="embeddingNumGpu">
+                  <option value="0">CPU（推荐）</option>
+                  <option value="-1">GPU（全部层）</option>
+                </select>
+              </div>
+            </div>
           </div>
 
           <!-- 重新描述：后端 + 提示词 -->

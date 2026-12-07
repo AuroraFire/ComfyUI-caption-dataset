@@ -529,6 +529,13 @@ function settingsDirtyFields(current, saved) {
   // 地址只去尾斜杠：http://h:8188 与 http://h:8188/ 是同一个，但大小写有意义的部分不管。
   const noSlash = (v) => text(v).replace(/\/+$/, '');
   if (noSlash(cur.comfyBaseUrl) !== noSlash(old.comfyBaseUrl)) pending.push('ComfyUI 地址');
+  // 语义检索：开关按布尔比、地址去尾斜杠、模型名 trim、设备按整数比。
+  // 都随「保存设置」走，关窗会丢，归 pending。
+  const asBool = (v) => (v === true || v === 'true' || v === 'on' || v === 1);
+  if (asBool(cur.embeddingEnabled) !== asBool(old.embeddingEnabled)) pending.push('语义检索开关');
+  if (noSlash(cur.ollamaBaseUrl) !== noSlash(old.ollamaBaseUrl)) pending.push('Ollama 地址');
+  if (text(cur.embeddingModel) !== text(old.embeddingModel)) pending.push('嵌入模型名');
+  if (text(cur.embeddingNumGpu) !== text(old.embeddingNumGpu)) pending.push('语义检索设备');
 
   const applied = [];
   if (text(cur.translate_engine) && text(cur.translate_engine) !== text(old.translate_engine)) {

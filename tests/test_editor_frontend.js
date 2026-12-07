@@ -40,7 +40,6 @@ const innerHTMLLog = [];
 function makeEl(tag) {
   const el = {
     tagName: String(tag).toUpperCase(),
-    className: '',
     id: '',
     title: '',
     hidden: false,
@@ -60,6 +59,13 @@ function makeEl(tag) {
         return on;
       },
     },
+    // 真实 DOM 里 className 与 classList 是同一个底层属性。桩里若分开存，
+    // 「className = 'x' 再 classList.add('y')」在生产正确、测试却看不出来。
+    // 这里让两者共享 classList._set。
+    get className() { return Array.from(this.classList._set).join(' '); },
+    set className(v) {
+      this.classList._set = new Set(String(v || '').split(/\s+/).filter(Boolean));
+    },
     get textContent() { return this._text; },
     set textContent(v) { this._text = String(v); this.children.length = 0; },
     // 真实 DOM 会把字符串解析成节点；这里只记录，用来断言没人往这写用户输入
@@ -77,6 +83,14 @@ function makeEl(tag) {
       });
     },
     appendChild(n) { this.append(n); return n; },
+    prepend(...nodes) {
+      nodes.forEach((n) => {
+        if (n && typeof n === 'object') {
+          n.parentNode = this;
+          this.children.unshift(n);
+        } else this._text = String(n) + this._text;
+      });
+    },
     setAttribute(k, v) { this.attributes[k] = String(v); },
     getAttribute(k) { return this.attributes[k]; },
     removeAttribute(k) { delete this.attributes[k]; },
@@ -1062,12 +1076,13 @@ setImmediate(() => {
   const ov = JSON.parse(vm.runInContext(`
     JSON.stringify((() => {
       const made = __made;
-      const cards = made.filter(e => e.className === 'ov-card');
+      const hasCls = (e, c) => String(e.className || '').split(' ').includes(c);
+      const cards = made.filter(e => hasCls(e, 'ov-card'));
       const imgs = made.filter(e => e.tagName === 'IMG');
       const badges = made.filter(e => e.className && e.className.startsWith('ov-badge'));
-      const stems = made.filter(e => e.className === 'ov-card-stem');
-      const metas = made.filter(e => e.className === 'ov-card-meta');
-      const counts = made.filter(e => e.className === 'ov-card-count');
+      const stems = made.filter(e => hasCls(e, 'ov-card-stem'));
+      const metas = made.filter(e => hasCls(e, 'ov-card-meta'));
+      const counts = made.filter(e => hasCls(e, 'ov-card-count'));
       return {
         cardCount: cards.length,
         imgCount: imgs.length,
@@ -1800,6 +1815,8 @@ const envAsyncChecks = (async () => {
   check('读失败时保留当前显示', el('openaiModelInput').value === 'keep-me',
     el('openaiModelInput').value);
   sandbox.fetch = realFetch;
+
+  await semanticRenderChecks();
 })().catch((e) => {
   check('28.8 未抛异常', false, String(e));
 }).finally(() => finish());
@@ -1819,13 +1836,181 @@ check('readSettingsFields 含重新描述后端', fields.recaptionBackend === 'a
   JSON.stringify(fields.recaptionBackend));
 check('readSettingsFields 含重新描述模型名', fields.recaptionModel === 'v',
   JSON.stringify(fields.recaptionModel));
-  // 汇总由最后一节（异步）收尾后调用，见 28.8。
-  function finish() {
-    console.log('\n' + '='.repeat(68));
-    if (failures.length) {
-      console.log(`失败 ${failures.length} 项: ${failures.join(', ')}`);
-      process.exit(1);
-    }
-    console.log('全部通过');
+
+// 28.9 语义检索：字段读取、脏检查、来源标记
+vm.runInContext(`
+  document.getElementById('embeddingEnabled').checked = true;
+  document.getElementById('ollamaBaseUrlInput').value = 'http://localhost:11434';
+  document.getElementById('embeddingModelInput').value = 'qwen3-embedding:0.6b';
+  document.getElementById('embeddingNumGpu').value = '0';
+`, sandbox);
+const semFields = get('readSettingsFields')();
+check('readSettingsFields 含语义开关', semFields.embeddingEnabled === true,
+  JSON.stringify(semFields.embeddingEnabled));
+check('readSettingsFields 含 Ollama 地址',
+  semFields.ollamaBaseUrl === 'http://localhost:11434',
+  JSON.stringify(semFields.ollamaBaseUrl));
+check('readSettingsFields 含嵌入模型名',
+  semFields.embeddingModel === 'qwen3-embedding:0.6b',
+  JSON.stringify(semFields.embeddingModel));
+
+// 脏检查：只改语义字段 → pending 非空且点名；未改 → 不报
+const dirtyBase = {
+  embeddingEnabled: false, ollamaBaseUrl: 'http://127.0.0.1:11434',
+  embeddingModel: 'qwen3-embedding:0.6b', embeddingNumGpu: '0',
+};
+const dSame = get('settingsDirtyFields')({ ...dirtyBase }, { ...dirtyBase });
+check('语义字段未改不报脏', dSame.pending.length === 0, JSON.stringify(dSame.pending));
+
+const dOn = get('settingsDirtyFields')(
+  { ...dirtyBase, embeddingEnabled: true }, { ...dirtyBase });
+check('开启语义被判脏并点名',
+  dOn.pending.some((s) => s.includes('语义检索')), JSON.stringify(dOn.pending));
+
+const dSemUrl = get('settingsDirtyFields')(
+  { ...dirtyBase, ollamaBaseUrl: 'http://127.0.0.1:11434/' }, { ...dirtyBase });
+check('只改斜杠方向不算脏（去尾斜杠归一）', dSemUrl.pending.length === 0,
+  JSON.stringify(dSemUrl.pending));
+
+// 来源标记：语义项带 ≈ 与虚线类，字面项不带
+vm.runInContext(`
+  renderSuggest(['white_hair', 'sem_only_tag'], [
+    { name: 'white_hair', zh: '白发', count: 100, source: 'exact' },
+    { name: 'sem_only_tag', zh: '语义', source: 'semantic', score: 0.8 },
+  ]);
+`, sandbox);
+const chipEls = [];
+(function walk(node) {
+  for (const c of node.children || []) {
+    if (String(c.className || '').split(/\s+/).includes('suggest-chip')) chipEls.push(c);
+    walk(c);
   }
+})(el('replaceSuggest'));
+check('渲染出两个候选', chipEls.length === 2, String(chipEls.length));
+const semChip = chipEls.find((c) => c.textContent.includes('sem_only_tag'));
+const exactChip = chipEls.find((c) => c.textContent.includes('white_hair'));
+check('语义项带 suggest-semantic 类',
+  semsemHasClass(semChip), semChip ? semChip.className : 'missing');
+check('语义项含 ≈ 标记',
+  semChip && semChip.children.some((c) => c.textContent === '≈'),
+  semChip ? String(semChip.children.length) : 'missing');
+check('字面项不带语义类',
+  exactChip && !String(exactChip.className).includes('suggest-semantic'),
+  exactChip ? exactChip.className : 'missing');
+check('字面项无 ≈ 标记',
+  exactChip && !exactChip.children.some((c) => c.textContent === '≈'),
+  exactChip ? 'has-mark' : 'missing');
+
+function semsemHasClass(chip) {
+  return !!(chip && String(chip.className).includes('suggest-semantic'));
+}
+
+// 28.10 / 28.11 另外两个渲染点也要标 ≈，以及缓存失效。
+// 这三点（renderSuggest / showInputChips / loadAddTagHelp）是同一件事的三个副本，
+// 漏一处就会出现「一个弹窗标了、另一个没标」的不一致。
+// 需要在 async 上下文里跑（Tag 模式有 500ms 防抖），所以包成函数由 28.8 的 IIFE await。
+async function semanticRenderChecks() {
+function chipsIn(rootEl) {
+  const out = [];
+  (function walk(node) {
+    for (const c of node.children || []) {
+      if (String(c.className || '').split(/\s+/).includes('suggest-chip')) out.push(c);
+      walk(c);
+    }
+  })(rootEl);
+  return out;
+}
+function hasSemMark(chip) {
+  return !!(chip && chip.children.some((c) => c.textContent === '≈'));
+}
+function hasSemClass(chip) {
+  return !!(chip && String(chip.className || '').split(/\s+/).includes('suggest-semantic'));
+}
+
+// 替换框输入候选
+vm.runInContext(`
+  showInputChips(['bunny_girl', 'playboy_bunny'], [
+    { name: 'bunny_girl', zh: '兔娘', source: 'semantic' },
+    { name: 'playboy_bunny', zh: 'playboy兔女郎', count: 103599, source: 'exact' },
+  ]);
+`, sandbox);
+const inChips = chipsIn(el('inputSuggest'));
+const inSem = inChips.find((c) => c.textContent.includes('bunny_girl'));
+const inExact = inChips.find((c) => c.textContent.includes('playboy_bunny'));
+check('输入候选：语义项带 ≈', hasSemMark(inSem), inSem ? 'has-mark' : 'missing');
+check('输入候选：语义项带虚线类', hasSemClass(inSem), inSem ? inSem.className : 'missing');
+check('输入候选：字面项无 ≈', inExact && !hasSemMark(inExact), inExact ? 'leaked' : 'missing');
+
+// Tag 模式新增 tag（异步，500ms 防抖）——用假的 searchTags 直接喂结果。
+// 沙箱里的 setTimeout 是空实现（不执行回调），这里临时换成立即执行，
+// 否则防抖回调永远不跑，测不到渲染逻辑。
+sandbox.__semHits = [
+  { name: 'rabbit_girl', zh: '兔娘', source: 'semantic' },
+  { name: 'playboy_bunny', zh: 'playboy兔女郎', count: 103599, source: 'exact' },
+];
+const realSetTimeout = sandbox.setTimeout;
+sandbox.setTimeout = (fn) => { if (typeof fn === 'function') fn(); return 0; };
+vm.runInContext(`
+  globalThis.__origSearchTags = searchTags;
+  searchTags = async () => globalThis.__semHits;
+  document.getElementById('addTagInput').value = '兔女郎';
+  loadAddTagHelp();
+`, sandbox);
+await new Promise((r) => setTimeout(r, 50));
+sandbox.setTimeout = realSetTimeout;
+const tagChips = chipsIn(el('addTagSuggest'));
+const tagSem = tagChips.find((c) => c.textContent.includes('rabbit_girl'));
+const tagExact = tagChips.find((c) => c.textContent.includes('playboy_bunny'));
+check('Tag 模式：语义项带 ≈', hasSemMark(tagSem), tagSem ? tagSem.textContent : 'missing');
+check('Tag 模式：语义项带虚线类', hasSemClass(tagSem), tagSem ? tagSem.className : 'missing');
+check('Tag 模式：字面项无 ≈', tagExact && !hasSemMark(tagExact),
+  tagExact ? 'leaked' : 'missing');
+vm.runInContext(`searchTags = globalThis.__origSearchTags;`, sandbox);
+
+// 28.11 缓存失效：同名查询在「保存设置后」必须重新打后端
+// 用假的 api 计数：第一次 3 条字面，保存后应重新请求并能拿到语义补足结果。
+sandbox.__apiCalls = 0;
+sandbox.__apiReturn = { items: [{ name: 'a', source: 'exact' }] };
+vm.runInContext(`
+  globalThis.__origApi = api;
+  api = async (url) => {
+    if (String(url).indexOf('/tags/search') === 0) {
+      globalThis.__apiCalls += 1;
+      return globalThis.__apiReturn;
+    }
+    return globalThis.__origApi(url);
+  };
+`, sandbox);
+sandbox.__apiReturn = { items: [{ name: 'a', source: 'exact' }] };
+const cacheQ = 'cache_probe_' + Date.now();
+const r1 = await get('searchTags')(cacheQ, 10);
+const callsAfter1 = sandbox.__apiCalls;
+const r2 = await get('searchTags')(cacheQ, 10);
+check('缓存命中：第二次不多打后端', sandbox.__apiCalls === callsAfter1,
+  `${callsAfter1} -> ${sandbox.__apiCalls}`);
+check('缓存命中：返回同一份', r1 === r2, 'different refs');
+// 保存设置 → 缓存作废 → 同名查询重新打后端，且拿到新结果
+sandbox.__apiReturn = { items: [
+  { name: 'a', source: 'exact' },
+  { name: 'b', source: 'semantic', score: 0.7 },
+] };
+get('invalidateTagSearchCache')();
+const r3 = await get('searchTags')(cacheQ, 10);
+check('保存后缓存失效：重新打后端', sandbox.__apiCalls === callsAfter1 + 1,
+  `${callsAfter1} -> ${sandbox.__apiCalls}`);
+check('保存后拿到新结果（含语义项）',
+  Array.isArray(r3) && r3.length === 2 && r3[1].source === 'semantic',
+  JSON.stringify(r3));
+vm.runInContext(`api = globalThis.__origApi;`, sandbox);
+}
+
+// 汇总由最后一节（异步）收尾后调用，见 28.8。
+function finish() {
+  console.log('\n' + '='.repeat(68));
+  if (failures.length) {
+    console.log(`失败 ${failures.length} 项: ${failures.join(', ')}`);
+    process.exit(1);
+  }
+  console.log('全部通过');
+}
 });

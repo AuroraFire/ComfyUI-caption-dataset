@@ -738,6 +738,197 @@ try:
     finally:
         routes.RUNTIME_DIR, routes.CONFIG_FILE = cfg_backup
 
+    print("   语义检索配置：单独提交字段、回环地址白名单、默认关闭")
+
+    emb_dir = os.path.join(tmp, "embcfg")
+    os.makedirs(emb_dir, exist_ok=True)
+    emb_cfg = os.path.join(emb_dir, "editor_config.json")
+    emb_backup = (routes.RUNTIME_DIR, routes.CONFIG_FILE)
+    try:
+        routes.RUNTIME_DIR = emb_dir
+        routes.CONFIG_FILE = emb_cfg
+        emb_root = os.path.join(tmp, "embroot")
+        os.makedirs(emb_root, exist_ok=True)
+        with open(emb_cfg, "w", encoding="utf-8") as f:
+            json.dump({"root": emb_root, "recent_roots": [emb_root],
+                       "translate_engine": "local"}, f)
+
+        # 默认：未配置即关闭、地址/模型取默认值
+        cfg0 = routes._load_config()
+        check("语义默认关闭", routes._embedding_enabled(cfg0) is False)
+        check("语义默认地址为回环",
+              routes._ollama_base_url(cfg0) == routes.DEFAULT_OLLAMA_BASE_URL,
+              routes._ollama_base_url(cfg0))
+        check("语义默认模型",
+              routes._embedding_model(cfg0) == routes.DEFAULT_EMBEDDING_MODEL,
+              routes._embedding_model(cfg0))
+        check("语义默认 CPU", routes._embedding_num_gpu(cfg0) == 0, str(cfg0))
+
+        # 单独提交 embedding_enabled 只改它，不动 root / 引擎
+        status, body, err = call(routes.api_save_config,
+                                 FakeRequest(body={"embedding_enabled": True}))
+        check("开启语义返回 200", status == 200, f"{status} {err}")
+        with open(emb_cfg, encoding="utf-8") as f:
+            saved = json.load(f)
+        check("磁盘上 embedding_enabled 已 true",
+              saved.get("embedding_enabled") is True, str(saved))
+        check("开启语义不动 root", saved.get("root") == emb_root, str(saved.get("root")))
+        check("开启语义不动引擎", saved.get("translate_engine") == "local",
+              str(saved.get("translate_engine")))
+
+        # 回环白名单：非回环拒绝且不落盘
+        status, body, err = call(
+            routes.api_save_config,
+            FakeRequest(body={"ollama_base_url": "http://192.168.1.5:11434"}))
+        check("非回环地址被拒 400", status == 400, f"{status} {err}")
+        with open(emb_cfg, encoding="utf-8") as f:
+            saved = routes._load_config()
+        check("被拒地址不落盘",
+              routes._ollama_base_url(saved) == routes.DEFAULT_OLLAMA_BASE_URL,
+              str(saved.get("ollama_base_url")))
+
+        # 前缀伪装成回环也不放过
+        check("127.0.0.1.evil.com 不算回环",
+              routes._is_loopback_url("http://127.0.0.1.evil.com:11434") is False)
+        check("file:// 被拒", routes._is_loopback_url("file:///etc/passwd") is False)
+        check("localhost 算回环",
+              routes._is_loopback_url("http://localhost:11434") is True)
+        check("::1 算回环", routes._is_loopback_url("http://[::1]:11434") is True)
+
+        # 合法回环地址保存成功
+        status, body, err = call(
+            routes.api_save_config,
+            FakeRequest(body={"ollama_base_url": "http://localhost:11434/"}))
+        check("合法回环地址保存 200", status == 200, f"{status} {err}")
+        with open(emb_cfg, encoding="utf-8") as f:
+            saved = json.load(f)
+        check("回环地址去尾斜杠后落盘",
+              saved.get("ollama_base_url") == "http://localhost:11434",
+              str(saved.get("ollama_base_url")))
+
+        # num_gpu 的语义：0 = CPU，-1 = GPU 全部层。负数（含 -1）必须原样保留，
+        # 不能被夹成 0 —— 那是「选了 GPU、存成 CPU、再打开显示 CPU」的直接原因。
+        status, body, err = call(
+            routes.api_save_config,
+            FakeRequest(body={"embedding_num_gpu": -1}))
+        check("num_gpu=-1 保存 200", status == 200, f"{status} {err}")
+        with open(emb_cfg, encoding="utf-8") as f:
+            saved = json.load(f)
+        check("num_gpu=-1 原样落盘（GPU）", saved.get("embedding_num_gpu") == -1,
+              str(saved.get("embedding_num_gpu")))
+        check("num_gpu=-1 读回仍是 -1",
+              routes._embedding_num_gpu(routes._load_config()) == -1,
+              str(routes._embedding_num_gpu(routes._load_config())))
+
+        # 所有负数都归到 -1（Ollama 里负数 = 尽可能多上 GPU），非数字归 0。
+        check("num_gpu=-5 归为 -1", routes._normalize_num_gpu(-5) == -1,
+              str(routes._normalize_num_gpu(-5)))
+        check("num_gpu=0 保持 0", routes._normalize_num_gpu(0) == 0)
+        check("num_gpu 非数字归 0", routes._normalize_num_gpu("abc") == 0)
+        check("num_gpu=None 归 0", routes._normalize_num_gpu(None) == 0)
+    finally:
+        routes.RUNTIME_DIR, routes.CONFIG_FILE = emb_backup
+
+    print("   混合检索：字面够数不发 embed、字面不足语义补足、去重、降级")
+
+    # 用假的 sem.search 观察调用，不碰真 Ollama。
+    mix_dir = os.path.join(tmp, "mixcfg")
+    os.makedirs(mix_dir, exist_ok=True)
+    mix_cfg = os.path.join(mix_dir, "editor_config.json")
+    mix_backup = (routes.RUNTIME_DIR, routes.CONFIG_FILE)
+    sem_search_backup = routes.sem.search
+    try:
+        routes.RUNTIME_DIR = mix_dir
+        routes.CONFIG_FILE = mix_cfg
+        with open(mix_cfg, "w", encoding="utf-8") as f:
+            json.dump({"embedding_enabled": True}, f)
+
+        calls = {"n": 0, "args": None}
+
+        def fake_search(q, k, **kw):
+            calls["n"] += 1
+            calls["args"] = (q, k)
+            # 故意把第一个字面条目也返回，验证去重
+            return [{"name": "white_hair", "zh": "白发", "score": 0.9},
+                    {"name": "sem_only_tag", "zh": "语义专用", "score": 0.8}]
+
+        routes.sem.search = fake_search
+
+        # 1) 字面已够数（limit 很小，常见前缀必命中多）→ 不发 embed
+        status, body, err = call(
+            routes.api_tags_search,
+            FakeRequest({"q": "h", "limit": "1"}))
+        check("字面够数时 200", status == 200, f"{status} {err}")
+        check("字面够数时不调用语义", calls["n"] == 0, str(calls["n"]))
+
+        # 2) 字面不足（白发只命中 1 条）→ 语义补足、去重、来源标注
+        calls["n"] = 0
+        status, body, err = call(
+            routes.api_tags_search,
+            FakeRequest({"q": "白发", "limit": "5"}))
+        check("字面不足时 200", status == 200, f"{status} {err}")
+        items = body.get("items", [])
+        names = [i["name"] for i in items]
+        check("语义被调用一次", calls["n"] == 1, str(calls["n"]))
+        check("语义专有条目进了结果", "sem_only_tag" in names, str(names))
+        check("重复 tag 只出现一次", names.count("white_hair") == 1, str(names))
+        sem_items = [i for i in items if i.get("source") == "semantic"]
+        check("语义项带 source 标记", len(sem_items) >= 1, str(items))
+        check("字面项标 exact",
+              all(i.get("source") == "exact"
+                  for i in items if i["name"] != "sem_only_tag"), str(items))
+
+        # 3) 能力关闭 → 即便字面不足也不调用语义
+        with open(mix_cfg, "w", encoding="utf-8") as f:
+            json.dump({"embedding_enabled": False}, f)
+        calls["n"] = 0
+        status, body, err = call(
+            routes.api_tags_search,
+            FakeRequest({"q": "银发", "limit": "5"}))
+        check("能力关闭时不调用语义", calls["n"] == 0, str(calls["n"]))
+        check("能力关闭时结果无 semantic 标记",
+              all(i.get("source") != "semantic"
+                  for i in body.get("items", [])), str(body.get("items")))
+
+        # 4) 语义抛异常 → 降级为字面、仍 200
+        with open(mix_cfg, "w", encoding="utf-8") as f:
+            json.dump({"embedding_enabled": True}, f)
+
+        def boom(*a, **kw):
+            raise TimeoutError("simulated")
+
+        routes.sem.search = boom
+        status, body, err = call(
+            routes.api_tags_search,
+            FakeRequest({"q": "银发", "limit": "5"}))
+        check("语义异常时仍 200", status == 200, f"{status} {err}")
+        check("语义异常时结果无 semantic",
+              all(i.get("source") != "semantic"
+                  for i in body.get("items", [])), str(body.get("items")))
+
+        # 5) 空查询不发语义
+        routes.sem.search = fake_search
+        calls["n"] = 0
+        status, body, err = call(
+            routes.api_tags_search, FakeRequest({"q": "   ", "limit": "5"}))
+        check("空查询不发语义", calls["n"] == 0, str(calls["n"]))
+        check("空查询返回空", body.get("items") == [], str(body))
+
+        # 6) 别名归一后去重：语义返回 older 与 aged_up（tagdict 里 older 是
+        #    aged_up 的别名），合并后只能出现一次 aged_up。
+        def alias_search(q, k, **kw):
+            return [{"name": "older", "zh": "", "score": 0.9},
+                    {"name": "aged_up", "zh": "", "score": 0.85}]
+        routes.sem.search = alias_search
+        status, body, err = call(
+            routes.api_tags_search, FakeRequest({"q": "银发", "limit": "5"}))
+        names = [i["name"] for i in body.get("items", [])]
+        check("别名归一后同名 tag 只出现一次",
+              names.count("aged_up") <= 1, str(names))
+    finally:
+        routes.sem.search = sem_search_backup
+        routes.RUNTIME_DIR, routes.CONFIG_FILE = mix_backup
+
     print("\n10. 以文搜图")
 
     # 词首匹配：tail 命中 tails / tail_raised，不命中 retail / detail；
@@ -2345,6 +2536,100 @@ try:
             check("检查不替换现有实例", routes._localmt is fake_lm)
         finally:
             routes._localmt = lm_backup
+
+        print("   语义检索依赖检查")
+        # 打桩 probe / index_status，既不碰真 Ollama 也不读写真实索引。
+        sem_backup = (routes.sem.probe_service, routes.sem.index_status)
+        try:
+            def stub_sem(*, reachable, models, index_state, count=0):
+                routes.sem.probe_service = lambda base, timeout=2.0: {
+                    "reachable": reachable, "models": models, "error": ""}
+                routes.sem.index_status = lambda **kw: {
+                    "state": index_state, "count": count, "path": "x"}
+
+            def sem_item(d):
+                # 基线：两个本地引擎都停用，只有语义项参与汇总，
+                # 否则本地模型缺失会让 fail 数混进语义项的判断里。
+                base = {"translate_engine": "baidu", "recaption_backend": "api"}
+                base.update(d)
+                save_cfg(base)
+                st, body, err = call(routes.api_env_check, FakeRequest({}))
+                groups = (body or {}).get("groups", [])
+                items = [it for g in groups for it in g["items"]
+                         if it["id"] == "semantic"]
+                return (items[0] if items else None), (body or {}).get("summary") or {}
+
+            # 未启用：不出现分组，也不算问题
+            it, summ = sem_item({"translate_engine": "baidu",
+                                 "recaption_backend": "api"})
+            check("能力停用时不显示语义分组", it is None, str(it))
+            check("停用不改变汇总（3 模型 + 1 模板）", summ.get("total") == 4, str(summ))
+
+            # 启用 + 服务不可达 → fail
+            stub_sem(reachable=False, models=[], index_state="missing")
+            it, summ = sem_item({"translate_engine": "baidu",
+                                 "recaption_backend": "api",
+                                 "embedding_enabled": True})
+            check("服务不可达 -> fail", it["status"] == "fail", str(it))
+            check("失败带修复指引", bool(it["fix"]), str(it))
+            check("计入汇总 fail（3 个停用模型不算，语义 1 个 fail）",
+                  summ.get("fail") == 1, str(summ))
+
+            # 服务可达但缺模型 → fail
+            stub_sem(reachable=True, models=["other:1b"], index_state="missing")
+            it, _ = sem_item({"embedding_enabled": True,
+                              "embedding_model": "qwen3-embedding:0.6b"})
+            check("缺模型 -> fail 且提到模型名",
+                  it["status"] == "fail" and "qwen3-embedding:0.6b" in it["detail"],
+                  str(it))
+
+            # 服务与模型都在、索引缺失 → warn（会自动重建，不算故障）
+            stub_sem(reachable=True, models=["qwen3-embedding:0.6b"],
+                     index_state="missing")
+            it, summ = sem_item({"embedding_enabled": True,
+                                 "embedding_model": "qwen3-embedding:0.6b"})
+            check("索引缺失 -> warn", it["status"] == "warn", str(it))
+            check("warn 仍计入 warn 但不 fail", summ.get("warn") == 1
+                  and summ.get("fail") == 0, str(summ))
+
+            # 全就绪 → ok 且带条目数
+            stub_sem(reachable=True, models=["qwen3-embedding:0.6b"],
+                     index_state="ready", count=10633)
+            it, summ = sem_item({"embedding_enabled": True,
+                                 "embedding_model": "qwen3-embedding:0.6b"})
+            check("全就绪 -> ok 且带条目数",
+                  it["status"] == "ok" and "10633" in it["detail"], str(it))
+
+            print("   语义检索：停用时探针不被调用")
+            called = {"n": 0}
+            def counted_probe(base, timeout=2.0):
+                called["n"] += 1
+                return {"reachable": True, "models": ["qwen3-embedding:0.6b"],
+                        "error": ""}
+            routes.sem.probe_service = counted_probe
+            save_cfg({"embedding_enabled": False})
+            call(routes.api_env_check, FakeRequest({}))
+            check("停用时 probe 调用 0 次", called["n"] == 0, str(called["n"]))
+
+            print("   语义检索：目录定位只认条目 ID")
+            opened2 = []
+            routes._open_path = lambda path, select=False: opened2.append((path, select))
+            try:
+                st, body, err = call(routes.api_env_reveal,
+                                     FakeRequest({}, {"id": "semantic"}))
+                check("打开 semantic 条目 200", st == 200, f"{st} {err}")
+                check("打开的是索引所在目录（RUNTIME_DIR）",
+                      opened2 and opened2[0][0] == os.path.abspath(routes.RUNTIME_DIR),
+                      f"{opened2} vs {routes.RUNTIME_DIR}")
+                opened2.clear()
+                st, _, _ = call(routes.api_env_reveal,
+                                FakeRequest({}, {"id": "semantic",
+                                                 "path": "C:\\Windows"}))
+                check("带任意 path 被忽略", len(opened2) == 1, str(opened2))
+            finally:
+                routes._open_path = open_backup
+        finally:
+            routes.sem.probe_service, routes.sem.index_status = sem_backup
     finally:
         routes.CONFIG_FILE = cfg_backup_env
         for k, v in env_backup.items():

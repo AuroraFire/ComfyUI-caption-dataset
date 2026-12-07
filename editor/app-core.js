@@ -463,6 +463,7 @@ async function loadConfig() {
   applyOpenaiFields(cfg);
   applyEngineFields(cfg);
   applyWashFields(cfg);
+  applySemanticFields(cfg);
   refreshLocalmtStatus();
 
   const recentBox = document.getElementById('recentRoots');
@@ -614,7 +615,20 @@ function applyWashFields(cfg) {
   }
 }
 
-/** 重新描述后端分段按钮代理隐藏的 <select>（做法同 wireEngineSeg）。 */
+/** 语义检索字段回填（服务器 → 界面）。数值/布尔都要归一，否则快照比对会误判脏。 */
+function applySemanticFields(cfg) {
+  const on = document.getElementById('embeddingEnabled');
+  if (on) on.checked = !!cfg.embedding_enabled;
+  const base = document.getElementById('ollamaBaseUrlInput');
+  if (base) base.value = cfg.ollama_base_url || '';
+  const model = document.getElementById('embeddingModelInput');
+  if (model) model.value = cfg.embedding_model || '';
+  const gpu = document.getElementById('embeddingNumGpu');
+  if (gpu) {
+    // 后端只回 0（CPU）或负数（GPU）；下拉只有两项，非 0 一律落到 GPU。
+    gpu.value = Number(cfg.embedding_num_gpu) ? '-1' : '0';
+  }
+}
 function wireRecaptionBackendSeg() {
   const seg = document.getElementById('recaptionBackendSeg');
   const sel = document.getElementById('recaptionBackendSelect');
@@ -848,6 +862,10 @@ function readSettingsFields() {
     const el = document.getElementById(id);
     return el ? el.value : '';
   };
+  const valCheck = (id) => {
+    const el = document.getElementById(id);
+    return el ? !!el.checked : false;
+  };
   return {
     root: val('rootInput'),
     appId: val('appIdInput'),
@@ -866,6 +884,11 @@ function readSettingsFields() {
     // 工作流加工：两项都随「保存设置」落盘，关窗会丢，按 pending 处理。
     comfyWashTemplate: val('washTemplateInput'),
     comfyBaseUrl: val('washBaseUrlInput'),
+    // 语义检索：开关读 checked，其余读 value；都随「保存设置」落盘，按 pending 处理。
+    embeddingEnabled: valCheck('embeddingEnabled'),
+    ollamaBaseUrl: val('ollamaBaseUrlInput'),
+    embeddingModel: val('embeddingModelInput'),
+    embeddingNumGpu: val('embeddingNumGpu'),
   };
 }
 
@@ -933,6 +956,8 @@ async function syncSettingsAfterClose() {
     applyCredentialFields(cfg);
     applyOpenaiFields(cfg);
     applyEngineFields(cfg);
+    applyWashFields(cfg);
+    applySemanticFields(cfg);
   } catch {
     // 读失败就保留当前显示；下次打开弹窗会重新拍快照
   }
@@ -953,6 +978,11 @@ async function saveSettings() {
     // 工作流加工。模板留空 = 清空配置 = 回内置；地址留空 = 回默认 8188。
     comfy_wash_template: document.getElementById('washTemplateInput').value.trim(),
     comfy_base_url: document.getElementById('washBaseUrlInput').value.trim(),
+    // 语义检索。开关按布尔、地址/模型留空 = 回默认、设备按整数（0=CPU, -1=GPU）。
+    embedding_enabled: !!document.getElementById('embeddingEnabled').checked,
+    ollama_base_url: document.getElementById('ollamaBaseUrlInput').value.trim(),
+    embedding_model: document.getElementById('embeddingModelInput').value.trim(),
+    embedding_num_gpu: parseInt(document.getElementById('embeddingNumGpu').value, 10) || 0,
   };
   const stateEl = document.getElementById('settingsState');
 
@@ -981,6 +1011,10 @@ async function saveSettings() {
     if (out.config) applyOpenaiFields(out.config);
     if (out.config) applyEngineFields(out.config);
     if (out.config) applyWashFields(out.config);
+    if (out.config) applySemanticFields(out.config);
+    // 配置可能改了语义检索开关 / 模型 / 地址，服务端返回的候选形状随之变化。
+    // 不清理的话旧结果会一直命中，表现为「开关切了但搜索没变」。
+    invalidateTagSearchCache();
     // 保存成功 = 当前值就是已落盘的值，快照要跟着更新。
     // 否则刚保存完关窗，拦截器还会拿旧快照比对，弹出「有未保存改动」。
     // 注意凭据框已被清空，readSettingsFields 读到的 appId/secret 是 ''
@@ -1885,7 +1919,7 @@ function bindEvents() {
     const picked = pendingReplace?.picked;
     if (picked) {
       // 清掉缓存让这次一定打到后端（用户点刷新通常就是因为结果不对）
-      tagSearchCache.clear();
+      invalidateTagSearchCache();
       loadReplaceHelp(picked);
     }
   };

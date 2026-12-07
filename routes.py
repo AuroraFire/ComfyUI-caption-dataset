@@ -38,6 +38,7 @@ from . import favorites as fav
 from . import datasets as ds
 from . import reviewed as rv
 from . import openai_client as oa
+from . import semantic as sem
 from .nodes import IMAGE_EXTS
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -148,6 +149,86 @@ def _comfy_public(cfg: dict) -> dict:
         "comfy_base_url": _comfy_base_url(cfg),
         "comfy_wash_template": _comfy_wash_template(cfg),
     }
+
+
+# --------------------------------------------------------------------------- #
+# 语义检索（可选增强）
+#
+# 词库的字面检索做不到「中文说法 → 英文 tag」，这里用本机 Ollama 的嵌入模型
+# 补一层语义召回。默认关闭：没装 Ollama 的人不该因为这项功能报错。
+# 见 semantic.py 与 openspec/specs/semantic-tag-retrieval/。
+# --------------------------------------------------------------------------- #
+
+DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+DEFAULT_EMBEDDING_MODEL = "qwen3-embedding:0.6b"
+
+
+def _embedding_enabled(cfg: dict) -> bool:
+    """默认关闭。只有显式写成真值的几种写法才算开。"""
+    val = cfg.get("embedding_enabled", False)
+    if isinstance(val, bool):
+        return val
+    return str(val).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _ollama_base_url(cfg: dict) -> str:
+    return str(cfg.get("ollama_base_url") or "").strip() or DEFAULT_OLLAMA_BASE_URL
+
+
+def _embedding_model(cfg: dict) -> str:
+    return str(cfg.get("embedding_model") or "").strip() or DEFAULT_EMBEDDING_MODEL
+
+
+def _normalize_num_gpu(value) -> int:
+    """把 num_gpu 规整成 Ollama 认的两个值：``0``（纯 CPU）或 ``-1``（全部层上 GPU）。
+
+    Ollama 的语义是「层数」：未指定或负数 = 尽可能多加载到 GPU，0 = 不进 GPU。
+    所以**不能把负数夹成 0** —— 那会把用户选的 GPU 静默改成 CPU，落盘后
+    重新打开设置又显示回 CPU，看起来像显示 bug，实际是值被写坏了。
+    """
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return -1 if n < 0 else n
+
+
+def _embedding_num_gpu(cfg: dict) -> int:
+    """Ollama 的 num_gpu：0 = 纯 CPU（缺省），-1 = 全部层上 GPU。
+
+    默认 CPU 是有意的：GPU 模式只快约 20ms，却要占 1.23 GB 显存，
+    会和 ToriiGate / Hy-MT3 抢 8 GB 卡（AGENTS.md §5.13）。
+    """
+    return _normalize_num_gpu(cfg.get("embedding_num_gpu", 0))
+
+
+def _embedding_public(cfg: dict) -> dict:
+    """配置接口里的语义检索字段。不含任何凭据（Ollama 没有 Key）。"""
+    return {
+        "embedding_enabled": _embedding_enabled(cfg),
+        "ollama_base_url": _ollama_base_url(cfg),
+        "embedding_model": _embedding_model(cfg),
+        "embedding_num_gpu": _embedding_num_gpu(cfg),
+    }
+
+
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _is_loopback_url(url: str) -> bool:
+    """服务端会拿这个地址发请求，所以只接受回环主机。
+
+    解析用 urllib.parse 而不是字符串前缀：``http://127.0.0.1.evil.com``
+    前缀看着像回环，实际不是。scheme 限 http/https，防止 file:// 之类。
+    """
+    from urllib.parse import urlparse
+    try:
+        u = urlparse(url)
+    except ValueError:
+        return False
+    if u.scheme not in ("http", "https"):
+        return False
+    return (u.hostname or "").strip().lower() in _LOOPBACK_HOSTS
 
 
 def _recaption_backend(cfg: dict) -> str:
@@ -414,6 +495,7 @@ async def api_config(request):
         "localmt_enabled": bool(_localmt_model(cfg)),
         **_openai_public(cfg),
         **_comfy_public(cfg),
+        **_embedding_public(cfg),
     })
 
 
@@ -425,6 +507,8 @@ def _env_paths(cfg: dict) -> dict:
         "recaption_model": model,
         "recaption_mmproj": mmproj,
         "wash_template": _comfy_wash_template(cfg) or cc.BUILTIN_TEMPLATE,
+        # 语义检索没有单个文件：定位到索引所在目录（runtime/）。
+        "semantic": os.path.join(RUNTIME_DIR, sem.INDEX_FILENAME),
     }
 
 
@@ -458,7 +542,33 @@ async def api_env_check(request):
         localmt_status=lm.quick_status() if lm else None,
         local_recaption_running=_inference_task == "recaption_local",
         wash_running=_inference_task == "wash",
+        semantic_status=_semantic_snapshot(cfg),
     ))
+
+
+def _semantic_snapshot(cfg: dict) -> dict | None:
+    """给环境检查用的语义检索快照。**只读**：不建索引、不加载模型。
+
+    停用时返回 None，envcheck 据此不显示该分组，也就不会去探测服务——
+    保持「能力没开就不碰 Ollama」的边界。启用时探测一次（短超时 GET /api/tags），
+    并只读地比对索引状态。
+    """
+    enabled = _embedding_enabled(cfg)
+    if not enabled:
+        return None
+    base_url = _ollama_base_url(cfg)
+    model = _embedding_model(cfg)
+    probe = sem.probe_service(base_url)
+    st = sem.index_status(data_dir=td.DATA_DIR, runtime_dir=RUNTIME_DIR,
+                          model=model)
+    return {
+        "enabled": True,
+        "reachable": bool(probe.get("reachable")),
+        "models": probe.get("models") or [],
+        "base_url": base_url,
+        "model": model,
+        "index": {"state": st.get("state"), "count": st.get("count") or 0},
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -479,17 +589,72 @@ async def api_tags_search(request):
         limit = int(request.query.get("limit") or 20)
     except ValueError:
         limit = 20
+    limit = max(1, min(limit, 50))
     if not q:
         return web.json_response({"items": [], "total": 0})
 
     has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in q)
-    items = (td.DICT.search_chinese(q, limit) if has_cjk
-             else td.DICT.search(q, limit))
+    literal = (td.DICT.search_chinese(q, limit) if has_cjk
+               else td.DICT.search(q, limit))
+    for item in literal:
+        item["source"] = "exact"
+
+    # 字面结果已够数就不发嵌入请求——常见前缀查询（whi/bre）永远走快路径，
+    # 也避免把 GPU 让给没有必要的向量计算（design.md D5）。
+    items = literal
+    if len(literal) < limit and _embedding_enabled(_load_config()):
+        extra = await _semantic_augment(q, limit - len(literal), {i["name"] for i in literal})
+        items = literal + extra
+
     return web.json_response({
         "items": items,
         "total": td.DICT.size,
         "mode": "zh" if has_cjk else "en",
     })
+
+
+async def _semantic_augment(q: str, k: int, taken: set[str]) -> list[dict]:
+    """语义补足。任何失败都返回空列表，让调用方只返回字面结果。
+
+    嵌入调用是阻塞 IO，必须放到线程池——直接在这里同步调用会卡住整个
+    aiohttp 事件循环（表现为「查个词整页转圈」）。
+    语义结果用 tagdict 补齐 count/category/别名，与字面结果形状一致。
+    """
+    cfg = _load_config()
+    model = _embedding_model(cfg)
+    base_url = _ollama_base_url(cfg)
+    num_gpu = _embedding_num_gpu(cfg)
+    try:
+        hits = await asyncio.to_thread(
+            sem.search, q, k + len(taken),
+            data_dir=td.DATA_DIR, runtime_dir=RUNTIME_DIR,
+            model=model, base_url=base_url, num_gpu=num_gpu)
+    except Exception:  # noqa: BLE001 —— 语义是增强，失败不该影响字面结果
+        return []
+
+    out: list[dict] = []
+    for h in hits:
+        raw = h.get("name") or ""
+        if not raw:
+            continue
+        # 用**归一后的正名**做去重键，不是语义返回的原始写法。
+        # 索引里存的是字幕里的写法（older），tagdict.get 会把别名解析成正名
+        # （older → aged_up）。若按原始名去重，older 和 aged_up 会被当成两条
+        # 分别放进结果，同一个 tag 出现两次（实测「银发」查询里 aged_up 重复）。
+        base = td.DICT.get(raw)
+        canonical = (base.get("name") if base else raw) or raw
+        if canonical in taken:
+            continue
+        taken.add(canonical)
+        item = dict(base) if base else {"name": raw, "zh": h.get("zh", ""),
+                                        "count": 0, "category": "", "aliases": []}
+        item.setdefault("zh", h.get("zh", ""))
+        item["source"] = "semantic"
+        item["score"] = round(float(h.get("score") or 0), 4)
+        out.append(item)
+        if len(out) >= k:
+            break
+    return out
 
 
 async def api_tags_lookup(request):
@@ -667,6 +832,18 @@ async def api_save_config(request):
                 return web.json_response(
                     {"ok": False, "error": f"模板文件不存在：{want_tpl}"}, status=400)
 
+    # 语义检索的服务地址只接受回环地址：这个值会被服务端拿去发请求，
+    # 接受任意主机等于开了 SSRF 面（与 api_reveal 的路径白名单同一思路）。
+    # 校验与 want_tpl 一样放在所有字段之前，避免提前 return 把它后面的字段整批丢掉。
+    want_ollama = ""
+    if "ollama_base_url" in body:
+        want_ollama = str(body.get("ollama_base_url") or "").strip().rstrip("/")
+        if want_ollama and not _is_loopback_url(want_ollama):
+            return web.json_response(
+                {"ok": False,
+                 "error": "语义检索的服务地址只支持本机（127.0.0.1 / localhost / ::1）"},
+                status=400)
+
     # 翻译引擎选择。非法值不落盘（沿用原值），并回报实际生效的值。
     # 单独判断"字段是否出现"而不是"值是否非空"：切回 baidu 时必须能保存，
     # 若按非空判断就永远切不回去。
@@ -723,6 +900,28 @@ async def api_save_config(request):
         else:
             cfg.pop("comfy_wash_template", None)
         _save_config(cfg)
+    # 语义检索：四个字段都按「出现即写」处理。地址已在校验段确认是回环，
+    # 空串表示回默认地址；模型名空串同样回默认。
+    if "embedding_enabled" in body:
+        cfg["embedding_enabled"] = bool(body.get("embedding_enabled"))
+        _save_config(cfg)
+    if "ollama_base_url" in body:
+        if want_ollama:
+            cfg["ollama_base_url"] = want_ollama
+        else:
+            cfg.pop("ollama_base_url", None)
+        _save_config(cfg)
+    if "embedding_model" in body:
+        want_model = str(body.get("embedding_model") or "").strip()
+        if want_model:
+            cfg["embedding_model"] = want_model
+        else:
+            cfg.pop("embedding_model", None)
+        _save_config(cfg)
+    if "embedding_num_gpu" in body:
+        # -1 = 全部层上 GPU，必须原样保存；夹成 0 会把用户选的 GPU 悄悄改成 CPU。
+        cfg["embedding_num_gpu"] = _normalize_num_gpu(body.get("embedding_num_gpu"))
+        _save_config(cfg)
     # API Key 与百度凭据同等对待：留空 = 不改，带 '*' 的值一律当没填。
     if "openai_api_key" in body:
         api_key = str(body.get("openai_api_key") or "").strip()
@@ -761,6 +960,7 @@ async def api_save_config(request):
         "localmt_model": _localmt_model(cfg),
         **_openai_public(cfg),
         **_comfy_public(cfg),
+        **_embedding_public(cfg),
     }})
 
 
