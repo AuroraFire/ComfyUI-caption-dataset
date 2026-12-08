@@ -1660,6 +1660,282 @@ try:
                                                      "marked": True}))
     check("白名单外 403", st == 403, f"{st} {body}")
 
+    print("\n17.1 批量删除接口")
+
+    bd_routes = {p for _, p, _ in routes.ROUTES}
+    check("delete-plan 已注册",
+          "/caption-editor/api/images/delete-plan" in bd_routes)
+    check("delete-apply 已注册",
+          "/caption-editor/api/images/delete-apply" in bd_routes)
+
+    def tree_snapshot(root):
+        out = []
+        for dirpath, dirnames, filenames in os.walk(root):
+            rel = os.path.relpath(dirpath, root)
+            for name in sorted(dirnames):
+                out.append((os.path.join(rel, name) if rel != "." else name, "d"))
+            for name in sorted(filenames):
+                full = os.path.join(dirpath, name)
+                out.append((os.path.join(rel, name) if rel != "." else name,
+                            os.path.getsize(full)))
+        return out
+
+    clean_root = os.path.join(tmp, "bd_clean")
+    os.makedirs(clean_root)
+    for stem in ("a", "b"):
+        with open(os.path.join(clean_root, stem + ".png"), "wb") as f:
+            f.write(("IMG-" + stem).encode())
+        with open(os.path.join(clean_root, stem + ".txt"), "w", encoding="utf-8") as f:
+            f.write("cap " + stem)
+
+    bd_root = os.path.join(tmp, "bd_plan")
+    os.makedirs(bd_root)
+    for stem in ("001", "002", "003"):
+        with open(os.path.join(bd_root, stem + ".png"), "wb") as f:
+            f.write(("IMG-" + stem).encode())
+        with open(os.path.join(bd_root, stem + ".txt"), "w", encoding="utf-8") as f:
+            f.write("cap " + stem)
+    hist.bak_dir(bd_root, create=True)
+    with open(os.path.join(bd_root, ".caption_bak", "001.txt.bak"),
+              "w", encoding="utf-8") as f:
+        f.write("old")
+    hist.append(bd_root, "001", "cap 001")
+    routes.rv.set_marked(bd_root, "001", True)
+    routes.rv.set_marked(bd_root, "002", True)
+    routes.rv.set_marked(bd_root, "003", True)
+
+    routes.CONFIG_FILE = os.path.join(tmp, "bd_config.json")
+
+    def config_bd(d):
+        with open(routes.CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump({"root": d, "recent_roots": [d, clean_root]}, f)
+
+    config_bd(bd_root)
+
+    before = tree_snapshot(bd_root)
+    st, body, err = call(routes.api_delete_plan,
+                         FakeRequest({}, {"root": bd_root,
+                                          "stems": ["001", "002", "ghost"]}))
+    check("预览 200", st == 200, f"{st} {body} {err}")
+    check("预览按请求顺序返回", [i["stem"] for i in body.get("items", [])]
+          == ["001", "002", "ghost"], str(body.get("items")))
+    check("存在项字段齐全",
+          all(k in body["items"][0] for k in
+              ("stem", "image", "has_caption", "backed_up", "reviewed", "exists")),
+          str(body.get("items", [None])[0]))
+    check("备份/审阅状态正确",
+          body["items"][0]["backed_up"] is True and body["items"][0]["reviewed"] is True,
+          str(body["items"][0]))
+    check("不存在的 stem 进 missing", body.get("missing") == ["ghost"], str(body))
+    check("missing 项 exists=false", body["items"][2]["exists"] is False)
+    check("预览不改变目录内容", tree_snapshot(bd_root) == before,
+          f"{len(before)} -> {len(tree_snapshot(bd_root))}")
+
+    clean_before = tree_snapshot(clean_root)
+    st, body, err = call(routes.api_delete_plan,
+                         FakeRequest({}, {"root": clean_root, "stems": ["a"]}))
+    clean_after = tree_snapshot(clean_root)
+    check("预览只读：不建隐藏目录/文件", clean_after == clean_before,
+          str([n for n, _ in clean_after if n not in {x for x, _ in clean_before}]))
+    check("预览目录里没有 .caption_bak/.caption_history/.caption_reviewed.json",
+          not any(n in (".caption_bak", ".caption_history", ".caption_reviewed.json")
+                  for n, _ in clean_after), str(clean_after))
+
+    # 去重保序
+    st, body, err = call(routes.api_delete_plan,
+                         FakeRequest({}, {"root": bd_root,
+                                          "stems": ["001", "001", "002"]}))
+    check("预览 stems 去重保序", [i["stem"] for i in body["items"]] == ["001", "002"],
+          str(body.get("items")))
+
+    outside_bd = os.path.join(tmp, "bd_outside")
+    os.makedirs(outside_bd, exist_ok=True)
+    st, body, err = call(routes.api_delete_plan,
+                         FakeRequest({}, {"root": outside_bd, "stems": ["001"]}))
+    check("配置外 root 403", st == 403, f"{st} {body}")
+
+    for bad in ("../001", "a/b", "a\\b", ".", "..", "/abs"):
+        st, body, err = call(routes.api_delete_plan,
+                             FakeRequest({}, {"root": bd_root, "stems": [bad]}))
+        check(f"非法 stem {bad!r} 400", st == 400, f"{st} {body}")
+
+    st, body, err = call(routes.api_delete_plan,
+                         FakeRequest({}, {"root": bd_root, "stems": []}))
+    check("空列表 400", st == 400, f"{st} {body}")
+    st, body, err = call(routes.api_delete_plan,
+                         FakeRequest({}, {"root": bd_root, "stems": "001"}))
+    check("stems 非列表 400", st == 400, f"{st} {body}")
+    st, body, err = call(routes.api_delete_plan,
+                         FakeRequest({}, {"root": bd_root, "stems": [123]}))
+    check("stem 非字符串 400", st == 400, f"{st} {body}")
+    st, body, err = call(routes.api_delete_plan,
+                         FakeRequest({}, {"root": bd_root,
+                                          "stems": [f"s{i}" for i in range(1001)]}))
+    check("超过 1000 条 400", st == 400, f"{st} {body}")
+
+    # ---- 执行：回收站打桩 ----
+    trashed_paths = []
+    fail_names = set()
+
+    def fake_trash(path):
+        name = os.path.basename(path)
+        if name in fail_names:
+            raise RuntimeError("file locked")
+        trashed_paths.append(os.path.normpath(path))
+        os.remove(path)
+
+    old_trash = sys.modules.get("send2trash")
+    had_trash = "send2trash" in sys.modules
+    sys.modules["send2trash"] = types.SimpleNamespace(send2trash=fake_trash)
+
+    def new_case(name, stems=("001", "002", "003")):
+        d = os.path.join(tmp, "bd_" + name)
+        os.makedirs(d, exist_ok=True)
+        for stem in stems:
+            with open(os.path.join(d, stem + ".png"), "wb") as f:
+                f.write(("IMG-" + stem).encode())
+            with open(os.path.join(d, stem + ".txt"), "w", encoding="utf-8") as f:
+                f.write("cap " + stem)
+        config_bd(d)
+        return d
+
+    try:
+        # 成功：文件进回收站、索引行移除、审阅键清除
+        d = new_case("apply_ok")
+        hist.bak_dir(d, create=True)
+        with open(os.path.join(d, ".caption_bak", "001.txt.bak"),
+                  "w", encoding="utf-8") as f:
+            f.write("old")
+        hist.append(d, "001", "cap 001")
+        routes.rv.set_marked(d, "001", True)
+        routes.rv.set_marked(d, "002", True)
+        routes.rv.set_marked(d, "003", True)
+        md5s = {s: routes.ds.image_md5(os.path.join(d, s + ".png"))
+                for s in ("001", "002", "003")}
+        with open(os.path.join(d, "index.tsv"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("# number\tpost_id\tmd5\text\tuploaded\n")
+            for s in ("001", "002", "003"):
+                f.write(f"{s}\t{s}\t{md5s[s]}\tpng\t\n")
+
+        st, body, err = call(routes.api_delete_apply,
+                             FakeRequest({}, {"root": d, "stems": ["001", "002"]}))
+        check("批量删除 200", st == 200, f"{st} {body} {err}")
+        check("两条都标记 deleted",
+              [r["state"] for r in body["results"]] == ["deleted", "deleted"],
+              str(body.get("results")))
+        check("deleted 列表正确", body["deleted"] == ["001", "002"], str(body))
+        check("failed 为空", body["failed"] == [], str(body))
+        check("图片与字幕都不在了",
+              not os.path.exists(os.path.join(d, "001.png"))
+              and not os.path.exists(os.path.join(d, "001.txt")),
+              str(os.listdir(d)))
+        check("备份与历史也进了回收站",
+              not os.path.exists(os.path.join(d, ".caption_bak", "001.txt.bak"))
+              and not os.path.exists(os.path.join(d, ".caption_history", "001.jsonl")))
+        check("回收站确实收到四类文件",
+              any(p.endswith("001.png") for p in trashed_paths)
+              and any(p.endswith("001.txt") for p in trashed_paths)
+              and any(p.endswith("001.txt.bak") for p in trashed_paths)
+              and any(p.endswith("001.jsonl") for p in trashed_paths),
+              str(trashed_paths))
+        with open(os.path.join(d, "index.tsv"), encoding="utf-8") as f:
+            idx_text = f.read()
+        check("index.tsv 删除行已移除",
+              "001\t" not in idx_text and "002\t" not in idx_text
+              and "003\t" in idx_text, repr(idx_text))
+        check("审阅键只清已删除的",
+              set(routes.rv.load(d)) == {"003"}, str(routes.rv.load(d)))
+        check("index 同步结果随响应返回",
+              body.get("index") is not None and body["index"].get("removed") == 2,
+              str(body.get("index")))
+
+        # missing：图已不在，不动盘
+        d = new_case("apply_missing")
+        before_missing = tree_snapshot(d)
+        st, body, err = call(routes.api_delete_apply,
+                             FakeRequest({}, {"root": d, "stems": ["ghost"]}))
+        check("执行 missing 不报错", st == 200, f"{st} {body}")
+        check("missing 结果状态", body["results"][0]["state"] == "missing",
+              str(body.get("results")))
+        check("missing 时磁盘不动", tree_snapshot(d) == before_missing,
+              str(tree_snapshot(d)))
+
+        # 伴生文件失败：图片已走 → partial，仍算 deleted（索引要移除）
+        d = new_case("apply_partial")
+        fail_names.add("002.txt")
+        st, body, err = call(routes.api_delete_apply,
+                             FakeRequest({}, {"root": d, "stems": ["002"]}))
+        fail_names.discard("002.txt")
+        check("单文件失败得到 partial", st == 200
+              and body["results"][0]["state"] == "partial", f"{st} {body}")
+        check("partial 仍在 deleted 列表", body["deleted"] == ["002"], str(body))
+        check("图片已删除、失败的字幕还在",
+              not os.path.exists(os.path.join(d, "002.png"))
+              and os.path.exists(os.path.join(d, "002.txt")), str(os.listdir(d)))
+
+        # 单条抛异常：其余继续
+        d = new_case("apply_boom")
+        real_delete = routes.ds.delete_stem
+
+        def boom_delete(root, stem):
+            if stem == "002":
+                raise RuntimeError("kaboom")
+            return real_delete(root, stem)
+
+        routes.ds.delete_stem = boom_delete
+        try:
+            st, body, err = call(routes.api_delete_apply,
+                                 FakeRequest({}, {"root": d,
+                                                  "stems": ["001", "002", "003"]}))
+        finally:
+            routes.ds.delete_stem = real_delete
+        check("单条异常不中断整批", st == 200 and body["deleted"] == ["001", "003"],
+              f"{st} {body}")
+        check("失败条目进 failed 且带 error",
+              body["failed"] == ["002"]
+              and body["results"][1].get("error") == "kaboom", str(body.get("results")))
+        check("失败之后的条目仍被删除",
+              not os.path.exists(os.path.join(d, "003.png")), str(os.listdir(d)))
+
+        # 缺 send2trash：501，磁盘完全不动
+        d = new_case("apply_notrash")
+        before_no = tree_snapshot(d)
+        sys.modules["send2trash"] = None
+        try:
+            st, body, err = call(routes.api_delete_apply,
+                                 FakeRequest({}, {"root": d, "stems": ["001"]}))
+        finally:
+            sys.modules["send2trash"] = types.SimpleNamespace(send2trash=fake_trash)
+        check("缺回收站能力 501", st == 501, f"{st} {body}")
+        check("501 时磁盘完全不动", tree_snapshot(d) == before_no,
+              str(tree_snapshot(d)))
+
+        # 审阅键清除失败：不 500，结果照常返回，带 review_error
+        d = new_case("apply_reviewfail")
+        routes.rv.set_marked(d, "001", True)
+        real_remove_many = routes.rv.remove_many
+
+        def boom_remove_many(root, stems):
+            raise OSError("disk full")
+
+        routes.rv.remove_many = boom_remove_many
+        try:
+            st, body, err = call(routes.api_delete_apply,
+                                 FakeRequest({}, {"root": d, "stems": ["001"]}))
+        finally:
+            routes.rv.remove_many = real_remove_many
+        check("审阅清除失败仍返回 200", st == 200, f"{st} {body}")
+        check("删除结果照常", body["deleted"] == ["001"], str(body))
+        check("响应带 review_error", "disk full" in body.get("review_error", ""),
+              str(body.get("review_error")))
+        check("图片确实已删除",
+              not os.path.exists(os.path.join(d, "001.png")), str(os.listdir(d)))
+    finally:
+        if had_trash:
+            sys.modules["send2trash"] = old_trash
+        else:
+            sys.modules.pop("send2trash", None)
+
     print("\n18. OpenAI 兼容引擎（API）")
 
     # 真实请求是真实计费：chat() 是唯一出口，这里整段换掉，并断言调用次数，

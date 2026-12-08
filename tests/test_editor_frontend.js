@@ -482,6 +482,22 @@ check('非法筛选持久化为 all',
   sandbox.localStorage.getItem('captionEditor.reviewFilter') === 'all',
   sandbox.localStorage.getItem('captionEditor.reviewFilter'));
 
+// 批量勾选与审阅筛选是同一份可见集合：切换筛选必须清空上一轮勾选。
+vm.runInContext(`
+  state.root = 'D:/data';
+  state.items = [
+    { stem: 'a', image: 'a.png', reviewed: false },
+    { stem: 'b', image: 'b.png', reviewed: true },
+  ];
+  state.selected = new Set(['a']);
+  state.fileQuery = '';
+  state.searchHits = null;
+  state.reviewFilter = 'all';
+  setReviewFilter('unreviewed');
+`, sandbox);
+check('切换审阅筛选清空批量勾选', get('state').selected.size === 0,
+  String(get('state').selected.size));
+
 // step 必须在筛选结果内移动；当前图被筛掉时从首/尾进入。
 vm.runInContext(`
   window.__picked = null;
@@ -535,6 +551,7 @@ vm.runInContext(`
   state.searchByStem = null;
   state.searchMeta = null;
   state.thumbMode = true;
+  state.root = '';
   localStorage.removeItem('captionEditor.reviewFilter');
 `, sandbox);
 
@@ -1442,6 +1459,97 @@ setImmediate(() => {
 
 
 
+/* ---------------------------------------------------------------- */
+console.log('\n27.5 批量删除多选逻辑');
+
+vm.runInContext(`
+  state.items = [
+    { stem: 'alpha_01' }, { stem: 'alpha_02' }, { stem: 'beta_01' }
+  ];
+  state.fileQuery = 'alpha';
+  state.searchHits = null;
+  state.searchByStem = null;
+  state.searchMeta = null;
+  state.selected = new Set();
+  state.thumbMode = false;
+  renderFileList();
+  selectAllVisible(true);
+`, sandbox);
+
+const allSel = vm.runInContext(`({
+  picked: Array.from(state.selected).sort(),
+  checked: document.getElementById('checkAllFiles').checked,
+  indeterminate: document.getElementById('checkAllFiles').indeterminate,
+  btn: document.getElementById('btnBatchDelete').textContent,
+  disabled: document.getElementById('btnBatchDelete').disabled,
+})`, sandbox);
+check('全选只选当前可见结果',
+  JSON.stringify(allSel.picked) === JSON.stringify(['alpha_01', 'alpha_02']),
+  JSON.stringify(allSel.picked));
+check('全选后全选框为 checked', allSel.checked === true && allSel.indeterminate === false,
+  JSON.stringify(allSel));
+check('批量删除按钮显示计数', allSel.btn.includes('2') && allSel.disabled === false,
+  JSON.stringify(allSel));
+
+vm.runInContext(`toggleFileSelection('alpha_01', false);`, sandbox);
+const partSel = vm.runInContext(`({
+  checked: document.getElementById('checkAllFiles').checked,
+  indeterminate: document.getElementById('checkAllFiles').indeterminate,
+  picked: Array.from(state.selected).sort(),
+})`, sandbox);
+check('部分选中时 indeterminate=true',
+  partSel.checked === false && partSel.indeterminate === true,
+  JSON.stringify(partSel));
+
+// 改搜索词必须清空：否则过滤掉的条目还能被批量删除带走
+vm.runInContext(`selectAllVisible(true); setFileQuery('beta');`, sandbox);
+check('搜索词变化清空选择', get('state').selected.size === 0,
+  String(get('state').selected.size));
+const afterQuery = vm.runInContext(`({
+  checked: document.getElementById('checkAllFiles').checked,
+  indeterminate: document.getElementById('checkAllFiles').indeterminate,
+})`, sandbox);
+check('清空后全选框复位',
+  afterQuery.checked === false && afterQuery.indeterminate === false,
+  JSON.stringify(afterQuery));
+
+// 复选框点击不能冒泡到整行
+const cb = get('makeFileSelectCheckbox')({ stem: 'beta_01' });
+let stopped = false;
+cb.onclick({ stopPropagation() { stopped = true; } });
+check('勾选框点击阻止冒泡', stopped === true);
+cb.checked = true;
+cb.onchange();
+check('勾选后进入 selected', get('state').selected.has('beta_01'),
+  JSON.stringify(Array.from(get('state').selected)));
+
+// 预览结果：去重、missing 不提交
+const stemsToDelete = get('stemsToDelete');
+const planItems = [
+  { stem: 'a', exists: true }, { stem: 'a', exists: true },
+  { stem: 'b', exists: true }, { stem: 'ghost', exists: false },
+];
+check('提交列表去重并跳过 missing',
+  JSON.stringify(stemsToDelete(planItems, ['ghost'])) === JSON.stringify(['a', 'b']),
+  JSON.stringify(stemsToDelete(planItems, ['ghost'])));
+
+// 当前图被删的清空逻辑（单张与批量共用）
+vm.runInContext(`
+  state.currentStem = 'alpha_01';
+  clearEditorForDeleted('alpha_01');
+`, sandbox);
+check('当前图被删后清空 currentStem', get('state').currentStem === '',
+  String(get('state').currentStem));
+check('当前图被删后图片区清空',
+  elementsById.get('imagePane').textContent === '',
+  JSON.stringify(elementsById.get('imagePane').textContent));
+check('删的不是当前图时不动 currentStem', (() => {
+  vm.runInContext(`state.currentStem = 'keep';`, sandbox);
+  const changed = get('clearEditorForDeleted')('other');
+  return changed === false && get('state').currentStem === 'keep';
+})());
+
+
 /* ------------------------------------------------------------------ */
 /* 28. OpenAI 兼容引擎（API）：三态引擎 + 连接配置区                    */
 /* ------------------------------------------------------------------ */
@@ -1988,6 +2096,132 @@ const envAsyncChecks = (async () => {
   check('读失败时保留当前显示', el('openaiModelInput').value === 'keep-me',
     el('openaiModelInput').value);
   sandbox.fetch = realFetch;
+
+  /* 31. 批量删除：预览 → 分批复用单张删除 → 清空选择并刷新列表 */
+  {
+    const realFetch3 = sandbox.fetch;
+    const calls = [];
+    const progress = [];
+    let listCalls = 0;
+
+    const uiItems = [];
+    for (let i = 1; i <= 12; i += 1) {
+      const stem = 'n' + String(i).padStart(2, '0');
+      uiItems.push({ stem, image: stem + '.png' });
+    }
+    uiItems.push({ stem: 'ghost', image: 'ghost.png' });
+
+    const planItems = uiItems.slice(0, 12).map((it) => ({
+      stem: it.stem, image: it.image, has_caption: true,
+      backed_up: false, reviewed: false, exists: true,
+    }));
+    planItems.push(planItems[0]);   // 重复项：前端提交时应去重
+    planItems.push({ stem: 'ghost', image: null, has_caption: false,
+      backed_up: false, reviewed: false, exists: false });
+
+    sandbox.fetch = async (url, opts) => {
+      const u = String(url);
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      calls.push({ url: u, body });
+      if (u.includes('/images/delete-plan')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({
+          ok: true, items: planItems, missing: ['ghost'], total: planItems.length }) };
+      }
+      if (u.includes('/images/delete-apply')) {
+        progress.push(el('btnBatchDeleteConfirm').textContent);
+        return { ok: true, status: 200, text: async () => JSON.stringify({
+          ok: true,
+          results: body.stems.map((s) => ({ stem: s, state: 'deleted', files: {} })),
+          deleted: body.stems, failed: [], index: null }) };
+      }
+      if (u.includes('/list?')) {
+        listCalls += 1;
+        return { ok: true, status: 200, text: async () => JSON.stringify({
+          root: 'D:/data',
+          items: [{ stem: 'n02', image: 'n02.png' }],
+          stats: { total: 1, captioned: 0 },
+        }) };
+      }
+      return { ok: true, status: 200, text: async () => '{}' };
+    };
+
+    vm.runInContext(`
+      state.root = 'D:/data';
+      state.items = ${JSON.stringify(uiItems)};
+      state.fileQuery = '';
+      state.searchHits = null;
+      state.searchByStem = null;
+      state.searchMeta = null;
+      state.selected = new Set(${JSON.stringify(uiItems.map((it) => it.stem))});
+      state.thumbMode = false;
+      state.currentStem = 'n01';
+      batchDeletePlan = null;
+    `, sandbox);
+
+    await get('openBatchDelete')();
+
+    const planCall = calls.find((c) => c.url.includes('delete-plan'));
+    check('31.1 预览提交全部可见勾选（含 1 个 missing）',
+      planCall && planCall.body.stems.length === 13, JSON.stringify(planCall && planCall.body));
+    check('31.2 确认框总数不含 missing',
+      el('batchDeleteSummary').textContent.includes('12'),
+      el('batchDeleteSummary').textContent);
+    check('31.3 确认框只列前 10 个 + 其余',
+      el('batchDeleteList').children.length === 11,
+      String(el('batchDeleteList').children.length));
+    check('31.4 missing 单独提示',
+      el('batchDeleteMissing').textContent.includes('ghost'),
+      el('batchDeleteMissing').textContent);
+
+    await el('btnBatchDeleteConfirm').onclick();
+
+    const applies = calls.filter((c) => c.url.includes('delete-apply'));
+    check('31.5 请求体去重并跳过 missing',
+      applies.length === 2
+      && applies[0].body.stems.length === 10
+      && applies[1].body.stems.length === 2
+      && applies.every((c) => !c.body.stems.includes('ghost')),
+      JSON.stringify(applies.map((c) => c.body.stems)));
+    check('31.6 重复的 stem 只提交一次',
+      applies.flatMap((c) => c.body.stems).filter((s) => s === 'n01').length === 1,
+      JSON.stringify(applies.flatMap((c) => c.body.stems)));
+    check('31.7 按钮显示分批进度',
+      progress.includes('删除中 10/12…') && progress.includes('删除中 12/12…'),
+      JSON.stringify(progress));
+    check('31.8 完成后清空选择', get('state').selected.size === 0,
+      String(get('state').selected.size));
+    check('31.9 当前图被删后清空编辑区',
+      get('state').currentStem === '' && el('imagePane').textContent === '',
+      `currentStem=${get('state').currentStem}`);
+    check('31.10 完成后刷新文件列表', listCalls >= 1, String(listCalls));
+    check('31.11 按钮文案恢复',
+      el('btnBatchDeleteConfirm').textContent === '移入回收站',
+      el('btnBatchDeleteConfirm').textContent);
+
+    // 批量删别的图时，当前打开的那张不能被顺手清空。
+    vm.runInContext(`
+      state.root = 'D:/data';
+      state.items = [
+        { stem: 'n01', image: 'n01.png', reviewed: false },
+        { stem: 'n03', image: 'n03.png', reviewed: false },
+      ];
+      state.currentStem = 'n01';
+      state.selected = new Set(['n03']);
+      state.fileQuery = '';
+      state.searchHits = null;
+      state.reviewFilter = 'all';
+      batchDeletePlan = {
+        items: [{ stem: 'n03', image: 'n03.png', has_caption: true,
+                  backed_up: false, reviewed: false, exists: true }],
+        missing: [],
+      };
+    `, sandbox);
+    await get('applyBatchDelete')();
+    check('31.12 删除其它图时当前图保持打开', get('state').currentStem === 'n01',
+      `currentStem=${get('state').currentStem}`);
+
+    sandbox.fetch = realFetch3;
+  }
 
   await semanticRenderChecks();
 })().catch((e) => {

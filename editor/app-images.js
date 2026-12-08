@@ -413,15 +413,11 @@ function locateCurrentInList() {
   if (state.reviewFilter !== 'all') setReviewFilter('all');
 
   // 清过滤：四个 search 字段 + 搜索框 + 作废在途请求，然后重渲染完整列表。
+  // 走 setFileQuery 是为了和搜索框共用同一条路径（含清空勾选）。
   if (state.fileQuery.trim()) {
-    state.fileQuery = '';
-    state.searchHits = null;
-    state.searchByStem = null;
-    state.searchMeta = null;
-    state.searchSeq += 1;
     const box = document.getElementById('fileSearch');
     if (box) box.value = '';
-    renderFileList();
+    setFileQuery('', { schedule: false });
   }
 
   const rows = document.querySelectorAll('#fileList .list-group-item');
@@ -471,6 +467,237 @@ async function uploadFiles(fileList) {
   }
 }
 
+/* ------------------------- 批量删除（多选） ------------------------- */
+
+let batchDeletePlan = null;   // 最近一次 delete-plan，应用时只提交其中存在的条目
+
+/** 当前可见条目里被勾选的那些，保持列表顺序。
+ *
+ * 只算 visibleItems()：搜索 / 筛选后隐藏的条目即使还在 state.selected 里，
+ * 也不会被批量删除带走。
+ */
+function selectedVisibleItems() {
+  const picked = state.selected || new Set();
+  return visibleItems().filter((it) => picked.has(it.stem));
+}
+
+/** 一行/一格的勾选框。点它只改选择，不冒泡触发行点击（selectFile）。 */
+function makeFileSelectCheckbox(item) {
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.className = 'file-select' + (state.thumbMode ? ' thumb' : '');
+  cb.checked = !!(state.selected && state.selected.has(item.stem));
+  cb.title = '勾选用于批量删除';
+  cb.setAttribute('aria-label', `勾选 ${item.stem}`);
+  cb.onclick = (ev) => { ev.stopPropagation(); };
+  cb.onchange = () => toggleFileSelection(item.stem, cb.checked);
+  return cb;
+}
+
+function toggleFileSelection(stem, checked) {
+  if (!state.selected) state.selected = new Set();
+  if (checked) state.selected.add(stem);
+  else state.selected.delete(stem);
+  syncSelectionUI();
+}
+
+/** 全选框只作用于当前 visibleItems()，不碰被过滤掉的条目。 */
+function selectAllVisible(checked) {
+  if (!state.selected) state.selected = new Set();
+  for (const it of visibleItems()) {
+    if (checked) state.selected.add(it.stem);
+    else state.selected.delete(it.stem);
+  }
+  renderFileList();   // 让每行复选框跟着变；renderFileList 末尾会 syncSelectionUI
+}
+
+/** 清空勾选。换数据集、改搜索词、批量删除收尾都走这里。 */
+function clearFileSelection() {
+  if (state.selected) state.selected.clear();
+  document.querySelectorAll('#fileList input.file-select').forEach((cb) => {
+    cb.checked = false;
+  });
+  syncSelectionUI();
+}
+
+/** 全选框的 checked / indeterminate 与批量删除按钮的计数。 */
+function syncSelectionUI() {
+  const items = visibleItems();
+  const picked = state.selected || new Set();
+  const n = items.reduce((acc, it) => acc + (picked.has(it.stem) ? 1 : 0), 0);
+
+  const all = document.getElementById('checkAllFiles');
+  if (all) {
+    all.disabled = items.length === 0;
+    all.checked = items.length > 0 && n === items.length;
+    all.indeterminate = n > 0 && n < items.length;
+  }
+  const btn = document.getElementById('btnBatchDelete');
+  if (btn) {
+    btn.disabled = n === 0;
+    btn.textContent = n ? `批量删除 (${n})` : '批量删除';
+  }
+}
+
+/** 从预览结果里挑出真正要提交的 stem：去重、跳过不存在项。 */
+function stemsToDelete(items, missing) {
+  const skip = new Set(missing || []);
+  const out = [], seen = new Set();
+  for (const it of items || []) {
+    const stem = it && it.stem ? String(it.stem) : '';
+    if (!stem || it.exists === false || skip.has(stem) || seen.has(stem)) continue;
+    seen.add(stem);
+    out.push(stem);
+  }
+  return out;
+}
+
+/** 第一次请求：只读预览。确认框里列前 10 个，missing 单独显示且不提交。 */
+async function openBatchDelete() {
+  if (!state.root) {
+    toast('请先在「设置」里选择数据集目录', 'warning');
+    return;
+  }
+  const stems = selectedVisibleItems().map((it) => it.stem);
+  if (!stems.length) {
+    toast('先勾选要删除的图片', 'warning');
+    return;
+  }
+  batchDeletePlan = null;
+  const btn = document.getElementById('btnBatchDelete');
+  btn.disabled = true;
+  btn.textContent = '检查中…';
+  try {
+    const data = await api('/images/delete-plan', {
+      method: 'POST',
+      body: JSON.stringify({ root: state.root, stems }),
+    });
+    batchDeletePlan = { items: data.items || [], missing: data.missing || [] };
+    renderBatchDeleteModal();
+    bootstrap.Modal.getOrCreateInstance(
+      document.getElementById('batchDeleteModal')).show();
+  } catch (e) {
+    toast('删除预览失败：' + e.message, 'danger');
+  } finally {
+    syncSelectionUI();
+  }
+}
+
+function renderBatchDeleteModal() {
+  const items = batchDeletePlan ? batchDeletePlan.items : [];
+  const missing = batchDeletePlan ? batchDeletePlan.missing : [];
+  const targets = stemsToDelete(items, missing);
+
+  document.getElementById('batchDeleteSummary').textContent =
+    `将删除 ${targets.length} 张图片（移入回收站，可从回收站恢复）`;
+
+  const list = document.getElementById('batchDeleteList');
+  list.textContent = '';
+  for (const stem of targets.slice(0, 10)) {
+    const li = document.createElement('li');
+    li.textContent = stem;
+    list.append(li);
+  }
+  if (targets.length > 10) {
+    const li = document.createElement('li');
+    li.textContent = `… 其余 ${targets.length - 10} 张`;
+    list.append(li);
+  }
+
+  const miss = document.getElementById('batchDeleteMissing');
+  miss.textContent = missing.length
+    ? `以下 ${missing.length} 张已不存在，将跳过：` +
+      missing.slice(0, 10).join('、') + (missing.length > 10 ? ' …' : '')
+    : '';
+
+  const confirm = document.getElementById('btnBatchDeleteConfirm');
+  confirm.disabled = targets.length === 0;
+  confirm.textContent = '移入回收站';
+  confirm.onclick = applyBatchDelete;
+}
+
+/** 确认后按每批 10 个顺序执行。一批失败只把这一批记失败，后面的照常跑。 */
+async function applyBatchDelete() {
+  if (!batchDeletePlan) return;
+  const targets = stemsToDelete(batchDeletePlan.items, batchDeletePlan.missing);
+  if (!targets.length) {
+    toast('没有可删除的图片', 'warning');
+    return;
+  }
+  const total = targets.length;
+  const modalEl = document.getElementById('batchDeleteModal');
+  const confirm = document.getElementById('btnBatchDeleteConfirm');
+  confirm.disabled = true;
+
+  const deleted = [], failed = [], partial = [];
+  let indexError = '', reviewError = '';
+
+  try {
+    for (let i = 0; i < total; i += 10) {
+      const chunk = targets.slice(i, i + 10);
+      confirm.textContent = `删除中 ${Math.min(i + chunk.length, total)}/${total}…`;
+      let data;
+      try {
+        data = await api('/images/delete-apply', {
+          method: 'POST',
+          body: JSON.stringify({ root: state.root, stems: chunk }),
+        });
+      } catch (e) {
+        // 这一批没成功：整批记失败，绝不把剩下的当成已删除。
+        failed.push(...chunk);
+        continue;
+      }
+      for (const r of data.results || []) {
+        if (!r || !r.stem) continue;
+        if (r.state === 'deleted') deleted.push(r.stem);
+        else if (r.state === 'partial') {
+          deleted.push(r.stem);
+          partial.push(r);
+        } else if (r.state === 'failed') failed.push(r.stem);
+      }
+      if (data.index && data.index.error) indexError = data.index.error;
+      if (data.review_error) reviewError = data.review_error;
+    }
+
+    const skipped = Math.max(0, total - deleted.length - failed.length);
+    let msg = `批量删除完成：成功 ${deleted.length}，失败 ${failed.length}`;
+    if (skipped) msg += `，跳过 ${skipped}`;
+    if (partial.length) msg += `（${partial.length} 张有伴生文件未删净）`;
+    toast(msg, failed.length || partial.length ? 'warning' : 'success');
+    if (failed.length) console.warn('批量删除失败明细', failed);
+    if (partial.length) console.warn('批量删除部分完成明细', partial);
+    if (indexError) toast('index.tsv 同步失败：' + indexError, 'warning');
+    if (reviewError) toast('审阅标记清除失败：' + reviewError, 'warning');
+
+    const modal = bootstrap.Modal.getInstance(modalEl);
+    if (modal) modal.hide();
+    batchDeletePlan = null;
+    clearFileSelection();
+    // 只清「真的被删掉的那张」。传 state.currentStem 本身会让函数恒真，
+    // 把一张没勾选的当前图也清空——批量删别的图时编辑区不该受影响。
+    if (deleted.includes(state.currentStem)) clearEditorForDeleted(state.currentStem);
+    await loadList();
+    syncImageActionButtons();
+  } finally {
+    confirm.disabled = false;
+    confirm.textContent = '移入回收站';
+    syncSelectionUI();
+  }
+}
+
+/** 被删的图正打开着：清空编辑区，别留一份改不了的旧字幕。单张/批量共用。 */
+function clearEditorForDeleted(stem) {
+  if (!stem || state.currentStem !== stem) return false;
+  state.currentStem = '';
+  document.getElementById('imagePane').textContent = '';
+  document.getElementById('editorPane').innerHTML =
+    '<div class="text-muted small p-3">选择左侧文件后显示</div>';
+  document.getElementById('imageTitle').textContent = '图片';
+  document.getElementById('imageActionsFile').textContent = '';
+  document.getElementById('imageActionsDim').textContent = '';
+  return true;
+}
+
 /** 删除确认弹窗：列出将要移入回收站的文件（textContent 渲染，stem 来自磁盘）。 */
 function openDeleteModal() {
   const item = currentImageItem();
@@ -512,15 +739,7 @@ function openDeleteModal() {
       }
       modal.hide();
       // 被删的图正打开着：清空编辑区，别留一份改不了的旧字幕
-      if (state.currentStem === stem) {
-        state.currentStem = '';
-        document.getElementById('imagePane').textContent = '';
-        document.getElementById('editorPane').innerHTML =
-          '<div class="text-muted small p-3">选择左侧文件后显示</div>';
-        document.getElementById('imageTitle').textContent = '图片';
-        document.getElementById('imageActionsFile').textContent = '';
-        document.getElementById('imageActionsDim').textContent = '';
-      }
+      clearEditorForDeleted(stem);
       await loadList();
       syncImageActionButtons();
     } catch (e) {
@@ -868,6 +1087,12 @@ function wireImageManagement() {
   });
 
   document.getElementById('btnRenameBatch').onclick = openRenameModal;
+
+  // 批量删除：全选框只作用于当前可见条目，按钮计数由 syncSelectionUI 维护。
+  document.getElementById('checkAllFiles').addEventListener('change', (ev) => {
+    selectAllVisible(ev.target.checked);
+  });
+  document.getElementById('btnBatchDelete').onclick = openBatchDelete;
 
   // 触发词批量前置。弹窗每次打开清空输入框：触发词不持久化（规格写明）。
   // 预览带 350ms 输入防抖——每敲一个字都扫一遍 177 个字幕太浪费。

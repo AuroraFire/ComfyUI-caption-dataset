@@ -57,6 +57,9 @@ const state = {
   // 人工审阅筛选：all | unreviewed | reviewed。只影响左栏可见条目，
   // 不改变后端返回的数据，也不影响当前打开的文件。
   reviewFilter: 'all',
+  // 批量删除的勾选集合。只在内存里；切换数据集 / 搜索词时清空，
+  // 避免删掉当前列表里根本看不见的条目。
+  selected: new Set(),
   // 以文搜图的结果。null = 还没查（此时退回本地按编号过滤），
   // Map 的键是 stem，值是含命中片段的那条记录。
   searchHits: null,
@@ -1442,6 +1445,8 @@ async function unloadLocalmt() {
 
 async function loadList() {
   if (!state.root) return;
+  // 换数据集 / 删除后重建列表：旧勾选已经不对应眼前这批文件了。
+  clearFileSelection();
   const listEl = document.getElementById('fileList');
   listEl.innerHTML = '<div class="p-3 text-muted small">加载中…</div>';
   // 换目录后搜索结果是上一个目录的，必须作废，否则新目录会显示旧目录的命中集
@@ -1507,6 +1512,9 @@ function setReviewFilter(mode) {
   state.reviewFilter = normalizeReviewFilter(mode);
   const select = document.getElementById('reviewFilter');
   if (select) select.value = state.reviewFilter;
+  // 审阅筛选一变，可见集合就变了；上一轮的勾选不能留着，
+  // 否则用户会以为「看不见的条目也还会被删」。
+  clearFileSelection();
   try {
     localStorage.setItem('captionEditor.reviewFilter', state.reviewFilter);
   } catch {
@@ -1586,10 +1594,12 @@ function renderFileList() {
       empty.append(document.createElement('br'), btn);
     }
     listEl.append(empty);
+    syncSelectionUI();
     return;
   }
 
   items.forEach((item) => listEl.append(buildFileRow(item)));
+  syncSelectionUI();
 }
 
 /** 过滤提示的文案。中文查询要把「覆盖不全」这件事讲明白，
@@ -1610,6 +1620,21 @@ function filterHintText(matched) {
     return `中文 + 英文「${meta.en_query}」· 匹配 ${matched} / ${total}`;
   }
   return `中文仅覆盖已翻译的句子 · 匹配 ${matched} / ${total}`;
+}
+
+/** 改搜索词：先把勾选清干净——搜索一变，可见集合就变了，
+ *  留着上一轮的勾选等于给了「删除看不见的条目」一条路。
+ *  `schedule=false` 供「清空过滤」这类同步流程用，避免额外触发一次
+ *  renderEditor（搜索框里敲字才需要它跟着刷高亮）。 */
+function setFileQuery(value, { schedule = true } = {}) {
+  state.fileQuery = value;
+  clearFileSelection();
+  state.searchHits = null;
+  state.searchByStem = null;
+  state.searchMeta = null;
+  state.searchSeq += 1;   // 作废在途请求
+  renderFileList();
+  if (schedule) scheduleSearch();
 }
 
 /** 搜服务端。输入防抖 260ms，中文查询会走一次翻译，别按键就发请求。 */
@@ -1674,6 +1699,9 @@ function buildFileRow(item) {
   if (item.stem === state.currentStem) el.classList.add('active');
   el.dataset.stem = item.stem;
 
+  // 勾选框由 app-images.js 建：点它只改选择，不触发整行的 selectFile。
+  const selectBox = makeFileSelectCheckbox(item);
+
   // 命中片段只从服务端结果里取。本地按编号过滤时没有正文，自然也没有片段。
   const hit = state.searchByStem ? state.searchByStem.get(item.stem) : null;
 
@@ -1690,7 +1718,7 @@ function buildFileRow(item) {
     img.src = `${API}/thumb?root=${encodeURIComponent(state.root)}`
             + `&stem=${encodeURIComponent(item.stem)}&w=160`;
     img.onerror = () => { img.style.visibility = 'hidden'; };
-    wrap.append(img);
+    wrap.append(img, selectBox);
 
     if (hit && (hit.snippet || hit.zh)) el.classList.add('has-hit');
 
@@ -1732,7 +1760,7 @@ function buildFileRow(item) {
     label.className = 'file-name';
     label.textContent = item.stem;
 
-    el.append(dot, label);
+    el.append(selectBox, dot, label);
 
     // 审阅状态文字紧挨名字右边，方便一眼扫出哪些还没轮上。
     // 这是第四条正交的信息，不取代灯——灯说的是磁盘内容状态。
@@ -1982,25 +2010,15 @@ function bindEvents() {
   // 文件列表：搜索（正文 + 编号，服务端查）与视图切换
   const search = document.getElementById('fileSearch');
   search.addEventListener('input', () => {
-    state.fileQuery = search.value;
-    // 立刻按编号本地过滤一次，然后等服务端把正文命中补进来。
-    // 中间这一下是为了让输入有即时反馈，不然打一个字要等 260ms 才有反应。
-    state.searchHits = null;
-    state.searchByStem = null;
-    state.searchMeta = null;
-    renderFileList();
-    scheduleSearch();
+    // setFileQuery 会立刻按编号本地过滤一次（输入即时反馈），然后等服务端
+    // 把正文命中补进来；顺带清空旧的勾选。
+    setFileQuery(search.value);
   });
   search.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') {
       ev.preventDefault();
       search.value = '';
-      state.fileQuery = '';
-      state.searchHits = null;
-      state.searchByStem = null;
-      state.searchMeta = null;
-      state.searchSeq += 1;
-      renderFileList();
+      setFileQuery('', { schedule: false });
       return;
     }
     // 回车：打开第一条匹配项，省一次点击

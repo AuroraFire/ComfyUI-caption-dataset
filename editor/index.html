@@ -104,6 +104,18 @@
             </label>
           </div>
           <input type="file" id="uploadInput" accept=".png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff,.gif" multiple hidden>
+          <!-- 批量删除：勾选只作用于当前 visibleItems()。全选框支持 indeterminate，
+               点行内复选框不会触发 selectFile。 -->
+          <div class="batch-delete-bar mt-1">
+            <div class="form-check">
+              <input class="form-check-input" type="checkbox" id="checkAllFiles">
+              <label class="form-check-label" for="checkAllFiles"
+                     title="只勾选当前搜索/筛选后可见的条目">全选可见</label>
+            </div>
+            <button class="btn btn-sm btn-outline-danger" id="btnBatchDelete"
+                    title="把勾选的图片连同字幕、备份、历史一起移入回收站"
+                    disabled>批量删除</button>
+          </div>
           <div class="file-filter-hint" id="fileFilterHint"></div>
         </div>
 
@@ -1157,6 +1169,29 @@
       <div class="modal-footer py-1">
         <button class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">取消</button>
         <button class="btn btn-sm btn-danger" id="btnDeleteConfirm">移入回收站</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 批量删除确认：总数 + 前 10 个 + missing 单独提示。
+     全部走 textContent（stem 来自磁盘）；missing 只展示、不提交。 -->
+<div class="modal fade" id="batchDeleteModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header py-2">
+        <h6 class="modal-title">批量删除图片</h6>
+        <button type="button" class="btn-close ms-auto" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body py-2">
+        <p class="small mb-2" id="batchDeleteSummary"></p>
+        <ul class="small ps-3 mb-2" id="batchDeleteList"></ul>
+        <div class="small text-warning-emphasis mb-2" id="batchDeleteMissing"></div>
+        <div class="form-text">图片、字幕、备份和版本历史都会移入系统回收站，可从回收站恢复。</div>
+      </div>
+      <div class="modal-footer py-1">
+        <button class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">取消</button>
+        <button class="btn btn-sm btn-danger" id="btnBatchDeleteConfirm">移入回收站</button>
       </div>
     </div>
   </div>

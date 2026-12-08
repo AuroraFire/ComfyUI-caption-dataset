@@ -103,3 +103,20 @@ def set_marked(root: str, stem: str, marked: bool) -> dict[str, int]:
         state.pop(safe, None)
     save(root, state)
     return state
+
+
+def remove_many(root: str, stems) -> dict[str, int]:
+    """一次原子写入清除一批 stem 的审阅键。批量删除用。
+
+    没有任何键可删时不写盘：既避免在数据集里凭空创建一份空 JSON，
+    也让重复调用保持幂等（第二次不再触碰文件）。
+    """
+    state = load(root)
+    changed = False
+    for stem in stems:
+        safe = _safe_stem(stem)
+        if safe and state.pop(safe, None) is not None:
+            changed = True
+    if changed:
+        save(root, state)
+    return state
