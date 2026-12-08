@@ -42,4 +42,5 @@
 - [x] 4.2 `node tests/check_globals.js`
 - [x] 4.3 `tests/run_all.py` 全部通过
 - [x] 4.4 新增 OpenSpec change 与 delta，不归档、不改主规格
-- [ ] 4.5 真机重启 ComfyUI 后验证两个接口与批量删除交互
+- [x] 4.5 真机重启 ComfyUI 后验证两个接口与批量删除交互
+      （2026-12-08 临时数据集 22 项 API 全过 + 无头 Chrome 确认预览弹窗）
