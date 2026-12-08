@@ -17,11 +17,11 @@
 - [x] 2.1 `state.selected`（Set）与行内复选框（列表 / 缩略图两种视图）
 - [x] 2.2 勾选框 `stopPropagation()`，不触发行点击 `selectFile`
 - [x] 2.3 工具条：全选可见（支持 indeterminate）+「批量删除 (N)」
-- [x] 2.4 全选只作用于 `visibleItems()`；搜索词/数据集变化清空选择
+- [x] 2.4 全选只作用于 `visibleItems()`；搜索词/审阅筛选/数据集变化清空选择
 - [x] 2.5 `delete-plan` 预览 → 确认弹窗（总数、前 10、missing 提示）
 - [x] 2.6 确认后每批 10 条顺序执行，按钮显示「删除中 x/y…」
 - [x] 2.7 汇总成功/失败/跳过；`index` / `review_error` 各自 toast
-- [x] 2.8 删除收尾清空选择、刷新列表；当前图被删则清空编辑区
+- [x] 2.8 删除收尾清空选择、刷新列表；只有当前图真被删时才清空编辑区
 - [x] 2.9 单张删除复用 `clearEditorForDeleted()`，行为不变
 
 ## 3. 测试
@@ -34,6 +34,7 @@
 - [x] 3.6 `test_editor_frontend.js`：全选只选可见、indeterminate、搜索清空
 - [x] 3.7 `test_editor_frontend.js`：请求体去重、missing 不提交、分批 10 条
 - [x] 3.8 `test_editor_frontend.js`：当前图被删后清空编辑区并刷新列表
+- [x] 3.9 `test_editor_frontend.js`：批量删别的图时当前图保持打开
 
 ## 4. 验证与文档
 
