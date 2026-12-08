@@ -89,6 +89,48 @@ check("其它条目不受影响", "002" in rv.load(root))
 check("取消不存在的键不报错", rv.set_marked(root, "ghost", False) is not None)
 
 print("=" * 68)
+print("2.1 批量清除审阅键 remove_many")
+
+root = new_root("remove_many")
+for stem in ("a", "b", "c"):
+    rv.set_marked(root, stem, True)
+
+saves = []
+real_save = rv.save
+
+
+def counting_save(r, state):
+    saves.append(dict(state))
+    real_save(r, state)
+
+
+rv.save = counting_save
+try:
+    state = rv.remove_many(root, ["a", "b", "ghost", "a"])
+finally:
+    rv.save = real_save
+
+check("一次写入清除多个键", len(saves) == 1, str(len(saves)))
+check("要清的键都没了", "a" not in state and "b" not in state, str(state))
+check("没点名的键保留", "c" in state, str(state))
+check("磁盘同步", "a" not in rv.load(root) and "c" in rv.load(root))
+
+# 幂等：没有可删的键时不再触碰文件
+rv.save = counting_save
+try:
+    rv.remove_many(root, ["a", "b"])
+finally:
+    rv.save = real_save
+check("幂等：无键可删时不再写入", len(saves) == 1, str(len(saves)))
+
+root = new_root("remove_many_empty")
+rv.remove_many(root, ["x"])
+check("无键可删时不创建文件", not os.path.exists(rv.path(root)), rv.path(root))
+check("目录里无临时文件残留",
+      [n for n in os.listdir(root) if "reviewed-tmp" in n] == [],
+      str(os.listdir(root)))
+
+print("=" * 68)
 print("3. stem 消毒")
 
 root = new_root("sanitize")

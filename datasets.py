@@ -326,17 +326,32 @@ def _existing_pad(existing_stems: list[str]) -> int:
     return max(1, widths[len(widths) // 2])
 
 
-def delete_stem(root: str, stem: str) -> dict:
-    """把一个条目的全部文件移入回收站。缺 send2trash 时抛 DatasetError，磁盘不动。
+def require_trash() -> None:
+    """删除前的预检：缺 send2trash 直接报错，调用方在动任何文件之前拦下。"""
+    _send2trash()
 
-    `stem` 不带扩展名；图片用枚举定位（`_resolve_image_path`），与读接口同一防线。
-    """
+
+def image_exists(root: str, stem: str) -> bool:
+    """按目录枚举判断这个 stem 是否还有图片，不拼请求名。"""
+    return _resolve_image_path(root, stem) is not None
+
+
+def _send2trash():
     try:
         from send2trash import send2trash
     except ImportError as e:
         raise DatasetError(
             "回收站组件未安装：请运行 pip install send2trash 后重启 ComfyUI。"
             "为了可恢复，删除功能不提供绕过回收站的硬删除。") from e
+    return send2trash
+
+
+def delete_stem(root: str, stem: str) -> dict:
+    """把一个条目的全部文件移入回收站。缺 send2trash 时抛 DatasetError，磁盘不动。
+
+    `stem` 不带扩展名；图片用枚举定位（`_resolve_image_path`），与读接口同一防线。
+    """
+    send2trash = _send2trash()
 
     results: dict[str, dict] = {}
     for kind, path in _adjacent_files(root, stem).items():

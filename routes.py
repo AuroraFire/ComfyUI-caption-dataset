@@ -2748,6 +2748,122 @@ async def api_rename_apply(request):
                               "hint": "批量改名后缩略图缓存会留孤儿，可在设置页清理一次"})
 
 
+def _delete_request(body: dict) -> tuple[str, list[str]]:
+    """批量删除两个接口共用的入参校验：白名单目录 + 去重保序的 stem 列表。
+
+    stem 只接受单个文件名。请求里的 ``..\\x`` / ``a/b`` 一类带路径成分的值直接
+    400，不静默 basename —— 删除是破坏性操作，猜用户想删哪一个比拒绝更危险。
+    """
+    raw_root = str(body.get("root") or "").strip()
+    if not raw_root:
+        raise web.HTTPBadRequest(text="缺少 root")
+    root = os.path.abspath(raw_root)
+    if not os.path.isdir(root):
+        raise web.HTTPBadRequest(text="目录无效")
+    _writable_root_of(root)
+
+    raw = body.get("stems")
+    if not isinstance(raw, list):
+        raise web.HTTPBadRequest(text="stems 必须是列表")
+    if len(raw) > 1000:
+        raise web.HTTPBadRequest(text="stems 最多 1000 条")
+    stems, seen = [], set()
+    for value in raw:
+        if not isinstance(value, str):
+            raise web.HTTPBadRequest(text="stem 必须是字符串")
+        if (not value or value in (".", "..") or "/" in value or "\\" in value
+                or os.path.isabs(value) or os.path.basename(value) != value):
+            raise web.HTTPBadRequest(text=f"非法 stem: {value!r}")
+        if value not in seen:
+            seen.add(value)
+            stems.append(value)
+    if not stems:
+        raise web.HTTPBadRequest(text="stems 不能为空")
+    return root, stems
+
+
+async def api_delete_plan(request):
+    """批量删除预览：只读。不写磁盘，也不创建任何隐藏目录/文件。"""
+    body = await _json_body(request)
+    root, stems = _delete_request(body)
+
+    by_stem = {it["stem"]: it for it in _pair(root)}
+    items, missing = [], []
+    for stem in stems:
+        it = by_stem.get(stem)
+        if it is None:
+            missing.append(stem)
+            items.append({"stem": stem, "image": None, "has_caption": False,
+                          "backed_up": False, "reviewed": False, "exists": False})
+            continue
+        items.append({"stem": stem, "image": it["image"],
+                      "has_caption": it["has_caption"],
+                      "backed_up": it["backed_up"],
+                      "reviewed": it["reviewed"], "exists": True})
+    return web.json_response({"ok": True, "items": items, "missing": missing,
+                              "total": len(items)})
+
+
+async def api_delete_apply(request):
+    """批量删除：逐条重校验后复用 delete_stem；单条失败不中断整批。"""
+    body = await _json_body(request)
+    root, stems = _delete_request(body)
+
+    # 预检必须在任何删除动作之前：缺库时整批磁盘完全不动。
+    try:
+        ds.require_trash()
+    except ds.DatasetError as e:
+        raise web.HTTPNotImplemented(text=str(e))
+
+    results, deleted, failed = [], [], []
+    for stem in stems:
+        if not ds.image_exists(root, stem):
+            results.append({"stem": stem, "state": "missing", "files": {}})
+            continue
+        try:
+            files = ds.delete_stem(root, stem)
+        except Exception as e:  # noqa: BLE001 - 单条失败不能断掉整批
+            results.append({"stem": stem, "state": "failed", "files": {},
+                            "error": str(e)})
+            failed.append(stem)
+            continue
+
+        bad = [k for k, v in files.items() if v.get("state") == "failed"]
+        trashed = [k for k, v in files.items() if v.get("state") == "trashed"]
+        if bad and trashed:
+            state = "partial"
+        elif bad:
+            state = "failed"
+        elif trashed:
+            state = "deleted"
+        else:
+            state = "missing"
+        item = {"stem": stem, "state": state, "files": files}
+        if bad:
+            item["error"] = "；".join(f"{k}: {files[k].get('error', '')}" for k in bad)
+        results.append(item)
+        if state in ("deleted", "partial"):
+            # 图片已经离开目录，索引行必须同步移除；partial 只是伴生文件没删干净。
+            deleted.append(stem)
+        elif state == "failed":
+            failed.append(stem)
+
+    index = _sync_or_500(root, deleted) if deleted else None
+    review_error = ""
+    if deleted:
+        try:
+            rv.remove_many(root, deleted)
+        except OSError as e:
+            # 文件和索引已经处理完，不能因为辅助标记写失败就报 500 让前端以为没删。
+            review_error = str(e)
+
+    payload = {"ok": not failed, "results": results, "deleted": deleted,
+               "failed": failed, "index": index}
+    if review_error:
+        payload["review_error"] = review_error
+    return web.json_response(payload)
+
+
 async def api_index_rebuild(request):
     body = await _json_body(request)
     root = os.path.abspath(str(body.get("root") or ""))
@@ -3049,6 +3165,9 @@ ROUTES = [
     ("POST", "/caption-editor/api/image/rename", api_image_rename),
     ("GET", "/caption-editor/api/images/rename-plan", api_rename_plan),
     ("POST", "/caption-editor/api/images/rename-apply", api_rename_apply),
+    # 批量删除：plan 只读预览，apply 逐条执行（进回收站，可恢复）
+    ("POST", "/caption-editor/api/images/delete-plan", api_delete_plan),
+    ("POST", "/caption-editor/api/images/delete-apply", api_delete_apply),
     ("POST", "/caption-editor/api/index/rebuild", api_index_rebuild),
     # 人工审阅标记（与磁盘内容状态正交，存在 <dataset>/.caption_reviewed.json）
     ("POST", "/caption-editor/api/review", api_review),
