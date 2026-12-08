@@ -134,6 +134,39 @@ body {
   padding-top: .15rem;
 }
 
+/* 审阅筛选：左栏很窄，select 固定宽、进度文字吃剩余宽度并省略。
+   两者同一行，避免再加一层把列表往下推。 */
+.review-filter-row {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+  margin-top: .3rem;
+}
+
+.review-filter-row .form-select {
+  width: 74px;
+  flex: 0 0 auto;
+  padding: .15rem 1.2rem .15rem .35rem;
+  font-size: 11.5px;
+  background-color: var(--ce-textarea-bg);
+  color: inherit;
+  border-color: var(--ce-textarea-border);
+}
+
+.review-progress {
+  min-width: 0;
+  font-size: 10.5px;
+  color: var(--ce-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-empty-action {
+  font-size: 11px;
+  vertical-align: baseline;
+}
+
 .file-list .list-group-item {
   padding: .35rem .6rem;
   font-size: 13px;

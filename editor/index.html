@@ -74,6 +74,18 @@
             <button class="btn btn-outline-secondary" id="btnThumbToggle"
                     title="切换缩略图/列表视图">▦</button>
           </div>
+          <!-- 审阅筛选：与搜索是 AND 关系。进度只按 state.items 算，
+               不额外请求后端。 -->
+          <div class="review-filter-row">
+            <select class="form-select form-select-sm" id="reviewFilter"
+                    title="按人工审阅状态筛选文件列表" aria-label="按审阅状态筛选">
+              <option value="all">全部</option>
+              <option value="unreviewed">未审</option>
+              <option value="reviewed">已审</option>
+            </select>
+            <span class="review-progress" id="reviewProgress"
+                  title="已审数量 / 总数"></span>
+          </div>
           <!-- 数据集图片管理入口：上传 + 批量改名。都是写操作，只对配置里的目录生效。
                「自动编号」是常驻控件而不是上传时临时问一句：会上传的多半是
                ComfyUI 生成的 ComfyUI_temp_* 临时名，那些名字本来就不该进数据集，

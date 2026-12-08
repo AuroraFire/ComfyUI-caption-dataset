@@ -386,6 +386,14 @@ async function toggleReview() {
   item.reviewed = next;
   syncReviewButton();
   renderFileList();
+  // 当前图可能被刚改的状态筛掉（未审视图里标已审、已审视图里取消）。
+  // 行消失是正确行为，但必须说明原因，否则看起来像文件被删了。
+  const hiddenByFilter =
+    (state.reviewFilter === 'unreviewed' && next)
+    || (state.reviewFilter === 'reviewed' && !next);
+  if (hiddenByFilter) {
+    toast(next ? '已标记已审，列表已按筛选隐藏' : '已取消已审，列表已按筛选隐藏', 'info');
+  }
 }
 
 /** 把左栏列表滚到当前正在显示的图那一条，并居中。
@@ -399,6 +407,10 @@ async function toggleReview() {
  */
 function locateCurrentInList() {
   if (!state.currentStem) return;
+
+  // 审阅筛选也可能把当前图藏起来。先恢复「全部」，否则下面遍历 DOM 时
+  // 那一行根本不存在——和搜索过滤是同一类问题。
+  if (state.reviewFilter !== 'all') setReviewFilter('all');
 
   // 清过滤：四个 search 字段 + 搜索框 + 作废在途请求，然后重渲染完整列表。
   if (state.fileQuery.trim()) {

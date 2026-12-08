@@ -365,6 +365,179 @@ get('renderFileList()');
 check('空提示未追加', fileListEl.children.length === 1,
   String(fileListEl.children.length));
 
+console.log('\n9.1 审阅筛选与进度');
+const reviewMatches = get('reviewMatches');
+const normalizeReviewFilter = get('normalizeReviewFilter');
+const editorHtml = fs.readFileSync(path.join(__dirname, '..', 'editor', 'index.html'), 'utf8');
+
+check('index.html 有审阅筛选下拉', editorHtml.includes('id="reviewFilter"'));
+check('index.html 有三个筛选值',
+  editorHtml.includes('value="all"') && editorHtml.includes('value="unreviewed"')
+  && editorHtml.includes('value="reviewed"'));
+check('index.html 有审阅进度位', editorHtml.includes('id="reviewProgress"'));
+check('all 匹配未审', reviewMatches({ reviewed: false }, 'all') === true);
+check('all 匹配已审', reviewMatches({ reviewed: true }, 'all') === true);
+check('unreviewed 匹配未审', reviewMatches({ reviewed: false }, 'unreviewed') === true);
+check('unreviewed 不匹配已审', reviewMatches({ reviewed: true }, 'unreviewed') === false);
+check('reviewed 匹配已审', reviewMatches({ reviewed: true }, 'reviewed') === true);
+check('reviewed 不匹配未审', reviewMatches({ reviewed: false }, 'reviewed') === false);
+check('reviewed 把缺失字段当未审', reviewMatches({}, 'reviewed') === false);
+check('unreviewed 把缺失字段当未审', reviewMatches({}, 'unreviewed') === true);
+check('null item 不匹配', reviewMatches(null, 'all') === false);
+check('非法 mode 回退 all', normalizeReviewFilter('bogus') === 'all');
+check('合法 mode 保留', normalizeReviewFilter('unreviewed') === 'unreviewed');
+
+// visibleItems：先审阅筛选，再套搜索；searchHits 不能绕过审阅筛选。
+vm.runInContext(`
+  state.items = [
+    { stem: 'a', reviewed: false },
+    { stem: 'b', reviewed: true },
+    { stem: 'c', reviewed: false },
+  ];
+  state.reviewFilter = 'unreviewed';
+  state.fileQuery = '';
+  state.searchHits = null;
+`, sandbox);
+check('未审筛选只留未审', get('visibleItems()').map((i) => i.stem).join(',') === 'a,c',
+  get('visibleItems()').map((i) => i.stem).join(','));
+vm.runInContext(`state.fileQuery = 'b';`, sandbox);
+check('搜索不能绕过审阅筛选', get('visibleItems()').length === 0,
+  String(get('visibleItems()').length));
+vm.runInContext(`state.reviewFilter = 'reviewed'; state.fileQuery = '';`, sandbox);
+check('已审筛选只留已审', get('visibleItems()').map((i) => i.stem).join(',') === 'b',
+  get('visibleItems()').map((i) => i.stem).join(','));
+vm.runInContext(`
+  state.reviewFilter = 'unreviewed';
+  state.fileQuery = 'x';
+  state.searchHits = new Set(['a', 'b']);
+`, sandbox);
+check('searchHits 也经过审阅筛选', get('visibleItems()').map((i) => i.stem).join(',') === 'a',
+  get('visibleItems()').map((i) => i.stem).join(','));
+
+// 进度：已审数 / 总数 / 百分比，以及当前筛选范围。
+vm.runInContext(`
+  state.items = [
+    { stem: 'a', image: 'a.png', reviewed: true },
+    { stem: 'b', image: 'b.png', reviewed: true },
+    { stem: 'c', image: 'c.png', reviewed: false },
+    { stem: 'd', image: 'd.png', reviewed: false },
+  ];
+  state.reviewFilter = 'all';
+  state.fileQuery = '';
+  state.searchHits = null;
+  state.thumbMode = false;
+  renderFileList();
+`, sandbox);
+check('进度显示已审/总数/百分比',
+  elementsById.get('reviewProgress').textContent === '已审 2 / 4（50%）',
+  elementsById.get('reviewProgress').textContent);
+vm.runInContext(`state.reviewFilter = 'unreviewed'; renderFileList();`, sandbox);
+check('未审筛选时进度带未审数',
+  elementsById.get('reviewProgress').textContent.includes('未审 2'),
+  elementsById.get('reviewProgress').textContent);
+
+// 空态：未审为空要能一键回全部；搜索为空要说清是在哪个范围内。
+vm.runInContext(`
+  state.items = [{ stem: 'a', image: 'a.png', reviewed: true }];
+  state.reviewFilter = 'unreviewed';
+  state.fileQuery = '';
+  state.searchHits = null;
+  renderFileList();
+`, sandbox);
+const emptyUnreviewed = fileListEl.children[0];
+check('未审空态文案', emptyUnreviewed.textContent === '没有未审的图片',
+  emptyUnreviewed.textContent);
+const clearFilterBtn = emptyUnreviewed.children.find((c) => c.tagName === 'BUTTON');
+check('未审空态提供查看全部', !!clearFilterBtn && clearFilterBtn.textContent === '查看全部',
+  clearFilterBtn && clearFilterBtn.textContent);
+vm.runInContext(`
+  state.items = [{ stem: 'a', image: 'a.png', reviewed: false }];
+  state.reviewFilter = 'unreviewed';
+  state.fileQuery = 'zzz';
+  state.searchHits = null;
+  renderFileList();
+`, sandbox);
+const emptySearch = fileListEl.children[0];
+check('筛选+搜索空态说明范围',
+  emptySearch.textContent.includes('没有匹配') && emptySearch.textContent.includes('未审'),
+  emptySearch.textContent);
+
+// 搜索提示的分母必须是审阅筛选后的集合，而不是整个数据集。
+vm.runInContext(`
+  state.items = [{ stem: 'a', reviewed: false }, { stem: 'b', reviewed: true }];
+  state.reviewFilter = 'unreviewed';
+  state.fileQuery = 'a';
+  state.searchHits = null;
+  state.searchMeta = null;
+  renderFileList();
+`, sandbox);
+check('搜索提示分母用筛选后总数',
+  elementsById.get('fileFilterHint').textContent === '匹配 1 / 1',
+  elementsById.get('fileFilterHint').textContent);
+
+// 非法筛选值不能写进状态或 localStorage。
+vm.runInContext(`setReviewFilter('bogus');`, sandbox);
+check('非法筛选回退 all', get('state.reviewFilter') === 'all', get('state.reviewFilter'));
+check('非法筛选持久化为 all',
+  sandbox.localStorage.getItem('captionEditor.reviewFilter') === 'all',
+  sandbox.localStorage.getItem('captionEditor.reviewFilter'));
+
+// step 必须在筛选结果内移动；当前图被筛掉时从首/尾进入。
+vm.runInContext(`
+  window.__picked = null;
+  const __origSelect = selectFile;
+  selectFile = (s) => { window.__picked = s; };
+  state.items = [
+    { stem: 'a', image: 'a.png', reviewed: false },
+    { stem: 'b', image: 'b.png', reviewed: true },
+    { stem: 'c', image: 'c.png', reviewed: false },
+  ];
+  state.currentStem = 'a';
+  state.reviewFilter = 'unreviewed';
+  state.fileQuery = '';
+  state.searchHits = null;
+  step(1);
+  selectFile = __origSelect;
+`, sandbox);
+check('step 在筛选结果内前进', sandbox.window.__picked === 'c', sandbox.window.__picked);
+vm.runInContext(`
+  window.__picked = null;
+  const __origSelect2 = selectFile;
+  selectFile = (s) => { window.__picked = s; };
+  state.currentStem = 'b';
+  step(1);
+  selectFile = __origSelect2;
+`, sandbox);
+check('当前图被筛掉时 step 从第一条开始', sandbox.window.__picked === 'a', sandbox.window.__picked);
+
+// 定位到列表必须同时清搜索和审阅筛选。
+vm.runInContext(`
+  state.items = [{ stem: 'a', image: 'a.png', reviewed: true }];
+  state.currentStem = 'a';
+  state.reviewFilter = 'unreviewed';
+  state.fileQuery = '';
+  state.searchHits = null;
+  state.searchByStem = null;
+  state.searchMeta = null;
+  locateCurrentInList();
+`, sandbox);
+check('定位到列表清除审阅筛选', get('state.reviewFilter') === 'all',
+  get('state.reviewFilter'));
+check('定位到列表持久化 all',
+  sandbox.localStorage.getItem('captionEditor.reviewFilter') === 'all',
+  sandbox.localStorage.getItem('captionEditor.reviewFilter'));
+
+// 复位，避免影响后面的搜索/step 测试。
+vm.runInContext(`
+  state.reviewFilter = 'all';
+  state.fileQuery = '';
+  state.searchHits = null;
+  state.searchByStem = null;
+  state.searchMeta = null;
+  state.thumbMode = true;
+  localStorage.removeItem('captionEditor.reviewFilter');
+`, sandbox);
+
 /* ------------------------------------------------------------------ */
 console.log('\n10. 分隔符保真 joinSentences / splitSentencesClientWithSeps');
 const joinSentences = get('joinSentences');

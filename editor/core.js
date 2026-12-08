@@ -431,6 +431,32 @@ function hasTranslation(entry) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 人工审阅筛选                                                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 审阅筛选取值归一。只认识三种状态，其它值（含 localStorage 里的脏数据）
+ * 一律回退「全部」——筛选是辅助视图，不该因为一个坏字符串把列表清空。
+ */
+function normalizeReviewFilter(mode) {
+  return mode === 'unreviewed' || mode === 'reviewed' ? mode : 'all';
+}
+
+/**
+ * 某条目是否落在当前审阅筛选内。
+ *
+ * `unreviewed` 用 `!== true` 而不是 `=== false`：旧数据/测试桩里没有
+ * `reviewed` 字段时，应视为未审，而不是让它从两个筛选里同时消失。
+ * item 为空返回 false——列表里不该有空洞，但调用方传错时也不要静默放行。
+ */
+function reviewMatches(item, mode) {
+  if (!item) return false;
+  const m = normalizeReviewFilter(mode);
+  if (m === 'all') return true;
+  return m === 'reviewed' ? item.reviewed === true : item.reviewed !== true;
+}
+
+/* ------------------------------------------------------------------ */
 /* 设置弹窗的未保存改动                                                  */
 /* ------------------------------------------------------------------ */
 

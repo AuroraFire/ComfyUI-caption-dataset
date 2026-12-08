@@ -54,6 +54,9 @@ const state = {
   // 文件列表的搜索词与视图模式（缩略图 / 纯列表）
   fileQuery: '',
   thumbMode: true,
+  // 人工审阅筛选：all | unreviewed | reviewed。只影响左栏可见条目，
+  // 不改变后端返回的数据，也不影响当前打开的文件。
+  reviewFilter: 'all',
   // 以文搜图的结果。null = 还没查（此时退回本地按编号过滤），
   // Map 的键是 stem，值是含命中片段的那条记录。
   searchHits: null,
@@ -1468,19 +1471,85 @@ async function loadList() {
   }
 }
 
-/** 按当前搜索词过滤后的条目。
+/** 落在当前审阅筛选内的条目（尚未套搜索）。 */
+function reviewFilteredItems() {
+  const mode = normalizeReviewFilter(state.reviewFilter);
+  return state.items.filter((i) => reviewMatches(i, mode));
+}
+
+/** 审阅进度：总数、已审数、未审数、百分比。全部按磁盘回来的 state.items 算。 */
+function reviewStats() {
+  const total = state.items.length;
+  const reviewed = state.items.filter((i) => i && i.reviewed === true).length;
+  return {
+    total,
+    reviewed,
+    unreviewed: total - reviewed,
+    pct: total ? Math.round((reviewed / total) * 100) : 0,
+  };
+}
+
+/** 刷新左栏的「已审 X / Y」与当前筛选范围。 */
+function updateReviewProgress() {
+  const el = document.getElementById('reviewProgress');
+  if (!el) return;
+  const s = reviewStats();
+  let text = `已审 ${s.reviewed} / ${s.total}`;
+  if (s.total) text += `（${s.pct}%）`;
+  if (state.reviewFilter === 'unreviewed') text += ` · 未审 ${s.unreviewed}`;
+  else if (state.reviewFilter === 'reviewed') text += ` · 已审 ${s.reviewed}`;
+  el.textContent = text;
+  el.title = `共 ${s.total} 张，已审 ${s.reviewed} 张，未审 ${s.unreviewed} 张`;
+}
+
+/** 切换审阅筛选；界面、内存、localStorage 三处一起改。 */
+function setReviewFilter(mode) {
+  state.reviewFilter = normalizeReviewFilter(mode);
+  const select = document.getElementById('reviewFilter');
+  if (select) select.value = state.reviewFilter;
+  try {
+    localStorage.setItem('captionEditor.reviewFilter', state.reviewFilter);
+  } catch {
+    // 隐私模式忽略
+  }
+  // 还没选数据集时保留卡片里的「请先在设置里选择目录」提示，
+  // 不要因为动了一下筛选就换成「目录里没有图片」。
+  if (state.root) renderFileList();
+}
+
+/** 按当前审阅筛选 + 搜索词过滤后的条目。
  *
- * 有服务端结果（searchHits）就以它为准：编号命中或正文命中都算，顺序沿用
- * state.items 的原有排序，避免搜一次就把列表顺序打乱。
- * 还没查回来（null）时先按编号本地过滤，保持输入时的即时反馈。
+ * 顺序：先审阅筛选，再套搜索。有服务端结果（searchHits）就以它为准：
+ * 编号命中或正文命中都算，顺序沿用 state.items 的原有排序，避免搜一次就
+ * 把列表顺序打乱。还没查回来（null）时先按编号本地过滤，保持输入时的即时反馈。
  */
 function visibleItems() {
+  const items = reviewFilteredItems();
   const q = state.fileQuery.trim().toLowerCase();
-  if (!q) return state.items;
+  if (!q) return items;
   if (state.searchHits) {
-    return state.items.filter((i) => state.searchHits.has(i.stem));
+    return items.filter((i) => state.searchHits.has(i.stem));
   }
-  return state.items.filter((i) => i.stem.toLowerCase().includes(q));
+  return items.filter((i) => i.stem.toLowerCase().includes(q));
+}
+
+/** 空列表提示。筛选、搜索、真空目录是三种不同原因，不能混成一句话。 */
+function emptyFileListState() {
+  const q = state.fileQuery.trim();
+  if (!state.items.length) {
+    return { text: '目录里没有图片', clearFilter: false };
+  }
+  const mode = normalizeReviewFilter(state.reviewFilter);
+  if (q) {
+    const scope = mode === 'unreviewed' ? '未审' : mode === 'reviewed' ? '已审' : '';
+    return {
+      text: scope ? `没有匹配「${q}」的${scope}图片` : `没有匹配「${q}」的文件`,
+      clearFilter: false,
+    };
+  }
+  if (mode === 'unreviewed') return { text: '没有未审的图片', clearFilter: true };
+  if (mode === 'reviewed') return { text: '没有已审的图片', clearFilter: true };
+  return { text: '目录里没有图片', clearFilter: false };
 }
 
 function renderFileList() {
@@ -1489,6 +1558,7 @@ function renderFileList() {
 
   listEl.textContent = '';
   listEl.classList.toggle('thumb-mode', state.thumbMode);
+  updateReviewProgress();
 
   // 过滤提示：只在有搜索词时出现，避免常态占位
   const hintEl = document.getElementById('fileFilterHint');
@@ -1505,9 +1575,16 @@ function renderFileList() {
     // 用 innerHTML 就等于把搜索框当注入通道。
     const empty = document.createElement('div');
     empty.className = 'p-3 text-muted small';
-    empty.textContent = state.items.length
-      ? `没有匹配「${state.fileQuery}」的文件`
-      : '目录里没有图片';
+    const stateText = emptyFileListState();
+    empty.textContent = stateText.text;
+    if (stateText.clearFilter) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-link btn-sm p-0 file-empty-action';
+      btn.textContent = '查看全部';
+      btn.onclick = () => setReviewFilter('all');
+      empty.append(document.createElement('br'), btn);
+    }
     listEl.append(empty);
     return;
   }
@@ -1518,7 +1595,9 @@ function renderFileList() {
 /** 过滤提示的文案。中文查询要把「覆盖不全」这件事讲明白，
  * 否则用户搜「舌头」只出 2 张，会以为数据集里就只有 2 张。 */
 function filterHintText(matched) {
-  const total = state.items.length;
+  // 分母是审阅筛选后的集合：用户已经选了「未审」时，说「匹配 1 / 177」
+  // 会让人以为筛掉了 176 张，实际上搜索只在未审范围内进行。
+  const total = reviewFilteredItems().length;
   const meta = state.searchMeta;
   if (!meta || meta.q !== state.fileQuery.trim()) {
     return `匹配 ${matched} / ${total}`;
@@ -1932,6 +2011,11 @@ function bindEvents() {
     }
   });
 
+  // 审阅筛选：只影响左栏可见条目，不重载文件、不切换当前图。
+  const reviewSelect = document.getElementById('reviewFilter');
+  reviewSelect.value = normalizeReviewFilter(state.reviewFilter);
+  reviewSelect.onchange = () => setReviewFilter(reviewSelect.value);
+
   document.getElementById('btnThumbToggle').onclick = (ev) => {
     state.thumbMode = !state.thumbMode;
     ev.currentTarget.classList.toggle('active', state.thumbMode);
@@ -2160,11 +2244,22 @@ function bindEvents() {
 }
 
 function step(delta) {
-  const idx = state.items.findIndex((i) => i.stem === state.currentStem);
-  if (idx < 0) return;
-  const next = state.items[idx + delta];
+  // 上下张只应在「看得见」的条目里移动。用 state.items 会在筛选/搜索时
+  // 跳到列表里根本没有的行，用户会以为文件被跳过了。
+  const items = visibleItems();
+  if (!items.length) {
+    toast('当前筛选下没有文件', 'info');
+    return;
+  }
+  const idx = items.findIndex((i) => i.stem === state.currentStem);
+  if (idx < 0) {
+    // 当前图被筛掉时，前进从第一条开始、后退从最后一条开始。
+    selectFile((delta > 0 ? items[0] : items[items.length - 1]).stem);
+    return;
+  }
+  const next = items[idx + delta];
   if (!next) {
-    toast(delta > 0 ? '已经是最后一个' : '已经是第一个', 'info');
+    toast(delta > 0 ? '已经是筛选结果的最后一个' : '已经是筛选结果的第一个', 'info');
     return;
   }
   selectFile(next.stem);
@@ -2183,6 +2278,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     else if (saved === '1') state.thumbMode = true;
   } catch {
     // 隐私模式忽略，用默认值（缩略图）
+  }
+  // 审阅筛选和视图模式一样跨会话记住；坏值由 normalizeReviewFilter 回退「全部」。
+  try {
+    state.reviewFilter = normalizeReviewFilter(
+      localStorage.getItem('captionEditor.reviewFilter'));
+  } catch {
+    state.reviewFilter = 'all';
   }
   // 放大镜开关同理：bindEvents 里读 state.magOn 定按钮初始态
   try {
