@@ -1010,6 +1010,53 @@ Ollama 会卡死整个事件循环（表现为「查个词整页转圈」）。`
 `urllib.parse` 解析而非字符串前缀——`http://127.0.0.1.evil.com` 前缀像回环、实际不是。
 校验放在所有配置字段之前（§5.24 ⑫ 的教训：提前 return 会丢掉后面的字段）。
 
+### 5.27 批量删除与审阅筛选：预览只读、逐条执行、只清真正删掉的那张
+
+实现在 `datasets.py` / `reviewed.py` / `routes.py` 的 `/api/images/delete-*`
+与前端 `app-images.js` / `app-core.js`。规格见
+`openspec/changes/batch-delete-images/`、`openspec/changes/review-filter/`（均待归档）。
+
+**① 预览接口必须只读。** `delete-plan` 只调 `_pair()` 和读审阅映射，不写
+`.caption_bak/`、不建 `.caption_history/`、不碰 `index.tsv`。预览顺手写盘会让
+「点开确认框又取消」也留下副作用。
+
+**② 执行逐条重校验，复用 `delete_stem`。** 计划之后磁盘可能变了：每条先
+`image_exists()`，再走同一套图片枚举 + 伴生文件回收站逻辑。单条失败只记该条，
+不能中断整批。缺 `send2trash` 时必须在第一条之前 501，整批磁盘不动——删除没有
+硬删兜底，绝不退化成 `os.remove`。
+
+**③ 路径与数量。** root 必须过 `_writable_root_of`；stem 必须
+`os.path.basename(stem) == stem`，带 `..\\`、`/`、绝对路径一律 400，不静默归一化；
+最多 1000 条，去重保序。删除是破坏性操作，猜用户想删哪个比拒绝更危险。
+
+**④ 审阅键在数据集级文件里。** 单张 `delete_stem` 不会也没法删 `.caption_reviewed.json`
+里的键；批量接口必须对成功删除的 stem 调 `reviewed.remove_many()`。它只写一次，
+没有可删键时完全不写盘。清理失败不能让接口报 500——文件已经进回收站了，
+返回 `review_error` 让前端警告，别让用户以为没删。
+
+**⑤ 索引同步一次。** `sync_index(root, deleted)` 已实现「图片不在 → 移除行」，
+批量执行完统一调一次，不要逐条写 `index.tsv`，也不要重写 md5 逻辑。
+
+**⑥ 只清「真正被删掉的那张」当前图。** `clearEditorForDeleted(state.currentStem)`
+看着像条件判断，实际恒真（参数就是当前值）。批量删别的图时必须先判断
+`deleted.includes(state.currentStem)`，否则用户正在编辑的图会被无故清空。
+这是 2026-12-08 合并两个并行改动时实际踩到的坑。
+
+**⑦ 审阅筛选是纯客户端视图。** `reviewMatches()` / `normalizeReviewFilter()` 在
+`core.js`；`visibleItems()` 先筛选再审阅，搜索不能把筛选外的条目带回来。进度
+「已审 X / Y」从 `state.items` 算，不新增接口。筛选值存
+`captionEditor.reviewFilter`，非法值回退 `all`。
+
+**⑧ 可见集合变了，所有「序号型」操作都要跟着变。** `step()` 必须在
+`visibleItems()` 里移动；当前图被筛掉时前进从第一条、后退从最后一条开始。
+「定位到列表」要同时清搜索和审阅筛选，否则当前图根本不在 DOM 里。
+切换筛选还要清空批量勾选——勾选只对眼前可见集合有意义，留着隐藏项等于给
+「删除看不见的文件」留后门。
+
+**⑨ 筛选把当前图藏起来要解释。** 在「未审」视图标记已审（或反过来），行消失是
+对的，但当前图不能自动跳走，且要 toast 说明「列表已按筛选隐藏」。否则用户会
+以为文件被删了。自动跳下一张也不做——会抢走回看刚标记那张的机会。
+
 **⑨ 测试里 `\b` `\s` 别写进 JS 模板字符串。** `test_editor_frontend.js` 用
 `` vm.runInContext(`...`) `` 跑断言；正则里的 `\b` 会被转义成退格符 `\x08`、`\s`
 变成字面 `s`，导致匹配恒假。用 `String(x).split(' ').includes(c)` 这类不含反斜杠的写法。
@@ -1293,10 +1340,9 @@ curl -s http://127.0.0.1:8188/caption-editor/api/tags/info
   例外：**触发词批量前置已做**（2026-11-28，`/api/triggers/*`，规格并入
   `openspec/specs/caption-editing/`）——它每张走完整保存语义（备份/原子写/历史），
   且只做「开头加词」这一种低风险改写，与通用批量替换的不可回退不同。
-- **「只看待标注」筛选**：灯能看出状态，但没有一键过滤。
 - **图片管理还没做的**（2026-11-27 实现，2026-11-28 归档：`datasets.py` +
-  `/api/images/*`、`/api/image/*`，规格在 `openspec/specs/dataset-image-management/`）：
-  - **批量删除**：一次一张。批量需求出现时再加（预览确认框模式可复用批量改名的）。
+  `/api/images/*`、`/api/image/*`，规格在 `openspec/specs/dataset-image-management/`；
+  批量删除已于 2026-12-08 实现，见 §5.27）：
   - **正则改名规则**：只有「前缀+序号补齐」与「顺序重编号」。规则是纯函数
     （`plan_prefix_renumber` / `plan_renumber`），加一条解析分支即可。
   - **跨数据集移动/复制**：不在范围内。
