@@ -948,6 +948,9 @@ async function applyTriggerRemove() {
 /* ------------------------- 批量改名 ------------------------- */
 
 let renamePlan = null;   // 最近一次预览的计划，应用时原样回传
+// true = 本次预览是「左栏拖拽后的按顺序换号」。此时隐藏规则行（顺序已定），
+// 关窗要回滚列表顺序，应用后也不能让改名弹窗关掉时把顺序又拉回服务器值。
+let renameReorderMode = false;
 
 /** 请求预览并把计划渲染进表格。预览不改盘（服务端纯计算）。 */
 async function computeRenamePreview() {
@@ -979,12 +982,51 @@ async function computeRenamePreview() {
     hint.classList.add('text-danger');
     return;
   }
-  renamePlan = data.plan;
+  renderRenamePlan(data.plan);
+}
+
+/**
+ * 左栏拖拽落位后的顺序换号预览。
+ *
+ * 走同一个弹窗（#renameModal）但隐藏规则行：顺序已经由拖动确定，让用户再填
+ * 「前缀 / 起始号 / 补零」等于给他一次改坏命名风格的机会，而他要的只是换顺序。
+ *
+ * 计划由服务端算（rule=reorder），保证与真正执行时的算法同源；拖动过程中
+ * 前端只改了 state.items 的顺序，没有任何磁盘动作。
+ */
+async function openReorderPreview(order) {
+  renameReorderMode = true;
+  const params = new URLSearchParams({
+    root: state.root, rule: 'reorder', order: order.join(','),
+  });
+  const hint = document.getElementById('renamePlanHint');
+  hint.textContent = '按新的列表顺序换号…';
+  hint.classList.remove('text-danger');
+  document.getElementById('renamePlanBox').hidden = true;
+  let data;
+  try {
+    data = await api('/images/rename-plan?' + params.toString());
+  } catch (e) {
+    renameReorderMode = false;
+    hint.textContent = '计算失败：' + e.message;
+    hint.classList.add('text-danger');
+    await loadList();          // 顺序退回服务器顺序
+    return;
+  }
+  renderRenamePlan(data.plan);
+  document.getElementById('renameRuleRow').hidden = true;
+  document.getElementById('renameScopeHint').textContent = '拖动后的新顺序';
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('renameModal')).show();
+}
+
+/** 把计划渲染进表格（两种入口共用）。 */
+function renderRenamePlan(plan) {
+  renamePlan = plan;
 
   const body = document.getElementById('renamePlanBody');
   body.textContent = '';
   let conflicts = 0, changed = 0;
-  for (const p of data.plan) {
+  for (const p of plan) {
     const tr = document.createElement('tr');
     const tdOld = document.createElement('td');
     tdOld.textContent = p.old_stem;
@@ -1010,8 +1052,9 @@ async function computeRenamePreview() {
   }
   document.getElementById('renamePlanBox').hidden = false;
   document.getElementById('btnRenameApply').disabled = !changed;
-  hint.textContent = data.plan.length
-    ? `共 ${data.plan.length} 条，其中 ${changed} 条会改名` +
+  const hint = document.getElementById('renamePlanHint');
+  hint.textContent = plan.length
+    ? `共 ${plan.length} 条，其中 ${changed} 条会改名` +
       (conflicts ? `，${conflicts} 条冲突将被跳过` : '')
     : '没有条目';
 }
@@ -1038,6 +1081,7 @@ async function applyRenamePlan() {
     if (data.ok.length && data.hint) toast(data.hint, 'info');
     bootstrap.Modal.getInstance(document.getElementById('renameModal')).hide();
     renamePlan = null;
+    renameReorderMode = false;
     await loadList();
     // 当前打开的图可能也改了名：跟到新 stem，别把编辑区留在一个不存在的文件上
     if (state.currentStem) {
@@ -1066,6 +1110,8 @@ function openRenameModal() {
     ? `当前列表 ${state.items.length} 条中 ${visibleItems().length} 条在过滤结果里`
     : `共 ${state.items.length} 条`;
   renamePlan = null;
+  renameReorderMode = false;
+  document.getElementById('renameRuleRow').hidden = false;
   document.getElementById('renamePlanBox').hidden = true;
   document.getElementById('renamePlanHint').textContent = '';
   bootstrap.Modal.getOrCreateInstance(document.getElementById('renameModal')).show();
@@ -1140,6 +1186,20 @@ function wireImageManagement() {
   });
   document.getElementById('btnRenamePreview').onclick = computeRenamePreview;
   document.getElementById('btnRenameApply').onclick = applyRenamePlan;
+
+  // 关窗复位：规则行要恢复（下次从「批量改名」按钮进来还要能填规则），
+  // 若这次是拖拽入口进来的，顺序回到服务器值——拖动只改了内存里的顺序，
+  // 用户取消就意味着放弃，不能让列表留在一个磁盘上并不存在的顺序。
+  const renameModalEl = document.getElementById('renameModal');
+  if (renameModalEl) {
+    renameModalEl.addEventListener('hidden.bs.modal', async () => {
+      const wasReorder = renameReorderMode;
+      document.getElementById('renameRuleRow').hidden = false;
+      document.getElementById('renameScopeHint').textContent = '';
+      renameReorderMode = false;
+      if (wasReorder && state.root) await loadList();
+    });
+  }
 
   document.getElementById('btnDeleteOne').onclick = openDeleteModal;
   document.getElementById('btnRenameOne').onclick = openRenameOneModal;

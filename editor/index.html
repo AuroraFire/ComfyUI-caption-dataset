@@ -1076,7 +1076,9 @@
         <button type="button" class="btn-close ms-auto" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body py-2">
-        <div class="row g-2 align-items-end mb-2">
+        <!-- 规则行：左栏拖拽进入时隐藏（那时顺序已经定了，不需要再填规则），
+             只留计划表与「应用」。开关由 app-images.js 的 renameReorderMode 控制。 -->
+        <div class="row g-2 align-items-end mb-2" id="renameRuleRow">
           <div class="col-auto">
             <label class="form-label small mb-0">规则</label>
             <select class="form-select form-select-sm" id="renameRule">
@@ -1249,6 +1251,7 @@
      核对与这里一致——加/删文件时两处都要改。
      core.js 最前（纯函数），app-core.js 最后（含 DOMContentLoaded 启动）。 -->
 <script src="/caption-editor/web/core.js"></script>
+<script src="/caption-editor/web/drag-reorder.js"></script>
 <script src="/caption-editor/web/app-tag.js"></script>
 <script src="/caption-editor/web/app-editor.js"></script>
 <script src="/caption-editor/web/app-fav.js"></script>

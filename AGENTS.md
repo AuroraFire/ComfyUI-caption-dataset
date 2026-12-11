@@ -60,13 +60,14 @@ ComfyUI-caption-dataset/
 | `tagdict.py` | 182 | Danbooru 词库 | 低 |
 | `semantic.py` | 493 | 语义检索：Ollama 嵌入 + 增量向量索引 + 后台构建 + 混合检索 | 中：可选增强，**语料必须含中文**；见 §5.26 |
 | `favorites.py` | 219 | 跨数据集收藏夹存取（含中文释义） | 低：文本快照，不碰数据集路径 |
-| `datasets.py` | 642 | 图片增删改名 + `index.tsv` 同步 | **高**：会搬动用户文件；见 §5.19 |
+| `datasets.py` | 1074 | 图片增删改名 + `index.tsv` 同步 | **高**：会搬动用户文件；见 §5.19 |
 | `reviewed.py` | 105 | 人工审阅标记存取（`.caption_reviewed.json`） | 低：新文件，不碰字幕与图片；见 §5.22 |
 | `envcheck.py` | 190 | 环境检查：模型文件、模板、配置启用与运行状态的**只读**报告 | 低：只 stat + 读 4 字节 + 解析 JSON + 读运行快照；见 §5.25 |
-| `editor/core.js` | 513 | **纯逻辑**：切句/拼接、tag 切分、词区间、替换、查找匹配、路径压缩、收藏键、设置改动判据 | 低：无 DOM、不读 state |
-| `editor/app-core.js` | 1811 | 基础设施（`API`/`state`/`toast`/撤销/配置/文件列表/选文件）+ **事件绑定** + **启动** | 高：所有功能都挂在它上面 |
-| `editor/app-editor.js` | 1354 | 逐句编辑：渲染、悬浮放大镜、选词、替换弹窗、原文模式、翻译、保存、查找替换 | 高 |
-| `editor/app-tag.js` | 616 | Tag 审阅模式（tag 分块渲染 / 词库释义 / 权重浮条） | 中 |
+| `editor/core.js` | 713 | **纯逻辑**：切句/拼接、tag 切分、词区间、替换、查找匹配、路径压缩、收藏键、设置改动判据、重排纯函数（`moveInArray`/`reorderSentences`/`reorderStemPlan`） | 低：无 DOM、不读 state |
+| `editor/drag-reorder.js` | 193 | **拖拽内核**：pointer 阈值、插入指示、边缘滚动、点击抑制。三处拖拽（tag chip / 整句 / 左栏列表）共用 | 中：见 §5.28 |
+| `editor/app-core.js` | 2456 | 基础设施（`API`/`state`/`toast`/撤销/配置/文件列表/选文件）+ **事件绑定** + **启动** | 高：所有功能都挂在它上面 |
+| `editor/app-editor.js` | 1426 | 逐句编辑：渲染、悬浮放大镜、选词、替换弹窗、原文模式、翻译、保存、查找替换 | 高 |
+| `editor/app-tag.js` | 673 | Tag 审阅模式（tag 分块渲染 / 词库释义 / 权重浮条） | 中 |
 | `editor/app-fav.js` | 449 | 词汇收藏夹（双语释义、两处列表共用渲染） | 低 |
 | `editor/app-history.js` | 474 | 版本历史时间线 + 跨文件改动总览 | 中 |
 | `editor/app-images.js` | 551 | 图片管理（上传/删/改名）、重新描述、资源管理器、目录浏览、定位到列表、审阅标记 | 中 |
@@ -83,24 +84,27 @@ ComfyUI-caption-dataset/
 给定入参就返回结果，同样入参永远同样返回。`joinSentences` 因为原本有读 `state` 的默认参数，
 搬过去时去掉了默认值，改由 `app-core.js` 里的 `bodyText()` 负责绑定当前状态。
 
-**前端为何拆成 7 个文件**：原来 `app.js` 5176 行，改一处不知道影响范围。2026-11-28
+**前端为何拆成多个文件**：原来 `app.js` 5176 行，改一处不知道影响范围。2026-11-28
 按功能块拆开（用一次性脚本按行区间原样切，**逐行比对确认 3770 行有效代码一字未改**）。
-分成 7 个文件后单文件最大 1811 行。
+现在 8 个文件（2026-12-11 增加了 `drag-reorder.js`，三处拖拽共用）。
+单文件最大 `app-core.js` 2456 行——基础设施 + 事件绑定 + 启动确实堆在一处，
+要再拆应先把「事件绑定」独立出去。
 
 **加载顺序是硬约束**（`tests/script_order.js` 定义，`index.html` 与它由
 `check_globals.js` 核对）：全部是普通 `<script>`，共享全局作用域。
-`core.js` 最前（纯函数），`app-core.js` 最后（含 `DOMContentLoaded` 启动）。
+`core.js` 最前（纯函数），`drag-reorder.js` 紧跟其后（只碰 DOM、不读 state），
+`app-core.js` 最后（含 `DOMContentLoaded` 启动）。
 
 **跨文件函数调用是隐式的**：函数声明挂在全局对象上，写错名字或漏搬只有运行时才
 `undefined`。两道网：
 
 ```bash
 node tests/check_globals.js     # 同名重复声明 / 加载即报错 / html 顺序不一致
-node tests/test_editor_frontend.js   # 真加载全部 7 个文件跑交互断言
+node tests/test_editor_frontend.js   # 真加载全部 8 个文件跑交互断言
 ```
 
 新增/移动函数后至少跑这两个。**不要再用 `comm -12` 手工比对同名**——它只看得到
-两个文件，7 个文件要 21 组组合。
+两个文件，8 个文件要 28 组组合。
 
 `editor/vendor/` 是本地化的 Bootstrap，**不要**移到 `js/`（见 §6.1）。
 
@@ -184,8 +188,10 @@ node custom_nodes/ComfyUI-caption-dataset/tests/test_editor_frontend.js
 
 - **`-I` 是必须的**：隔离模式，避免 `sys.path` 里混进别的东西。
 - **必须用 ComfyUI 的 `.venv`**，不是系统 Python。`nodes.py` / `routes.py` 依赖 `torch`。
-- **十五套全绿才算改完**（13 套 Python + 1 套前端 + 1 套全局符号检查）。其中 12 套不需要 torch，
-  系统 Python 也能跑（`--fast` 实测：12 通过 / 3 跳过）——`docs/RELEASING.md` 的 CI 示例靠这个。
+- **十六套全绿才算改完**（14 套 Python + 1 套前端 + 1 套全局符号检查）。
+  `--fast` 只跳过「`ModuleNotFoundError: No module named 'torch'`」那几套；本机系统
+  Python（MiniConda）恰好装了 torch，所以实测 `--fast` 也是 16 通过 0 跳过。
+  在真·无 torch 的 CI 里是 13 通过 / 3 跳过——`docs/RELEASING.md` 的 CI 示例靠这个。
 - 每个测试里 `HERE` 是 `tests/`（临时文件写这里），`PKG` 是包根（源码在这里）。
   新增测试要照抄这两行，别把源码路径写成 `HERE/xxx.py`。
 - `test_nodes.py` 自己生成测试图片，无外部依赖。
@@ -1116,6 +1122,67 @@ state.undoStack = state.undoStack.filter((s) => s.kind === 'delete');
 重建是后台的分钟级动作。没有状态行，用户只能靠「搜不到」猜，而分不清是
 「还没建」还是「建失败了」。
 
+### 5.28 拖拽排序：一个内核、三处落地、左栏只改顺序
+
+实现在 `editor/drag-reorder.js`（内核）+ `core.js`（纯函数）+ `app-tag.js` /
+`app-editor.js` / `app-core.js`（三处接入）。规格见
+`openspec/changes/add-drag-reorder/`。纯函数在后端还有个孪生实现：
+`datasets.plan_reorder`。
+
+**① 一律用 pointer 事件，不用 HTML5 原生 `draggable`。** 原生方案在 Electron
+里拖拽幽灵图不可控、触屏根本不触发、`dragover` 漏一处 `preventDefault` 就整个
+静默失效。内核里 `pointerdown` → 移动 5px 才进入拖拽 → `pointermove` 算落点 →
+`pointerup` 提交。5px 阈值是「点击 vs 拖拽」的唯一分界，**不要调小**（手抖会
+把点击变成拖拽）。
+
+**② 拖完必须吞掉一次 click。** 拖动结束时浏览器仍会派发一次 click，落点如果
+恰好是另一个条目就会顺手打开/选中它。内核用一次性捕获监听吞掉，并且加
+`setTimeout(...)` 兜底清掉——拖到容器外松手时 click 可能不来，监听器会一直
+挂着，之后吞掉用户真正的点击。
+
+**③ 指示线用 `box-shadow` 类，不插 DOM 节点、不加 border。** 插入真实节点或
+改 `border` 都会改变布局，被拖元素与目标同行抖动，指示线会来回闪。缩略图网格
+是两列，所以 `orientation` 支持传**函数**（`state.thumbMode ? 'flow' : 'vertical'`）。
+
+**④ tag 与整句重排共用 `moveInArray`，且都是插入语义。** 交换语义在密集布局里
+看起来像「换了个位」，而用户要的是「挪过去、别的顺延」。`moveTag` 已改为委托
+`moveInArray`，**不要再各写一份 splice**。
+
+**⑤ 整句重排时 `seps` 是位置属性，不跟句子走。** 这是实测撞出来的方向：
+直觉做法是「sep 属于句子、跟着搬」，但它有一条退化路径——原末句的 sep 是空串，
+被拖到中间就必须凭空补一个空格，那是在改用户没让改的东西。位置属性没有退化：
+`A⏎⏎B C` 把 C 拖到最前得 `C⏎⏎A B`，空行仍在 1↔2 之间。项目实测 177 张字幕
+**0 张**含空行（§5.1），纯理论场景取「最少意外」。两个必须做的规整：中间槽为空
+补空格（否则两句粘连）、新末句的 sep 一律清空。
+
+**⑥ 整句重排要同步搬 `state.translations`。** 译文数组按 index 对应句子，
+只搬句子不搬译文 → 中文串句。`moveInArray(state.translations, from, to)`。
+
+**⑦ 整句只从 `⠿` 手柄发起。** 句子正文几乎全是 `.word`，整块可拖会与点词选中、
+双击原生选字抢鼠标；阈值只能挡手抖，挡不住「想选词结果拖了一句」。
+
+**⑧ 左栏拖动只改内存顺序，重命名必须过预览。** 一次拖动可能意味着几十个文件
+同时换号，训练脚本按编号读数据，换号是不可逆的语义变动。所以拖动只重排
+`state.items`，松手 `openReorderPreview()` 弹出**同一个** `#renameModal`
+（隐藏规则行），取消则 `loadList()` 回滚，确认才走既有的 `/images/rename-apply`。
+
+**⑨ 编号沿用现有号段，不从 1 重排。** 「只换顺序」不该顺手改命名风格。号段 =
+这些 stem 现有的号码集合（升序），前缀取多数派，补零宽度取数字段中位。
+所以删过图的（现存 1、3、4…）拖动后还是这些号，不会凭空补 2。无数字后缀的
+条目（`reference`）不参与换号。前后端各有一份实现（`plan_reorder` /
+`reorderStemPlan`），**改一处必须改另一处**；不同步时表现只是「预览与结果不一致」，
+不会写坏文件。
+
+**⑩ 搜索/审阅筛选/批量勾选时禁止拖左栏。** 可见集合只是全体的一部分，而换号
+是对整个数据集做的——拖一个子集再重排，用户看到的顺序和实际写入的编号对不上。
+`canDrag` 一并挡住这三种状态，宁可禁用。
+
+**⑪ 重复挂载前先销毁旧内核。** 每次 `renderFileList` 都重建条目，但内核挂在
+同一个容器上（事件委托）。不 `destroy()` 就再建一个，一次拖动会触发多次提交。
+`wireFileListDrag` 用模块级 `fileListDragHandle` 记住上一次的实例。
+
+---
+
 ## 6. 前端陷阱（都实际踩过）
 
 ### 6.1 `WEB_DIRECTORY` 必须是 `./js`
@@ -1383,12 +1450,14 @@ curl -s http://127.0.0.1:8188/caption-editor/api/tags/info
   `<dataset>/.caption_bak/`，点开头，训练脚本的 `*.txt` 扫不到；旧文件在首次保存/
   列表/还原时自动迁移过去。仍需注意：**没有「清理全部备份」入口**，只能逐个还原。
 - **Tag 模式还没做的**（行为契约见 `openspec/specs/tag-review/`）：
-  - **拖拽重排**：现在靠浮条 `←` `→` `置顶` 三个按钮。密集 chip 布局里拖拽目标太小，
-    留到实际用下来觉得别扭再加。
+  - ~~**拖拽重排**~~ 已做（2026-12-11，见 §5.28）：chip 可拖，浮条的 `←` `→` `置顶`
+    保留——精确挪一格仍比拖拽稳，拖拽补的是「整体重排」。
   - **权重语法**（`:1.2`、`(x)1.2`）和 **`[]`/`{}` 嵌套**：实测 177 张里 0 张用到，
     没实现。真出现时 `splitTags` 纯逗号切会切坏，届时再补解析。
   - **批量操作**：仍是一张一张审。但**有审阅标记了**（§5.22）——每张审完点
     「✓ 标记已审」，左栏显示「已审阅/未审阅」，重开数据集能直接看出还剩哪些没轮上。
+- **拖拽还没做的**（§5.28）：句内单词拖拽、跨数据集拖动条目、触屏长按拖拽。
+  触屏仍用浮条按钮（它们本来就在）。
 - **没有 CI**：测试靠手动跑。改完务必自己跑一遍。
 - **重新描述的批量版仍是那两个 workflow**（`workflow_caption_character/character.json` 和 `style.json`）。
   编辑器里的「重新描述」一次只处理当前图，起一次性子进程跑 ToriiGate；批量重标请回画布。

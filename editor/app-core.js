@@ -1613,7 +1613,6 @@ function renderFileList() {
   listEl.textContent = '';
   listEl.classList.toggle('thumb-mode', state.thumbMode);
   updateReviewProgress();
-
   // 过滤提示：只在有搜索词时出现，避免常态占位
   const hintEl = document.getElementById('fileFilterHint');
   if (state.fileQuery.trim()) {
@@ -1645,7 +1644,58 @@ function renderFileList() {
   }
 
   items.forEach((item) => listEl.append(buildFileRow(item)));
+  wireFileListDrag();
   syncSelectionUI();
+}
+
+/**
+ * 左栏拖拽：只改内存里的顺序，松手后弹「按新顺序换号」预览。
+ *
+ * 三条边界，都写在这里而不是散在调用点：
+ *
+ * 1. **有搜索/审阅筛选时不允许拖**。可见集合只是所有条目的一部分，
+ *    而换号是对整个数据集做的——拖动一个被过滤后的子集再重排，用户看到的
+ *    顺序和实际写入的编号会完全对不上。宁可禁用，也不做「只对可见的换号」。
+ * 2. **批量勾选中不允许拖**。选中的那些是「准备删除」的对象，
+ *    拖动会顺手改变下标，勾选状态与用户意图脱节。
+ * 3. **拖动只重排 state.items**，落位后立刻走 rename 预览；
+ *    取消时 loadList() 整体刷新，顺序自然回到服务器顺序。
+ */
+let fileListDragHandle = null;
+
+function wireFileListDrag() {
+  const listEl = document.getElementById('fileList');
+  if (!listEl) return;
+  // 每次重绘都会清空并重建条目，旧内核挂在同一个容器上仍然有效（事件委托），
+  // 重复创建只会让一次拖动触发多次提交——必须先销毁上一个。
+  if (fileListDragHandle) {
+    fileListDragHandle.destroy();
+    fileListDragHandle = null;
+  }
+  if (visibleItems().length < 2) return;
+  fileListDragHandle = enableDragReorder({
+    container: listEl,
+    itemSelector: '.list-group-item',
+    // 缩略图视图是两列网格，按阅读顺序算落点；列表视图是一列。
+    orientation: () => (state.thumbMode ? 'flow' : 'vertical'),
+    canDrag: () => !state.fileQuery.trim()
+      && normalizeReviewFilter(state.reviewFilter) === 'all'
+      && state.selected.size === 0,
+    onCommit: ({ from, to }) => {
+      const stems = visibleItems().map((i) => i.stem);
+      const moved = moveInArray(stems, from, to);
+      // canDrag 已保证无搜索/无审阅筛选，所以可见集合 == 全部条目，
+      // 槽位就是 0..n-1，直接按新顺序放回即可。
+      // （按 stem 查表而不是按下标搬，是因为条目对象带着 reviewed 等元数据，
+      //  只能跟着自己走，不能按下标错配。）
+      const byStem = new Map(state.items.map((it) => [it.stem, it]));
+      state.items = moved.map((s) => byStem.get(s) || s);
+
+      // 先立刻重绘，让用户看到自己的拖动结果；预览弹窗叠在上面。
+      renderFileList();
+      openReorderPreview(moved);
+    },
+  });
 }
 
 /** 过滤提示的文案。中文查询要把「覆盖不全」这件事讲明白，

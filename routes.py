@@ -2707,8 +2707,13 @@ async def api_rename_plan(request):
             plan = ds.plan_prefix_renumber(stems, prefix=prefix, start=start, pad=pad)
         elif rule == "renumber":
             plan = ds.plan_renumber(stems, prefix=prefix, start=start, pad=pad)
+        elif rule == "reorder":
+            # order 是拖拽后的期望顺序。只切分去空；「不在现存集合里的 stem」由
+            # plan_reorder 过滤，接口层不静默归一化用户输入以外的判断。
+            order = [s.strip() for s in (request.query.get("order") or "").split(",")]
+            plan = ds.plan_reorder(stems, [s for s in order if s])
         else:
-            raise web.HTTPBadRequest(text="rule 必须是 prefix 或 renumber")
+            raise web.HTTPBadRequest(text="rule 必须是 prefix / renumber / reorder")
     except ds.DatasetError as e:
         raise web.HTTPBadRequest(text=str(e))
     return web.json_response({"ok": True, "plan": plan,

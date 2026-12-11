@@ -160,6 +160,79 @@ def plan_renumber(stems: list[str], *, prefix: str, start: int, pad: int) -> lis
     return plan_prefix_renumber(stems, prefix=prefix, start=start, pad=pad)
 
 
+def stem_number_parts(stems: list[str]) -> dict | None:
+    """从现有 stem 里提取「前缀 + 数字」的公共形态。提取不出返回 None。
+
+    返回 `{prefix, pad, numbers}`：prefix 是出现次数最多的前缀，pad 是这些 stem
+    里数字段字面宽度的中位数，numbers 是**现有数字按升序排成的值集合**。
+
+    为什么用「现有序号的集合」而不是 1..N：用户可能删过中间几张（现存最大 0175），
+    从 1 重新排会把 0176/0177 空出来——那是一次「什么都没变」的空号迁移，
+    但计划里会多出几十条 no-op，预览看起来很吓人。沿用既有号段则「只换顺序」
+    就真的只换顺序。
+    """
+    pats = []
+    for s in stems:
+        m = re.fullmatch(r"(.*?)(\d+)", s)
+        if m:
+            pats.append((m.group(1), m.group(2)))
+    if not pats:
+        return None
+    counts: dict[str, int] = {}
+    for prefix, _ in pats:
+        counts[prefix] = counts.get(prefix, 0) + 1
+    # tie 时取字典序最小的，保证同样的输入永远同样的输出（预览可重放）
+    prefix = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+    widths = sorted(len(d) for p, d in pats if p == prefix)
+    pad = max(1, widths[len(widths) // 2])
+    numbers = sorted({int(d) for p, d in pats if p == prefix})
+    return {"prefix": prefix, "pad": pad, "numbers": numbers}
+
+
+def plan_reorder(stems: list[str], order: list[str]) -> list[dict]:
+    """按给定顺序重编号：编号取值沿用这些条目现有的编号集合。
+
+    `order` 是期望的先后顺序，元素必须是 stems 里的 stem。不在 order 里的
+    条目排在后面并保持原有相对顺序（拖拽只会移动被拖的那一条，其余顺延，
+    但接口层允许只传部分顺序，所以这里要能兜住）。
+
+    无数字后缀的条目保持原名、标记为不变（conflict 留空，old == new 由
+    调用方/前端判定为「不变」）。前缀与补零宽度来自 `stem_number_parts`，
+    所以「只换顺序」不会顺手改掉用户的命名风格。
+    """
+    order_set = [s for s in order if s in set(stems)]
+    seen = set()
+    ordered: list[str] = []
+    for s in order_set:
+        if s not in seen:
+            seen.add(s)
+            ordered.append(s)
+    for s in stems:
+        if s not in seen:
+            seen.add(s)
+            ordered.append(s)
+
+    parts = stem_number_parts(ordered)
+    plan: list[dict] = []
+    if not parts:
+        # 一个带数字的都没有：无从换号，全部保持原名
+        return [{"old_stem": s, "new_stem": s, "conflict": ""} for s in ordered]
+
+    prefix, pad, numbers = parts["prefix"], parts["pad"], parts["numbers"]
+    cursor = 0
+    for s in ordered:
+        if re.fullmatch(re.escape(prefix) + r"\d+", s) and cursor < len(numbers):
+            plan.append({"old_stem": s,
+                         "new_stem": f"{prefix}{numbers[cursor]:0{pad}d}",
+                         "conflict": ""})
+            cursor += 1
+        else:
+            # 无编号 / 不是这个前缀的条目：不参与换号
+            plan.append({"old_stem": s, "new_stem": s, "conflict": ""})
+    _plan_conflicts(plan, ordered)
+    return plan
+
+
 def plan_two_phase(plan: list[dict]) -> list[tuple[str, str]]:
     """把计划排成两步搬动序列 [(src, dst)]，避开交换型改名互相覆盖。
 

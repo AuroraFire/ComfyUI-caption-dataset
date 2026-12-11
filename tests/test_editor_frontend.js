@@ -795,6 +795,75 @@ setImmediate(() => {
   check('同位置不动', JSON.stringify(moveTag(base, 1, 1)) === JSON.stringify(base),
     JSON.stringify(moveTag(base, 1, 1)));
 
+  console.log('\n16b. 拖拽排序：moveInArray / reorderSentences / reorderStemPlan');
+  const moveInArray = get('moveInArray');
+  const reorderSentences = get('reorderSentences');
+  const reorderStemPlan = get('reorderStemPlan');
+  const stemNumberParts = get('stemNumberParts');
+
+  check('moveInArray 插到最前',
+    JSON.stringify(moveInArray(base, 3, 0)) === JSON.stringify(['d', 'a', 'b', 'c']),
+    JSON.stringify(moveInArray(base, 3, 0)));
+  check('moveInArray 越界原样',
+    JSON.stringify(moveInArray(base, -1, 0)) === JSON.stringify(base)
+      && JSON.stringify(moveInArray(base, 0, 9)) === JSON.stringify(base), '');
+  check('moveInArray 不改入参', base.join(',') === 'a,b,c,d', base.join(','));
+
+  // 分隔符是位置槽：A⏎⏎B C 把 C 拖到最前 → C⏎⏎A B（空行仍在 1↔2 之间）
+  const r1 = reorderSentences(['A', 'B', 'C'], ['\n\n', ' ', ''], 2, 0);
+  check('整句重排：句子顺序', JSON.stringify(r1.sentences) === JSON.stringify(['C', 'A', 'B']),
+    JSON.stringify(r1.sentences));
+  check('整句重排：seps 留在原位',
+    JSON.stringify(r1.seps) === JSON.stringify(['\n\n', ' ', '']), JSON.stringify(r1.seps));
+  check('整句重排：拼回结果', joinSentences(r1.sentences, r1.seps) === 'C\n\nA B',
+    JSON.stringify(joinSentences(r1.sentences, r1.seps)));
+  const r2 = reorderSentences(['A', 'B'], [], 0, 1);
+  check('整句重排：seps 缺失补空格',
+    r2.seps.length === 2 && r2.seps[0] === ' ' && r2.seps[1] === '',
+    JSON.stringify(r2.seps));
+  const r3 = reorderSentences(['A', 'B'], [' ', '', 'x'], 0, 1);
+  check('整句重排：seps 超长时截断', r3.seps.length === 2, JSON.stringify(r3.seps));
+  const r4 = reorderSentences(['A', 'B', 'C'], ['\n\n', '\n\n', ''], 0, 2);
+  check('整句重排：末位永远无分隔',
+    r4.seps[2] === '' && joinSentences(r4.sentences, r4.seps) === 'B\n\nC\n\nA',
+    JSON.stringify(joinSentences(r4.sentences, r4.seps)));
+
+  check('stemNumberParts 裸数字',
+    JSON.stringify(stemNumberParts('0008'))
+      === JSON.stringify({ prefix: '', digits: '0008', number: 8 }),
+    JSON.stringify(stemNumberParts('0008')));
+  check('stemNumberParts 带前缀',
+    JSON.stringify(stemNumberParts('cat_0012'))
+      === JSON.stringify({ prefix: 'cat_', digits: '0012', number: 12 }),
+    JSON.stringify(stemNumberParts('cat_0012')));
+  check('stemNumberParts 无数字为 null', stemNumberParts('reference') === null,
+    String(stemNumberParts('reference')));
+
+  const planA = reorderStemPlan(['0001', '0002', '0003'], ['0003', '0001', '0002']);
+  check('顺序重编号：换序不换号',
+    JSON.stringify(planA.map((p) => p.new_stem)) === JSON.stringify(['0001', '0002', '0003']),
+    JSON.stringify(planA.map((p) => [p.old_stem, p.new_stem])));
+  check('顺序重编号：首条是拖动项', planA[0].old_stem === '0003', JSON.stringify(planA[0]));
+
+  // 沿用既有号段：删过图（现存 1、3）也不凭空补 2
+  const planB = reorderStemPlan(['0001', '0003'], ['0003', '0001']);
+  check('顺序重编号：沿用既有号段',
+    JSON.stringify(planB.map((p) => p.new_stem).sort()) === JSON.stringify(['0001', '0003']),
+    JSON.stringify(planB.map((p) => p.new_stem)));
+
+  const planC = reorderStemPlan(['cat_0001', 'cat_0002'], ['cat_0002', 'cat_0001']);
+  check('顺序重编号：保留前缀与宽度',
+    JSON.stringify(planC.map((p) => p.new_stem)) === JSON.stringify(['cat_0001', 'cat_0002']),
+    JSON.stringify(planC.map((p) => p.new_stem)));
+
+  const planD = reorderStemPlan(['0001', 'reference'], ['reference', '0001']);
+  const byOldD = Object.fromEntries(planD.map((p) => [p.old_stem, p.new_stem]));
+  check('顺序重编号：无编号条目保持原名', byOldD.reference === 'reference', JSON.stringify(byOldD));
+
+  const planE = reorderStemPlan(['a', 'b'], ['b', 'a']);
+  check('顺序重编号：全无数字时全部不变',
+    planE.every((p) => p.old_stem === p.new_stem), JSON.stringify(planE));
+
   console.log('\n17. Tag 词库查询键');
   const tagLookupKeys = get('tagLookupKeys');
   // 词库的键是小写下划线（long_hair），字幕里是空格且可能大写。

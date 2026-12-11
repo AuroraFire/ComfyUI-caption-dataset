@@ -235,16 +235,131 @@ function looksLikeTags(text) {
  *
  * 移动和交换是两件事：交换两个相邻位置看不出来，但「置顶」要的是插入。
  * 越界时原样返回，调用方不必自己判。
+ *
+ * 实现委托给 moveInArray：整句重排也要同一套插入语义，两处各写一份迟早分叉。
  */
 function moveTag(tags, from, to) {
-  const list = (tags || []).slice();
-  if (!Number.isInteger(from) || !Number.isInteger(to)) return list;
-  if (from < 0 || from >= list.length) return list;
-  if (to < 0 || to >= list.length) return list;
-  if (from === to) return list;
-  const [moved] = list.splice(from, 1);
-  list.splice(to, 0, moved);
-  return list;
+  return moveInArray(tags, from, to);
+}
+
+/**
+ * 把第 from 个元素移到第 to 个位置。返回新数组，不改入参。
+ *
+ * 与 moveTag 同一套插入语义（抽出再插入，不是交换）。tag 与整句重排共用它，
+ * 免得两处各写一份，其中一处漏判越界就变成静默吞掉一次拖动。
+ * 越界、同位、非整数索引时原样返回。
+ */
+function moveInArray(list, from, to) {
+  const arr = (list || []).slice();
+  if (!Number.isInteger(from) || !Number.isInteger(to)) return arr;
+  if (from < 0 || from >= arr.length) return arr;
+  if (to < 0 || to >= arr.length) return arr;
+  if (from === to) return arr;
+  const [moved] = arr.splice(from, 1);
+  arr.splice(to, 0, moved);
+  return arr;
+}
+
+/**
+ * 整句重排：句子换位，分隔符**留在原位**。
+ *
+ * `seps[i]` 在存储上是「第 i 句之后」的那个槽，含义本身就是位置。重排时句子
+ * 换位、分隔槽不动：`A⏎⏎B C` 把 C 拖到最前 → `C⏎⏎A B`（原本 1↔2 之间的空行
+ * 仍落在 1↔2 之间）。
+ *
+ * 另一种做法是「分隔符跟着句子块搬」，让段落末句始终是段落末句
+ * （`A⏎⏎B C` → `C A⏎⏎B`）。否决它的理由是它有条退化路径：原末句的 sep 是
+ * 空串，一旦被拖到中间就必须凭空补一个空格，那是在改用户没让改的东西；
+ * 而位置属性没有这种退化，且本项目实测 177 张字幕 **0 张**含空行
+ * （见 AGENTS.md §5.1），纯理论场景按「最少意外」选简单的那个。
+ *
+ * 两个必须做的规整（不做就会拼坏）：
+ *   - 中间槽若原为空串（异常数据 / 老文件 sep 缺失），退回一个空格，
+ *     与 joinSentences 的降级规则一致，避免两句粘成一个词；
+ *   - 新的最后一句后面不跟分隔符，无论原槽是什么都置空。
+ *
+ * 返回 `{sentences, seps}`，两者等长。
+ */
+function reorderSentences(sentences, seps, from, to) {
+  const list = (sentences || []).slice();
+  const next = moveInArray(list, from, to);
+  const n = next.length;
+  const out = [];
+  for (let i = 0; i < n; i += 1) {
+    if (i === n - 1) { out.push(''); continue; }
+    const s = seps && seps[i];
+    out.push((typeof s === 'string' && s) ? s : ' ');
+  }
+  return { sentences: next, seps: out };
+}
+
+/**
+ * 这条 stem 是否「前缀 + 数字」形态。返回 `{prefix, digits, number}` 或 null。
+ *
+ * 左栏拖拽要按新顺序重编号，编号必须沿用用户原有的前缀与补零宽度——
+ * 否则「只是换个先后」会顺手把 `cat_0001` 改成 `0001`。
+ */
+function stemNumberParts(stem) {
+  const m = /^(.*?)(\d+)$/.exec(String(stem || ''));
+  if (!m) return null;
+  return { prefix: m[1], digits: m[2], number: parseInt(m[2], 10) };
+}
+
+/**
+ * 期望顺序 → 改名计划（用于拖动后立刻给出预览，不必等后端）。
+ *
+ * 与后端 `datasets.plan_reorder` 同一语义：号段取这些 stem **现有的号码集合**
+ * （不从 1 重排，删过图也不会凭空补空号）；无编号条目不参与换号。
+ *
+ * 注意：这是**预览用的乐观计算**。真正执行一律走后端 `rename-apply`，
+ * 那里会逐条重校验磁盘现状。两处实现不同步时的表现只是「预览和结果不一致」，
+ * 不会写坏文件——但改这里时仍要同步 `plan_reorder`。
+ */
+function reorderStemPlan(stems, order) {
+  const list = (stems || []).slice();
+  const known = new Set(list);
+  const seen = new Set();
+  const ordered = [];
+  for (const s of order || []) {
+    if (known.has(s) && !seen.has(s)) { seen.add(s); ordered.push(s); }
+  }
+  for (const s of list) {
+    if (!seen.has(s)) { seen.add(s); ordered.push(s); }
+  }
+
+  // 前缀取出现最多的那个（tie 取字典序小的，保证同输入同输出）
+  const counts = new Map();
+  let pad = 0;
+  const widths = [];
+  for (const s of ordered) {
+    const p = stemNumberParts(s);
+    if (!p) continue;
+    counts.set(p.prefix, (counts.get(p.prefix) || 0) + 1);
+    widths.push(p.digits.length);
+  }
+  if (!counts.size) {
+    return ordered.map((s) => ({ old_stem: s, new_stem: s, conflict: '' }));
+  }
+  const prefix = [...counts.entries()]
+    .sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : 1))[0][0];
+  widths.sort((a, b) => a - b);
+  pad = Math.max(1, widths[Math.floor(widths.length / 2)]);
+
+  const numbers = [...new Set(ordered
+    .map((s) => stemNumberParts(s))
+    .filter((p) => p && p.prefix === prefix)
+    .map((p) => p.number))].sort((a, b) => a - b);
+
+  let cursor = 0;
+  return ordered.map((s) => {
+    const p = stemNumberParts(s);
+    if (!p || p.prefix !== prefix || cursor >= numbers.length) {
+      return { old_stem: s, new_stem: s, conflict: '' };
+    }
+    const newStem = prefix + String(numbers[cursor]).padStart(pad, '0');
+    cursor += 1;
+    return { old_stem: s, new_stem: newStem, conflict: '' };
+  });
 }
 
 /**

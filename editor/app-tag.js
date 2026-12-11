@@ -123,6 +123,40 @@ function renderTagMode(pane) {
   state.sentences.forEach((text, i) => {
     hydrateTagGlosses(splitTags(text), i);
   });
+  wireTagDrag(pane);
+}
+
+/**
+ * 给每行 tag 启用拖拽重排。
+ *
+ * 提交走 applyTagList —— 和浮条的 ← → 置顶 是同一条路径（整行重新拼接、
+ * 压撤销栈、清旧译文）。各写一份的话，将来改「重排后要不要清译文」必漏一处。
+ *
+ * 只在 chip 流容器上按行各建一个内核：跨行拖动没有语义（每行是独立字幕），
+ * 而一个横跨整页的容器会让「拖出这一行」变成「移到另一行」的假象。
+ */
+function wireTagDrag(pane) {
+  pane.querySelectorAll('.tag-pair').forEach((pair) => {
+    const index = Number(pair.dataset.index);
+    const flow = pair.querySelector('.tag-flow');
+    if (!flow || flow.querySelectorAll('.tag-chip').length < 2) return;
+    enableDragReorder({
+      container: flow,
+      itemSelector: '.tag-chip',
+      // × 按钮上按下不拖：用户点它是要删这个 tag
+      ignoreSelector: '.tag-chip-del',
+      orientation: 'flow',
+      onCommit: ({ from, to }) => {
+        // 下标必须按 chip 顺序取，不能复用上面闭包里可能过期的 splitTags 结果
+        const tags = splitTags(state.sentences[index] || '');
+        if (tags.length < 2) return;
+        const moved = moveTag(tags, from, to);
+        if (moved.join('\u0000') === tags.join('\u0000')) return;
+        const label = to === 0 ? `置顶「${tags[from]}」` : `拖动「${tags[from]}」`;
+        applyTagList(index, moved, label);
+      },
+    });
+  });
 }
 
 /** 工具栏按钮的按下态。自动识别改了模式也要跟着更新，否则按钮和实际不符。 */
@@ -465,6 +499,15 @@ function buildPair(en, i, hits = currentHits()) {
   wrap.className = 'sent-pair';
   wrap.dataset.index = String(i);
 
+  // --- 拖拽手柄 ---
+  // 只有手柄能发起拖拽：句子正文几乎全是词，整块可拖会与「点词选中」
+  // 和双击原生选字抢鼠标；阈值只能挡住手抖，挡不住「想选词结果拖了一句」。
+  const grip = document.createElement('span');
+  grip.className = 'sent-grip';
+  grip.textContent = '⠿';
+  grip.title = '拖动整句换位';
+  grip.setAttribute('aria-label', '拖动整句换位');
+
   // --- 英文 ---
   const enBox = document.createElement('div');
   enBox.className = 'sent-en';
@@ -610,7 +653,10 @@ function buildPair(en, i, hits = currentHits()) {
 
   actions.append(btnRetrans, btnCopy, btnClearZh, btnDel);
 
-  wrap.append(enBox, zhBox, actions);
+  // has-grip 而不是 :has(> .sent-grip)：Electron 的 Chromium 版本随 ComfyUI 桌面版
+  // 升级而变，:has() 的支持下限不值得赌一次布局错位。tag 行没有手柄，不受影响。
+  wrap.classList.add('has-grip');
+  wrap.append(grip, enBox, zhBox, actions);
   return wrap;
 }
 

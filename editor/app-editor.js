@@ -263,7 +263,41 @@ function renderEditor() {
   state.sentences.forEach((en, i) => {
     pane.append(buildPair(en, i));
   });
+  wireSentenceDrag(pane);
   updateWordCount();
+}
+
+/**
+ * 整句拖拽：只从 ⠿ 手柄发起（见 buildPair 里的说明）。
+ *
+ * 提交走 reorderSentences（core.js）：句子换位、seps 走位置槽、新末句清空。
+ * 压一次撤销栈，Ctrl+Z 能回到拖动前——和删句/替换同一套快照机制。
+ *
+ * 拖完必须重绘：句子序号、每句的中文、选词区间都按 index 定位，
+ * 换了位置就得整体重算。不重绘的后果是「序号还是旧的、中文对错了句」。
+ */
+function wireSentenceDrag(pane) {
+  if (pane.querySelectorAll('.sent-pair.has-grip').length < 2) return;
+  enableDragReorder({
+    container: pane,
+    itemSelector: '.sent-pair.has-grip',
+    handleSelector: '.sent-grip',
+    orientation: 'vertical',
+    onCommit: ({ from, to }) => {
+      if (from === to) return;
+      const { sentences, seps } = reorderSentences(state.sentences, state.seps, from, to);
+      pushHistory(`拖动第 ${from + 1} 句到第 ${to + 1} 位`);
+      state.sentences = sentences;
+      state.seps = seps;
+      // 句子内容变了位置，旧译文按句子内容缓存，这里不跟随搬——
+      // 译文数组按 index 对应句子，整体重排后必须同步搬，否则中文会串句。
+      state.translations = moveInArray(state.translations, from, to);
+      markDirty();
+      clearWordSelection();
+      renderEditor();
+      toast(`已把第 ${from + 1} 句移到第 ${to + 1} 位（可撤销）`, 'info');
+    },
+  });
 }
 
 

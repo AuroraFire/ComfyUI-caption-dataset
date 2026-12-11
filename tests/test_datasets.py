@@ -186,6 +186,45 @@ tmps = [m[0] for m in moves if m[0].startswith(ds.RENAMING_PREFIX)]
 check("两步法先全进临时名", len(tmps) == 2, str(moves))
 check("第二步全部落到新名", all(m[1] in ("a", "b") for m in moves[2:]))
 
+# --- 顺序重编号（拖拽落点）：只换顺序，不改命名风格 ---------------------
+parts = ds.stem_number_parts(["0001", "0002", "0003"])
+check("提取无前缀 4 位号", parts == {"prefix": "", "pad": 4, "numbers": [1, 2, 3]}, str(parts))
+parts = ds.stem_number_parts(["cat_0001", "cat_0002"])
+check("提取带前缀", parts == {"prefix": "cat_", "pad": 4, "numbers": [1, 2]}, str(parts))
+check("无数字返回 None", ds.stem_number_parts(["a", "b"]) is None)
+check("宽度取数字段而非整名", ds.stem_number_parts(["dog_01"])["pad"] == 2)
+
+# 把 0003 拖到最前 → 0003 拿第一个号，其余顺延
+plan = ds.plan_reorder(["0001", "0002", "0003"], ["0003", "0001", "0002"])
+check("顺序重编号按期望顺序", [p["new_stem"] for p in plan] == ["0001", "0002", "0003"],
+      str([(p["old_stem"], p["new_stem"]) for p in plan]))
+check("顺序重编号首条是拖动项", plan[0]["old_stem"] == "0003")
+check("顺序重编号无冲突", all(p["conflict"] == "" for p in plan), str(plan))
+
+# 号段沿用现有集合，不从 1 重排：删掉 0002 后现存的号是 1、3
+plan = ds.plan_reorder(["0001", "0003"], ["0003", "0001"])
+nums = [p["new_stem"] for p in plan]
+check("沿用既有号段不补空号", sorted(nums) == ["0001", "0003"], str(nums))
+
+# 无编号条目保持原名
+plan = ds.plan_reorder(["0001", "0002", "reference"], ["0001", "reference", "0002"])
+by_old = {p["old_stem"]: p["new_stem"] for p in plan}
+check("无编号条目保持原名", by_old["reference"] == "reference", str(by_old))
+
+# 只传部分顺序：未提到的条目排在后面，相对顺序不变
+plan = ds.plan_reorder(["0001", "0002", "0003"], ["0003"])
+check("未提到的排在后面", [p["old_stem"] for p in plan] == ["0003", "0001", "0002"],
+      str([p["old_stem"] for p in plan]))
+
+# 全都没有数字：全部不变
+plan = ds.plan_reorder(["a", "b"], ["b", "a"])
+check("无数字时全部不变", all(p["old_stem"] == p["new_stem"] for p in plan), str(plan))
+
+# order 里有不存在的 stem：不认识就忽略，不制造幽灵条目
+plan = ds.plan_reorder(["0001", "0002"], ["ghost", "0002", "0001"])
+check("未知 stem 被忽略", [p["old_stem"] for p in plan] == ["0002", "0001"],
+      str([p["old_stem"] for p in plan]))
+
 print("=" * 68)
 print("4. index.tsv 解析")
 
