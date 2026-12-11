@@ -120,3 +120,23 @@ def remove_many(root: str, stems) -> dict[str, int]:
     if changed:
         save(root, state)
     return state
+
+
+def restore_many(root: str, mapping) -> dict[str, int]:
+    """撤销删除时把审阅时间戳写回去（键不存在就补上）。一次原子写入。"""
+    state = load(root)
+    changed = False
+    for stem, ts in (mapping or {}).items():
+        safe = _safe_stem(stem)
+        if not safe:
+            continue
+        try:
+            value = int(ts)
+        except (TypeError, ValueError):
+            continue
+        if state.get(safe) != value:
+            state[safe] = value
+            changed = True
+    if changed:
+        save(root, state)
+    return state

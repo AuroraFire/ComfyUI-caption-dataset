@@ -79,6 +79,14 @@ def read_file(root: str, name: str) -> str:
         return f.read()
 
 
+def write_file(root: str, name: str, text: str) -> None:
+    """按相对路径写文件，自动建父目录（快照清单里有 .caption_bak/ 这类子路径）。"""
+    path = os.path.join(root, name.replace("/", os.sep))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
 def expect_error(fn, needle: str = ""):
     try:
         fn()
@@ -541,6 +549,76 @@ check("找不到图片时报错", why is None, why or "")
 
 why = expect_error(lambda: ds.replace_image(R4, "0009", b""), "为空")
 check("空内容被拒", why is None, why or "")
+
+# ------------------------------------------------------------------ #
+print("\n批量删除的可撤销快照")
+
+RS = new_root("batch_snapshot")
+put_image(RS, "0001", ".png", PNG_MAGIC + b"one")
+put_image(RS, "0002", ".png", PNG_MAGIC + b"two")
+for stem in ("0001", "0002"):
+    write_file(RS, stem + ".txt", "cap " + stem)
+os.makedirs(os.path.join(RS, ".caption_bak"), exist_ok=True)
+write_file(RS, ".caption_bak/0001.txt.bak", "old")
+os.makedirs(os.path.join(RS, ".caption_history"), exist_ok=True)
+write_file(RS, ".caption_history/0001.jsonl", '{"t": 1}\n')
+md5_1 = ds.image_md5(os.path.join(RS, "0001.png"))
+write_file(RS, "index.tsv",
+           "# number\tpost_id\tmd5\text\tuploaded\n"
+           f"0001\t111\t{md5_1}\tpng\t\n")
+
+manifest = ds.snapshot_batch(RS, ["0001", "0002"], "batchA")
+check("清单包含两个条目", len(manifest["items"]) == 2, str(manifest))
+check("快照复制了图片", os.path.isfile(
+    os.path.join(RS, ".caption_trash", "batchA", "files", "0001.png")))
+check("快照复制了备份",
+      os.path.isfile(os.path.join(RS, ".caption_trash", "batchA", "files",
+                                  ".caption_bak", "0001.txt.bak")))
+check("清单记录了索引行", len(manifest["index_rows"]) == 1, str(manifest["index_rows"]))
+check("非法批次号被拒",
+      expect_error(lambda: ds.snapshot_batch(RS, ["0001"], "../x"), "批次号") is None)
+check("重复批次号被拒",
+      expect_error(lambda: ds.snapshot_batch(RS, ["0001"], "batchA"), "批次") is None)
+
+# 模拟删除：把文件挪走并移除索引行，然后撤销。
+for rel in ("0001.png", "0001.txt", "0002.png", "0002.txt",
+            ".caption_bak/0001.txt.bak", ".caption_history/0001.jsonl"):
+    os.remove(os.path.join(RS, rel))
+write_file(RS, "index.tsv", "# number\tpost_id\tmd5\text\tuploaded\n")
+
+restored = ds.restore_batch(RS, "batchA")
+check("撤销恢复两个 stem", sorted(restored["restored"]) == ["0001", "0002"],
+      str(restored))
+check("图片与字幕回来了",
+      os.path.isfile(os.path.join(RS, "0001.png"))
+      and os.path.isfile(os.path.join(RS, "0001.txt")),
+      str(os.listdir(RS)))
+check("备份与历史回来了",
+      os.path.isfile(os.path.join(RS, ".caption_bak", "0001.txt.bak"))
+      and os.path.isfile(os.path.join(RS, ".caption_history", "0001.jsonl")))
+check("索引行插回", "0001\t111" in read_file(RS, "index.tsv"),
+      repr(read_file(RS, "index.tsv")))
+check("无冲突时批次目录被清理",
+      not os.path.isdir(os.path.join(RS, ".caption_trash", "batchA")))
+check("不可重复撤销",
+      expect_error(lambda: ds.restore_batch(RS, "batchA"), "找不到") is None)
+
+# 冲突：删除后用户又放了同名图，撤销不得覆盖。
+RC = new_root("batch_conflict")
+put_image(RC, "0003", ".png", PNG_MAGIC + b"old")
+write_file(RC, "0003.txt", "old cap")
+ds.snapshot_batch(RC, ["0003"], "batchC")
+os.remove(os.path.join(RC, "0003.png"))
+os.remove(os.path.join(RC, "0003.txt"))
+put_image(RC, "0003", ".png", PNG_MAGIC + b"new")
+conf = ds.restore_batch(RC, "batchC")
+check("同名冲突被报告",
+      [c["path"] for c in conf["conflicts"]] == ["0003.png"], str(conf["conflicts"]))
+check("冲突时不覆盖新图",
+      b"new" in open(os.path.join(RC, "0003.png"), "rb").read())
+check("冲突时保留快照",
+      os.path.isdir(os.path.join(RC, ".caption_trash", "batchC")))
+
 print("=" * 68)
 if failures:
     print(f"FAILED {len(failures)} 项:")

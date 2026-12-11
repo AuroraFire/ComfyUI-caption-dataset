@@ -269,6 +269,18 @@ function pushHistory(label) {
   updateHistoryButtons();
 }
 
+/** 压入一条「非文本」撤销项（目前只有批量删除）。
+ *
+ * 文本快照与删除项共用同一个撤销栈，Ctrl+Z 才能按真实操作顺序回退；
+ * `kind` 缺省表示文本快照，老代码不受影响。
+ */
+function pushUndoEntry(entry) {
+  state.undoStack.push(entry);
+  if (state.undoStack.length > HISTORY_LIMIT) state.undoStack.shift();
+  state.redoStack.length = 0;
+  updateHistoryButtons();
+}
+
 function updateHistoryButtons() {
   const u = document.getElementById('btnUndo');
   const r = document.getElementById('btnRedo');
@@ -297,9 +309,43 @@ function restoreSnapshot(snap) {
   renderEditor();
 }
 
-function undo() {
-  const snap = state.undoStack.pop();
+async function undo() {
+  const snap = state.undoStack[state.undoStack.length - 1];
   if (!snap) return;
+
+  // 批量删除是磁盘操作，撤销要走服务端把快照搬回来。
+  // 它不产生文本快照，也不往重做栈里放（「重做删除」没有安全的实现）。
+  if (snap.kind === 'delete') {
+    state.undoStack.pop();
+    updateHistoryButtons();
+    try {
+      const data = await api('/images/delete-undo', {
+        method: 'POST',
+        body: JSON.stringify({ root: snap.root, batch_id: snap.batchId }),
+      });
+      if (snap.root === state.root) await loadList();
+      const restored = (data.restored || []).length;
+      if (data.conflicts && data.conflicts.length) {
+        // 有冲突说明快照还留着，把撤销项放回去让用户处理后可重试。
+        state.undoStack.push(snap);
+        toast(`已恢复 ${restored} 张，${data.conflicts.length} 个文件因重名未恢复`,
+          'warning');
+      } else {
+        toast(`已撤销：${snap.label}（恢复 ${restored} 张）`, 'success');
+      }
+      if (data.review_error) {
+        toast('审阅标记恢复失败：' + data.review_error, 'warning');
+      }
+    } catch (e) {
+      state.undoStack.push(snap);
+      toast('撤销删除失败：' + e.message, 'danger');
+    }
+    updateHistoryButtons();
+    syncImageActionButtons();
+    return;
+  }
+
+  state.undoStack.pop();
   state.redoStack.push({ ...snapshot(), label: snap.label });
   restoreSnapshot(snap);
   updateHistoryButtons();
@@ -1810,8 +1856,9 @@ async function selectFile(stem) {
   syncRawModeButton();
   // 清掉上一份的比对基准：加载失败时不能拿旧文件的内容去比
   state.savedText = '';
-  // 撤销栈属于当前文件，换文件必须清空，否则会把上一份的内容撤到这一份上
-  state.undoStack.length = 0;
+  // 文本快照属于当前文件，换文件必须清掉，否则会把上一份的内容撤到这一份上。
+  // 批量删除的撤销项作用于数据集而不是某个文件，跨文件保留。
+  state.undoStack = state.undoStack.filter((s) => s.kind === 'delete');
   state.redoStack.length = 0;
   updateHistoryButtons();
   setSaveState('已加载', false);

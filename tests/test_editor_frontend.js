@@ -2198,6 +2198,62 @@ const envAsyncChecks = (async () => {
       el('btnBatchDeleteConfirm').textContent === '移入回收站',
       el('btnBatchDeleteConfirm').textContent);
 
+    // 删除后必须能被顶部「撤销」收回：撤销栈里是 delete 项，带同一批次号。
+    const undoTop = vm.runInContext(
+      '(() => { const s = state.undoStack[state.undoStack.length - 1];'
+      + ' return s ? { kind: s.kind, batchId: s.batchId, stems: s.stems, label: s.label } : null; })()',
+      sandbox);
+    check('31.13 删除后压入撤销项', !!undoTop && undoTop.kind === 'delete',
+      JSON.stringify(undoTop));
+    check('31.14 整批共用一个 batch_id',
+      applies.length === 2 && !!undoTop
+      && applies.every((c) => c.body.batch_id === undoTop.batchId),
+      JSON.stringify(applies.map((c) => c.body.batch_id)));
+
+    // 撤销：调用 delete-undo，然后刷新列表；撤销项被弹出。
+    const undoBodies = [];
+    let listAfterUndo = 0;
+    sandbox.fetch = async (url, opts) => {
+      const u = String(url);
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      if (u.includes('/images/delete-undo')) {
+        undoBodies.push(body);
+        return { ok: true, status: 200, text: async () => JSON.stringify({
+          ok: true, restored: body.batch_id ? ['n03'] : [], conflicts: [] }) };
+      }
+      if (u.includes('/list?')) {
+        listAfterUndo += 1;
+        return { ok: true, status: 200, text: async () => JSON.stringify({
+          root: 'D:/data',
+          items: [{ stem: 'n01', image: 'n01.png' }, { stem: 'n03', image: 'n03.png' }],
+          stats: { total: 2, captioned: 0 },
+        }) };
+      }
+      return { ok: true, status: 200, text: async () => '{}' };
+    };
+    await get('undo')();
+    check('31.15 撤销调用 delete-undo 且带 batch_id',
+      undoBodies.length === 1 && undoBodies[0].batch_id === undoTop.batchId,
+      JSON.stringify(undoBodies));
+    check('31.16 撤销后刷新文件列表', listAfterUndo >= 1, String(listAfterUndo));
+    check('31.17 撤销后弹出该批次项',
+      vm.runInContext(
+        `state.undoStack.every((s) => s.kind !== "delete" || s.batchId !== ${JSON.stringify(undoBodies[0].batch_id)})`,
+        sandbox) === true,
+      JSON.stringify(vm.runInContext('state.undoStack', sandbox)));
+
+    // 文本撤销项在换文件时清掉，删除撤销项保留（它作用于数据集，不属于某个文件）。
+    vm.runInContext(`
+      state.undoStack = [{ sentences: [], seps: [], translations: [], label: '文本' },
+                         { kind: 'delete', batchId: 'bX', root: 'D:/data',
+                           stems: ['n01'], label: '批量删除 1 张图片' }];
+      state.dirty = false;
+    `, sandbox);
+    await get('selectFile')('n01');
+    check('31.18 换文件保留删除撤销项',
+      vm.runInContext('state.undoStack.length === 1 && state.undoStack[0].kind === "delete"', sandbox),
+      JSON.stringify(vm.runInContext('state.undoStack', sandbox)));
+
     // 批量删别的图时，当前打开的那张不能被顺手清空。
     vm.runInContext(`
       state.root = 'D:/data';

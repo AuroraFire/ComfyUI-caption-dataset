@@ -628,6 +628,10 @@ async function applyBatchDelete() {
   const modalEl = document.getElementById('batchDeleteModal');
   const confirm = document.getElementById('btnBatchDeleteConfirm');
   confirm.disabled = true;
+  // 一次批量删除可能分成多个 chunk 请求；共用一个批次号，
+  // 撤销按钮才能一次把整批搬回来。
+  const batchId = 'b' + Date.now().toString(36) + '-'
+    + Math.random().toString(36).slice(2, 10);
 
   const deleted = [], failed = [], partial = [];
   let indexError = '', reviewError = '';
@@ -640,7 +644,7 @@ async function applyBatchDelete() {
       try {
         data = await api('/images/delete-apply', {
           method: 'POST',
-          body: JSON.stringify({ root: state.root, stems: chunk }),
+          body: JSON.stringify({ root: state.root, stems: chunk, batch_id: batchId }),
         });
       } catch (e) {
         // 这一批没成功：整批记失败，绝不把剩下的当成已删除。
@@ -663,6 +667,7 @@ async function applyBatchDelete() {
     let msg = `批量删除完成：成功 ${deleted.length}，失败 ${failed.length}`;
     if (skipped) msg += `，跳过 ${skipped}`;
     if (partial.length) msg += `（${partial.length} 张有伴生文件未删净）`;
+    if (deleted.length) msg += ' · Ctrl+Z 可撤销';
     toast(msg, failed.length || partial.length ? 'warning' : 'success');
     if (failed.length) console.warn('批量删除失败明细', failed);
     if (partial.length) console.warn('批量删除部分完成明细', partial);
@@ -673,6 +678,16 @@ async function applyBatchDelete() {
     if (modal) modal.hide();
     batchDeletePlan = null;
     clearFileSelection();
+    // 真正删掉的条目才可撤销；快照在服务端按 batchId 保存。
+    if (deleted.length) {
+      pushUndoEntry({
+        kind: 'delete',
+        batchId,
+        root: state.root,
+        stems: deleted.slice(),
+        label: `批量删除 ${deleted.length} 张图片`,
+      });
+    }
     // 只清「真的被删掉的那张」。传 state.currentStem 本身会让函数恒真，
     // 把一张没勾选的当前图也清空——批量删别的图时编辑区不该受影响。
     if (deleted.includes(state.currentStem)) clearEditorForDeleted(state.currentStem);

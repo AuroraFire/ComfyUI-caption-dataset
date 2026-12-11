@@ -63,6 +63,18 @@ def history_path(root: str, stem: str) -> str:
     return os.path.join(history_dir(root), safe + ".jsonl")
 
 
+def find_history(root: str, stem: str) -> str | None:
+    """已存在的历史文件路径；不存在返回 None。
+
+    与 history_path 分开：那个会 makedirs（写入路径），这个只 stat。
+    删除/快照这类「先看看有没有」的流程不能用前者，否则给一个没有历史的
+    条目删一次就会凭空造出 `.caption_history/`。
+    """
+    safe = _safe_stem(stem)
+    p = os.path.join(os.path.abspath(root), HISTORY_DIRNAME, safe + ".jsonl")
+    return p if os.path.isfile(p) else None
+
+
 # Windows 保留设备名。COM1–COM9 / LPT1–LPT9 才算保留，裸 COM/LPT 也算。
 # 判据放在这里（低层、不依赖别的模块），datasets.py 反过来引用它。
 _RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL", "COM", "LPT"}

@@ -1667,6 +1667,8 @@ try:
           "/caption-editor/api/images/delete-plan" in bd_routes)
     check("delete-apply 已注册",
           "/caption-editor/api/images/delete-apply" in bd_routes)
+    check("delete-undo 已注册",
+          "/caption-editor/api/images/delete-undo" in bd_routes)
 
     def tree_snapshot(root):
         out = []
@@ -1848,6 +1850,39 @@ try:
         check("index 同步结果随响应返回",
               body.get("index") is not None and body["index"].get("removed") == 2,
               str(body.get("index")))
+
+        # 撤销：从 .caption_trash 快照恢复文件、索引行与审阅键
+        batch_id = body.get("batch_id")
+        check("响应带 batch_id", bool(batch_id), str(body.get("batch_id")))
+        check("快照目录已建立",
+              os.path.isdir(os.path.join(d, ".caption_trash", str(batch_id))),
+              str(os.listdir(os.path.join(d, ".caption_trash"))))
+        st, undo, err = call(routes.api_delete_undo,
+                             FakeRequest({}, {"root": d, "batch_id": batch_id}))
+        check("撤销 200", st == 200, f"{st} {undo} {err}")
+        check("撤销恢复两条", sorted(undo["restored"]) == ["001", "002"], str(undo))
+        check("撤销无冲突", undo["conflicts"] == [], str(undo.get("conflicts")))
+        check("图片、字幕、备份、历史都回来了",
+              os.path.exists(os.path.join(d, "001.png"))
+              and os.path.exists(os.path.join(d, "001.txt"))
+              and os.path.exists(os.path.join(d, ".caption_bak", "001.txt.bak"))
+              and os.path.exists(os.path.join(d, ".caption_history", "001.jsonl")),
+              str(os.listdir(d)))
+        with open(os.path.join(d, "index.tsv"), encoding="utf-8") as f:
+            idx_undo = f.read()
+        check("索引行插回",
+              "001\t" in idx_undo and "002\t" in idx_undo and "003\t" in idx_undo,
+              repr(idx_undo))
+        check("审阅键恢复",
+              set(routes.rv.load(d)) == {"001", "002", "003"}, str(routes.rv.load(d)))
+        check("撤销后批次目录清理",
+              not os.path.isdir(os.path.join(d, ".caption_trash", str(batch_id))))
+        st, again, err = call(routes.api_delete_undo,
+                              FakeRequest({}, {"root": d, "batch_id": batch_id}))
+        check("同一批次不能撤销两次", st == 404, f"{st} {again}")
+        st, bad, err = call(routes.api_delete_undo,
+                            FakeRequest({}, {"root": d, "batch_id": "../x"}))
+        check("非法 batch_id 400", st == 400, f"{st} {bad}")
 
         # missing：图已不在，不动盘
         d = new_case("apply_missing")

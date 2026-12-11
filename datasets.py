@@ -34,6 +34,7 @@ dataset (same principle as history.scan_overview never creating directories).
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -42,6 +43,7 @@ import time
 
 # 备份/历史文件名出自 history.py，这里只借它们的定位函数，不复制路径拼接。
 from . import history as hist
+from . import reviewed as rv
 
 INDEX_FILENAME = "index.tsv"
 
@@ -260,8 +262,7 @@ def _adjacent_files(root: str, stem: str) -> dict[str, str | None]:
 
 
 def _adjacent_history(root: str, stem: str) -> str | None:
-    p = hist.history_path(root, stem)
-    return p if os.path.isfile(p) else None
+    return hist.find_history(root, stem)
 
 
 def add_image(root: str, filename: str, data: bytes, *,
@@ -777,3 +778,224 @@ def rebuild_index(root: str) -> dict:
         raise DatasetError(f"写入 index.tsv 失败: {e}") from e
     return {"existed": existed, "rows": len(new_rows) - 1,
             "kept_meta": kept_meta, "dropped": dropped}
+
+
+# --------------------------------------------------------------------------- #
+# 批量删除的可撤销快照
+# --------------------------------------------------------------------------- #
+#
+# 删除本身仍走系统回收站（delete_stem）。撤销不能依赖回收站——Python 没有
+# 跨版本可靠的「从回收站取回指定文件」接口。所以在真正删除之前，把要删的文件
+# **复制**到 <dataset>/.caption_trash/<batch_id>/files/，并记下 index.tsv 的
+# 原行与审阅时间戳；撤销就是把副本搬回去。
+#
+# 副本是冗余数据（原件此时在回收站里），所以旧批次用 send2trash 清掉而不是硬删；
+# 缺 send2trash 时干脆不清，宁可占空间也不静默销毁。
+
+TRASH_DIRNAME = ".caption_trash"
+TRASH_KEEP_BATCHES = 3
+_BATCH_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def valid_batch_id(batch_id: str) -> bool:
+    return bool(_BATCH_ID_RE.match(str(batch_id or "")))
+
+
+def _batch_root(root: str) -> str:
+    return os.path.join(os.path.abspath(root), TRASH_DIRNAME)
+
+
+def _batch_dir(root: str, batch_id: str) -> str:
+    return os.path.join(_batch_root(root), batch_id)
+
+
+def _stem_files(root: str, stem: str) -> dict[str, str]:
+    """stem 的全部伴生文件 → {类别: 相对 root 的路径(用 / 分隔)}。只收存在的。"""
+    out: dict[str, str] = {}
+    img = _resolve_image_path(root, stem)
+    if img:
+        out["image"] = os.path.basename(img)
+    txt = os.path.join(root, stem + ".txt")
+    if os.path.isfile(txt):
+        out["txt"] = stem + ".txt"
+    bak = hist.find_bak(root, stem)
+    if bak:
+        out["bak"] = os.path.relpath(bak, root).replace(os.sep, "/")
+    hp = hist.find_history(root, stem)
+    if hp:
+        out["history"] = os.path.relpath(hp, root).replace(os.sep, "/")
+    return out
+
+
+def _capture_index_rows(root: str, stems: list[str]) -> list[dict]:
+    """记下这些 stem 在 index.tsv 里的原行与位置，供撤销时原样插回。"""
+    path = index_path(root)
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path, encoding="utf-8", newline="") as f:
+            rows = index_rows(f.read())
+    except OSError:
+        return []
+    wanted = set(stems)
+    return [{"stem": row[0], "pos": pos, "row": row}
+            for pos, row in enumerate(rows)
+            if row and not row[0].startswith("#") and row[0] in wanted]
+
+
+def purge_old_batches(root: str, keep: int = TRASH_KEEP_BATCHES) -> int:
+    """只保留最近 keep 个批次；旧的送回收站。副本而非原件，缺库时宁可不删。"""
+    base = _batch_root(root)
+    if not os.path.isdir(base):
+        return 0
+    try:
+        names = [n for n in os.listdir(base)
+                 if os.path.isdir(os.path.join(base, n))]
+    except OSError:
+        return 0
+    if len(names) <= keep:
+        return 0
+    try:
+        send2trash = _send2trash()
+    except DatasetError:
+        return 0
+
+    def _mtime(n: str) -> float:
+        try:
+            return os.path.getmtime(os.path.join(base, n))
+        except OSError:
+            return 0.0
+
+    removed = 0
+    for name in sorted(names, key=_mtime)[:-keep]:
+        try:
+            send2trash(os.path.join(base, name))
+            removed += 1
+        except Exception:  # noqa: BLE001 - 清理失败不能阻断新的删除
+            continue
+    return removed
+
+
+def snapshot_batch(root: str, stems: list[str], batch_id: str) -> dict:
+    """删除前复制选中的文件并写清单。必须在任何 delete_stem 之前完成。
+
+    复制失败会抛 OSError / DatasetError，调用方应当中止整批删除——
+    承诺了「可撤销」却拿不到快照，就不该开始删。
+    """
+    if not valid_batch_id(batch_id):
+        raise DatasetError("非法批次号")
+    bdir = _batch_dir(root, batch_id)
+    if os.path.isdir(bdir):
+        raise DatasetError(f"批次已存在: {batch_id}")
+
+    purge_old_batches(root)
+    reviewed_map = rv.load(root)
+    captured = _capture_index_rows(root, stems)
+
+    items = []
+    for stem in stems:
+        rels = _stem_files(root, stem)
+        if not rels:
+            continue
+        for rel in rels.values():
+            src = os.path.join(root, rel.replace("/", os.sep))
+            dst = os.path.join(bdir, "files", rel.replace("/", os.sep))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy2(src, dst)
+        items.append({"stem": stem, "files": rels,
+                      "reviewed": reviewed_map.get(stem)})
+
+    manifest = {
+        "batch_id": batch_id,
+        "t": int(time.time()),
+        "items": items,
+        "index_rows": [c for c in captured if c["stem"] in {i["stem"] for i in items}],
+    }
+    # 没有任何文件可快照（全是 missing）时不落盘：一个纯删除失败的请求
+    # 不该在数据集里留下空批次目录。
+    if not items:
+        return manifest
+    os.makedirs(bdir, exist_ok=True)
+    with open(os.path.join(bdir, "manifest.json"), "w", encoding="utf-8") as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=1)
+    return manifest
+
+
+def _insert_index_rows(root: str, captured: list[dict]) -> int:
+    """把撤销回来的索引行插回原位置；已有同名行的不重复插入。"""
+    path = index_path(root)
+    if not captured or not os.path.isfile(path):
+        return 0
+    try:
+        with open(path, encoding="utf-8", newline="") as f:
+            rows = index_rows(f.read())
+    except OSError:
+        return 0
+
+    present = {row[0] for row in rows
+               if row and not row[0].startswith("#")}
+    inserted = 0
+    for entry in sorted(captured, key=lambda c: int(c.get("pos") or 0)):
+        stem = entry.get("stem")
+        row = entry.get("row")
+        if not stem or not row or stem in present:
+            continue
+        pos = max(0, min(int(entry.get("pos") or 0), len(rows)))
+        rows.insert(pos, list(row))
+        present.add(stem)
+        inserted += 1
+    if inserted:
+        _write_index(root, rows)
+    return inserted
+
+
+def restore_batch(root: str, batch_id: str) -> dict:
+    """把某个批次的副本搬回数据集，并恢复索引行。
+
+    目标位置已有同名文件时跳过该文件并记入 conflicts —— 用户在删除后可能又
+    上传了同名图，覆盖它就是拿旧内容盖新内容。只要有冲突就保留快照，便于二次处理。
+    """
+    if not valid_batch_id(batch_id):
+        raise DatasetError("非法批次号")
+    bdir = _batch_dir(root, batch_id)
+    mpath = os.path.join(bdir, "manifest.json")
+    if not os.path.isfile(mpath):
+        raise DatasetError("找不到可撤销的批次")
+    try:
+        with open(mpath, encoding="utf-8") as f:
+            manifest = json.load(f)
+    except (OSError, ValueError) as e:
+        raise DatasetError(f"批次清单损坏: {e}") from e
+
+    restored, conflicts = [], []
+    for item in manifest.get("items") or []:
+        stem = item.get("stem")
+        ok = True
+        for rel in (item.get("files") or {}).values():
+            src = os.path.join(bdir, "files", rel.replace("/", os.sep))
+            dst = os.path.join(root, rel.replace("/", os.sep))
+            if not os.path.isfile(src):
+                conflicts.append({"stem": stem, "path": rel, "error": "快照文件缺失"})
+                ok = False
+                continue
+            if os.path.exists(dst):
+                conflicts.append({"stem": stem, "path": rel, "error": "目标已存在"})
+                ok = False
+                continue
+            try:
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(src, dst)
+            except OSError as e:
+                conflicts.append({"stem": stem, "path": rel, "error": str(e)})
+                ok = False
+        if ok:
+            restored.append(stem)
+
+    inserted = _insert_index_rows(root, manifest.get("index_rows") or [])
+    reviewed = {i["stem"]: i["reviewed"] for i in (manifest.get("items") or [])
+                if i.get("stem") in restored and i.get("reviewed") is not None}
+
+    if not conflicts:
+        shutil.rmtree(bdir, ignore_errors=True)
+    return {"restored": restored, "conflicts": conflicts,
+            "reviewed": reviewed, "index_rows": inserted}

@@ -2805,7 +2805,7 @@ async def api_delete_plan(request):
 
 
 async def api_delete_apply(request):
-    """批量删除：逐条重校验后复用 delete_stem；单条失败不中断整批。"""
+    """批量删除：先做可撤销快照，再逐条复用 delete_stem。"""
     body = await _json_body(request)
     root, stems = _delete_request(body)
 
@@ -2814,6 +2814,21 @@ async def api_delete_apply(request):
         ds.require_trash()
     except ds.DatasetError as e:
         raise web.HTTPNotImplemented(text=str(e))
+
+    # 批次号由前端生成（多批 chunk 共用一个），非法值直接拒绝。
+    batch_id = str(body.get("batch_id") or "").strip()
+    if not batch_id:
+        batch_id = secrets.token_hex(8)
+    if not ds.valid_batch_id(batch_id):
+        raise web.HTTPBadRequest(text="非法 batch_id")
+
+    # 快照失败就不删：承诺可撤销却拿不到副本，删除必须停下。
+    try:
+        ds.snapshot_batch(root, stems, batch_id)
+    except ds.DatasetError as e:
+        raise web.HTTPBadRequest(text=str(e))
+    except OSError as e:
+        raise web.HTTPInternalServerError(text=f"创建撤销快照失败: {e}")
 
     results, deleted, failed = [], [], []
     for stem in stems:
@@ -2858,7 +2873,41 @@ async def api_delete_apply(request):
             review_error = str(e)
 
     payload = {"ok": not failed, "results": results, "deleted": deleted,
-               "failed": failed, "index": index}
+               "failed": failed, "index": index, "batch_id": batch_id}
+    if review_error:
+        payload["review_error"] = review_error
+    return web.json_response(payload)
+
+
+async def api_delete_undo(request):
+    """撤销一次批量删除：把快照副本搬回数据集，恢复索引行与审阅键。"""
+    body = await _json_body(request)
+    root = os.path.abspath(str(body.get("root") or ""))
+    if not os.path.isdir(root):
+        raise web.HTTPBadRequest(text="目录无效")
+    _writable_root_of(root)
+    batch_id = str(body.get("batch_id") or "").strip()
+    if not batch_id:
+        raise web.HTTPBadRequest(text="缺少 batch_id")
+    if not ds.valid_batch_id(batch_id):
+        raise web.HTTPBadRequest(text="非法 batch_id")
+
+    try:
+        result = ds.restore_batch(root, batch_id)
+    except ds.DatasetError as e:
+        raise web.HTTPNotFound(text=str(e))
+    except OSError as e:
+        raise web.HTTPInternalServerError(text=f"撤销失败: {e}")
+
+    review_error = ""
+    if result.get("reviewed"):
+        try:
+            rv.restore_many(root, result["reviewed"])
+        except OSError as e:
+            # 文件已回来，审阅键补不上只降级报警，不让整次撤销失败。
+            review_error = str(e)
+
+    payload = {"ok": not result.get("conflicts"), **result}
     if review_error:
         payload["review_error"] = review_error
     return web.json_response(payload)
@@ -3168,6 +3217,8 @@ ROUTES = [
     # 批量删除：plan 只读预览，apply 逐条执行（进回收站，可恢复）
     ("POST", "/caption-editor/api/images/delete-plan", api_delete_plan),
     ("POST", "/caption-editor/api/images/delete-apply", api_delete_apply),
+    # 撤销上一次批量删除（从 .caption_trash/<batch>/ 快照恢复）
+    ("POST", "/caption-editor/api/images/delete-undo", api_delete_undo),
     ("POST", "/caption-editor/api/index/rebuild", api_index_rebuild),
     # 人工审阅标记（与磁盘内容状态正交，存在 <dataset>/.caption_reviewed.json）
     ("POST", "/caption-editor/api/review", api_review),
