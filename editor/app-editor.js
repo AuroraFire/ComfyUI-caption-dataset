@@ -242,14 +242,14 @@ function renderEditor() {
   const pane = document.getElementById('editorPane');
   pane.textContent = '';
 
-  if (!state.sentences.length) {
-    pane.innerHTML = '<div class="text-muted small p-3">这个文件还没有字幕内容</div>';
-    updateWordCount();
+  if (state.rawMode) {
+    renderRawMode(pane);
     return;
   }
 
-  if (state.rawMode) {
-    renderRawMode(pane);
+  if (!state.sentences.length) {
+    renderEmptyCaption(pane);
+    updateWordCount();
     return;
   }
 
@@ -265,6 +265,22 @@ function renderEditor() {
   });
   wireSentenceDrag(pane);
   updateWordCount();
+}
+
+/** 空字幕文件的空状态：说明事实，并给出两条真正可用的路径。 */
+function renderEmptyCaption(pane) {
+  const box = document.createElement('div');
+  box.className = 'text-muted small p-3';
+
+  const title = document.createElement('div');
+  title.textContent = '这个文件还没有字幕。';
+
+  const hint = document.createElement('div');
+  hint.className = 'mt-1';
+  hint.textContent = '可以点右上角「重新描述」生成草稿，或点「整段编辑」直接写。';
+
+  box.append(title, hint);
+  pane.append(box);
 }
 
 /**
@@ -928,7 +944,7 @@ function expandEnglish(en) {
 
 /** 工具栏「整段编辑」：进出整段模式。 */
 function toggleRawMode() {
-  if (!state.sentences.length) {
+  if (!state.currentStem) {
     toast('先选一个文件', 'warning');
     return;
   }

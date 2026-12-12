@@ -1841,6 +1841,16 @@ function buildFileRow(item) {
     bar.append(review);
     wrap.append(bar);
 
+    // 缩略图格子窄，角标叠在右上角；勾选框在左上角，两边不打架。
+    const caption = captionBadge(item);
+    if (caption) {
+      const tag = document.createElement('span');
+      tag.className = 'caption-tag thumb';
+      tag.textContent = caption.text;
+      tag.title = caption.title;
+      wrap.append(tag);
+    }
+
     // 缩略图格子只有 140px 高，塞不下第二行文字，命中片段挂 tooltip；
     // 列表视图有位置，见下面的 .file-hit。
     if (hit && hit.snippet) el.title = hit.snippet;
@@ -1857,6 +1867,16 @@ function buildFileRow(item) {
     label.textContent = item.stem;
 
     el.append(selectBox, dot, label);
+
+    // 无字幕提示：和审阅标记并列，但说的是内容状态，不是审阅状态。
+    const caption = captionBadge(item);
+    if (caption) {
+      const tag = document.createElement('span');
+      tag.className = 'caption-tag';
+      tag.textContent = caption.text;
+      tag.title = caption.title;
+      el.append(tag);
+    }
 
     // 审阅状态文字紧挨名字右边，方便一眼扫出哪些还没轮上。
     // 这是第四条正交的信息，不取代灯——灯说的是磁盘内容状态。

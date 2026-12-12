@@ -339,6 +339,19 @@ check('已保存且人工改写', dotStyle({ has_caption: true, backed_up: true 
 check('没有字幕是待标注', dotStyle({ has_caption: false }, 'b').cls === 'pending',
   dotStyle({ has_caption: false }, 'b').cls);
 
+console.log('\n7.1 无字幕徽标 captionBadge');
+const hasCaptionBadge = get('typeof captionBadge === "function"');
+check('captionBadge 已定义', hasCaptionBadge);
+const captionBadgeFn = hasCaptionBadge ? get('captionBadge') : null;
+const badgeOf = captionBadgeFn || (() => null);
+const missingBadge = badgeOf({ has_caption: false });
+check('没有字幕时返回无字幕', !!missingBadge && missingBadge.text === '无字幕',
+  JSON.stringify(missingBadge));
+check('没有字幕时带 tooltip', !!missingBadge && missingBadge.title === '还没有字幕',
+  JSON.stringify(missingBadge));
+const presentBadge = badgeOf({ has_caption: true });
+check('有字幕时不返回徽标', presentBadge === null, JSON.stringify(presentBadge));
+
 console.log('\n8. 回归：空列表提示不得解析 HTML');
 // 曾经写成 innerHTML 插值，搜索词里的标签会被当 HTML 解析。见 app.js renderFileList。
 const XSS = '<img src=x onerror=alert(1)>';
@@ -364,6 +377,41 @@ setState(`fileQuery = '';`);
 get('renderFileList()');
 check('空提示未追加', fileListEl.children.length === 1,
   String(fileListEl.children.length));
+
+console.log('\n9.2 列表视图渲染无字幕徽标');
+setState(`items = [{ stem: 'n01', image: 'n01.png', has_caption: false }];`);
+setState(`fileQuery = '';`);
+setState(`reviewFilter = 'all';`);
+setState(`thumbMode = false;`);
+get('renderFileList()');
+const listRow = fileListEl.children[0];
+const listTag = (listRow.children || []).find((c) => c.className.includes('caption-tag'));
+check('列表视图出现无字幕徽标', !!listTag && listTag.textContent === '无字幕',
+  listTag && listTag.textContent);
+const nameIdx = (listRow.children || []).findIndex((c) => c.className.includes('file-name'));
+const tagIdx = (listRow.children || []).indexOf(listTag);
+const reviewIdx = (listRow.children || []).findIndex((c) => c.className.includes('review-tag'));
+check('徽标在文件名后、审阅标记前', nameIdx >= 0 && tagIdx > nameIdx && reviewIdx > tagIdx,
+  `name=${nameIdx} tag=${tagIdx} review=${reviewIdx}`);
+
+setState(`items = [{ stem: 'n02', image: 'n02.png', has_caption: true }];`);
+get('renderFileList()');
+check('有字幕时不渲染徽标',
+  !(fileListEl.children[0].children || []).some((c) => c.className.includes('caption-tag')));
+
+console.log('\n9.3 缩略图视图渲染无字幕角标');
+setState(`items = [{ stem: 'n01', image: 'n01.png', has_caption: false }];`);
+setState(`fileQuery = '';`);
+setState(`reviewFilter = 'all';`);
+setState(`thumbMode = true;`);
+get('renderFileList()');
+const thumbRow = fileListEl.children[0];
+const thumbWrap = (thumbRow.children || []).find((c) => c.className.includes('thumb-wrap'));
+const thumbTag = thumbWrap && (thumbWrap.children || []).find((c) => c.className.includes('caption-tag'));
+check('缩略图视图出现无字幕角标', !!thumbTag && thumbTag.textContent === '无字幕',
+  thumbTag && thumbTag.textContent);
+check('缩略图角标带 thumb 类', !!thumbTag && thumbTag.className.includes('thumb'),
+  thumbTag && thumbTag.className);
 
 console.log('\n9.1 审阅筛选与进度');
 const reviewMatches = get('reviewMatches');
@@ -1010,6 +1058,7 @@ setImmediate(() => {
   setState(`seps = [' ', '']`);
   setState(`translations = [null, null]`);
   setState(`rawMode = false`);
+  setState(`currentStem = 'raw_01'`);
   setState(`tagMode = true`);
   setState(`tagManual = true`);
   get('toggleRawMode')();
@@ -1044,6 +1093,52 @@ setImmediate(() => {
   check('应用后中文全部清空', get('state.translations').every((t) => t === null));
   check('应用后已标未保存', get('state.dirty') === true);
   check('应用可撤销', get('state.undoStack.length') === 1);
+
+  console.log('\n20.1 空字幕文件也能进入整段模式');
+  setState(`currentStem = 'empty_01'`);
+  setState(`sentences = []`);
+  setState(`seps = []`);
+  setState(`translations = []`);
+  setState(`rawMode = false`);
+  get('toggleRawMode')();
+  check('空字幕文件可以进入整段模式', get('state.rawMode') === true,
+    String(get('state.rawMode')));
+  setState(`currentStem = null`);
+  setState(`rawMode = false`);
+  get('toggleRawMode')();
+  check('没有选中文件时不能进入整段模式', get('state.rawMode') === false,
+    String(get('state.rawMode')));
+
+  console.log('\n20.2 空字幕文件的编辑区给出两条可用路径');
+  setState(`currentStem = 'empty_01'`);
+  setState(`sentences = []`);
+  setState(`rawMode = false`);
+  get('renderEditor')();
+  const emptyPane = elementsById.get('editorPane');
+  const textOf = (node) => (node.children || []).map(textOf).join(' ') + ' ' + (node._text || '');
+  check('空字幕提示说明没有字幕', textOf(emptyPane).includes('这个文件还没有字幕'),
+    textOf(emptyPane));
+  check('空字幕提示给出重新描述路径', textOf(emptyPane).includes('重新描述'),
+    textOf(emptyPane));
+  check('空字幕提示给出整段编辑路径', textOf(emptyPane).includes('整段编辑'),
+    textOf(emptyPane));
+
+  console.log('\n20.3 空字幕进入整段模式后渲染文本框');
+  setState(`currentStem = 'empty_01'`);
+  setState(`sentences = []`);
+  setState(`rawMode = true`);
+  get('renderEditor')();
+  const rawPane = elementsById.get('editorPane');
+  const rawTextarea = (rawPane.children || []).find((c) =>
+    c.tagName === 'TEXTAREA' && c.className === 'raw-editor');
+  check('空字幕进入整段模式后渲染文本框', !!rawTextarea);
+  const rawApply = (rawPane.children || []).find((c) => c.tagName === 'BUTTON');
+  rawTextarea.value = 'New alpha. New beta.';
+  rawApply.onclick();
+  check('空字幕整段应用后切成 2 句', get('state.sentences.length') === 2,
+    String(get('state.sentences.length')));
+  check('空字幕整段应用后退出整段模式', get('state.rawMode') === false);
+  setState(`rawMode = false`);
 
   /* ------------------------------------------------------------------ */
   console.log('\n21. 本地翻译引擎：占用文本');
