@@ -1923,6 +1923,7 @@ check('改了 API 配置关窗 → 文案说会丢失',
 // 这几条要验的是「代码里引用的 id 真实存在」，所以用 getElementById。
 const byId = (id) => documentStub.getElementById(id);
 check('29.1 工具栏有工作流加工按钮', !!byId('btnWash'));
+check('29.1 工具栏有工作流下拉框', !!byId('washWorkflowSelect'));
 check('29.1 预览弹窗存在', !!byId('washModal'));
 check('29.1 弹窗有两个 img', !!byId('washOrigImg') && !!byId('washNewImg'));
 check('29.1 弹窗有替换/放弃两个按钮', !!byId('btnWashApply') && !!byId('btnWashDiscard'));
@@ -1939,6 +1940,7 @@ check('29.2 fmtDim 零尺寸给破折号', get('fmtDim')([0, 0]) === '—');
   check('29.4 index.html 有 data-tab="wash" 入口', html.includes('data-tab="wash"'));
   check('29.4 index.html 有 data-panel="wash" 面板', html.includes('data-panel="wash"'));
   check('29.4 模板输入框存在', !!byId2('washTemplateInput'));
+  check('29.4 设置页工作流选择存在', !!byId2('washWorkflowInput'));
   check('29.4 地址输入框存在', !!byId2('washBaseUrlInput'));
   check('29.4 当前使用状态存在', !!byId2('washCurrentLabel'));
 
@@ -1974,6 +1976,57 @@ check('29.2 fmtDim 零尺寸给破折号', get('fmtDim')([0, 0]) === '—');
     byId2('washBaseUrlInput').value);
 }
 
+// 29.4b 目录回填：内置两个 + 未配置的自定义项；当前选择与两个下拉框同步。
+{
+  const byId3 = (id) => documentStub.getElementById(id);
+  const catalog = [
+    { id: 'wash', label: '去水印', template_name: 'Qwen 洗图 9 步版',
+      file: 'qwen_wash_9step.api.json', builtin: true, available: true, desc: '去水印说明' },
+    { id: 'whitebg', label: '换白底', template_name: 'Qwen 换白底 9 步版',
+      file: 'qwen_whitebg_9step.api.json', builtin: true, available: true, desc: '换纯白背景' },
+    { id: 'custom', label: '自定义模板', template_name: '', file: '',
+      builtin: false, available: false, desc: '还没有指定模板路径' },
+  ];
+  get('applyWashFields')({
+    comfy_base_url: '', comfy_wash_template: '', comfy_wash_workflow: 'whitebg',
+    wash_workflows: catalog,
+  });
+  check('29.4b 当前使用显示白底与 9 步',
+    String(byId3('washCurrentLabel').textContent).includes('换白底 9 步')
+    && String(byId3('washCurrentLabel').textContent).includes('qwen_whitebg_9step.api.json'),
+    byId3('washCurrentLabel').textContent);
+  check('29.4b 当前说明来自目录',
+    String(byId3('washCurrentHint').textContent).includes('换纯白背景'),
+    byId3('washCurrentHint').textContent);
+  check('29.4b 工具栏选中白底', byId3('washWorkflowSelect').value === 'whitebg',
+    byId3('washWorkflowSelect').value);
+  check('29.4b 设置页选中白底', byId3('washWorkflowInput').value === 'whitebg',
+    byId3('washWorkflowInput').value);
+  const toolbarVals = byId3('washWorkflowSelect').children.map((o) => o.value);
+  const settingsVals = byId3('washWorkflowInput').children.map((o) => o.value);
+  check('29.4b 工具栏只列可用项（未配置的自定义被过滤）',
+    toolbarVals.join(',') === 'wash,whitebg', toolbarVals.join(','));
+  check('29.4b 设置页列出全部并保留禁用项',
+    settingsVals.join(',') === 'wash,whitebg,custom', settingsVals.join(','));
+  const customOpt = byId3('washWorkflowInput').children.find((o) => o.value === 'custom');
+  check('29.4b 未配置的自定义项被禁用', !!customOpt && customOpt.disabled === true,
+    String(customOpt && customOpt.disabled));
+  check('29.4b currentWashWorkflow 读工具栏',
+    get('currentWashWorkflow')() === 'whitebg', get('currentWashWorkflow')());
+
+  // 选中自定义时「当前使用」显示文件名与路径，状态点变 custom。
+  const BS3 = String.fromCharCode(92);
+  get('applyWashFields')({
+    comfy_wash_workflow: 'custom',
+    comfy_wash_template: 'D:' + BS3 + 'wf' + BS3 + 'mine.api.json',
+    comfy_base_url: '', wash_workflows: catalog,
+  });
+  check('29.4b 自定义时显示 basename 且状态点 custom',
+    String(byId3('washCurrentLabel').textContent).includes('mine.api.json')
+    && byId3('washCurrentDot').className.includes('custom'),
+    byId3('washCurrentLabel').textContent);
+}
+
 // 29.5 判脏：模板路径归一化（斜杠方向/大小写不算改动），地址去尾斜杠
 {
   const BS2 = String.fromCharCode(92);
@@ -1991,6 +2044,16 @@ check('29.2 fmtDim 零尺寸给破折号', get('fmtDim')([0, 0]) === '—');
   const d2 = get('settingsDirtyFields')(changed, saved);
   check('29.5 换模板 → pending', d2.pending.indexOf('工作流模板') !== -1, JSON.stringify(d2));
   check('29.5 换地址 → pending', d2.pending.indexOf('ComfyUI 地址') !== -1, JSON.stringify(d2));
+
+  // 工作流选择也是随保存走的 pending 改动。
+  const dWf = get('settingsDirtyFields')(
+    { comfyWashWorkflow: 'whitebg' }, { comfyWashWorkflow: 'wash' });
+  check('29.5 换加工工作流 → pending',
+    dWf.pending.indexOf('加工工作流') !== -1, JSON.stringify(dWf));
+  const dWfSame = get('settingsDirtyFields')(
+    { comfyWashWorkflow: 'whitebg' }, { comfyWashWorkflow: 'whitebg' });
+  check('29.5 工作流没变不算改动',
+    dWfSame.pending.indexOf('加工工作流') === -1, JSON.stringify(dWfSame));
 
   // 清空模板 = 切回内置，也算改动
   const cleared = { comfyWashTemplate: '', comfyBaseUrl: 'http://h:8188' };
@@ -2017,6 +2080,41 @@ check('29.2 fmtDim 零尺寸给破折号', get('fmtDim')([0, 0]) === '—');
   s.currentStem = savedStem;
   sandbox.fetch = realFetch;
   p.catch(() => {});
+}
+
+// 29.4c 加工请求显式携带工具栏当前工作流（不依赖切换请求先落盘）。
+{
+  const s = get('state');
+  const realFetch = sandbox.fetch;
+  const savedStem = s.currentStem;
+  const savedItems = s.items;
+  let sent = null;
+  s.currentStem = '0001';
+  s.items = [{ stem: '0001', image: '0001.png' }];
+  s.unsaved.delete('0001');
+  documentStub.getElementById('washWorkflowSelect').value = 'whitebg';
+  sandbox.fetch = async (url, opts) => {
+    if (String(url).includes('/wash/run')) sent = JSON.parse(opts.body);
+    return {
+      ok: true, status: 200,
+      text: async () => JSON.stringify({
+        token: 'a'.repeat(32), stem: '0001', orig_size: [8, 8], new_size: [8, 8],
+        template: 'qwen_whitebg_9step.api.json', workflow: 'whitebg',
+        workflow_label: '换白底', preview_url: '/p', released_localmt: false,
+      }),
+    };
+  };
+  const p = get('washCurrent')();
+  check('29.4c 请求带 workflow=whitebg',
+    !!sent && sent.workflow === 'whitebg', JSON.stringify(sent));
+  check('29.4c 请求仍带 root/stem',
+    !!sent && sent.root === s.root && sent.stem === '0001', JSON.stringify(sent));
+  // 让微任务跑完并清掉预览状态，避免影响后续测试。
+  p.then(() => vm.runInContext('washState = null;', sandbox)).catch(() => {});
+  s.currentStem = savedStem;
+  s.items = savedItems;
+  sandbox.fetch = realFetch;
+  documentStub.getElementById('washWorkflowSelect').value = '';
 }
 
 // 30. 环境检查面板（app-env.js）

@@ -805,7 +805,8 @@ API 重新描述过完整清洗链，保证三个来源的描述风格一致。
 
 **内置模板不与 `wash_api.json` 共用**：后者是 8 步 + `int8_convrot` + `default`，
 与用户实测结论（9 步锐度 +7~12%）相反。内置的是
-`data/workflows/qwen_wash_9step.api.json`。
+`data/workflows/qwen_wash_9step.api.json` 与同目录的换白底变体
+`qwen_whitebg_9step.api.json`（见 ⑭）。
 
 **⑪ 设置里必须能看见「当前在用哪个模板」。** 规格写明模板路径填了但文件不存在时
 **报错而不静默回退**——这带来一个界面义务：用户看到自己填的路径在输入框里，
@@ -825,6 +826,34 @@ API 重新描述过完整清洗链，保证三个来源的描述风格一致。
 原来是无条件 `await saveSettings(); await saveRecaptionPrompts();`，
 于是配置保存失败时界面同时弹红「保存失败：模板文件不存在」和绿「提示词已保存」，
 用户没法判断到底成没成。现在 `saveSettings()` 返回布尔，失败就不存提示词。
+
+**⑭ 多个内置工作流：注册表在 `comfy_client`，选择有优先级。**
+内置模板不再只有一份，`comfy_client.BUILTIN_WORKFLOWS` 是 id → 文件名 /
+显示名 / 说明的唯一注册表，`BUILTIN_TEMPLATE` 只作为「默认去水印」的兼容别名。
+`routes` 的配置回显、模板解析、`envcheck` 的路径推导都从这里取，**不要再出现
+`"qwen_*.api.json"` 字面量**（同 §5.14 的路径知识集中原则）。
+
+选择优先级：**请求体显式 `workflow` → 配置 `comfy_wash_workflow` → 老配置
+（只有 `comfy_wash_template` 时视为 `custom`）→ 默认 `wash`**。`custom` 只在
+模板路径非空时有效；清空路径时保存逻辑会把选择降回默认，不能留下一个必然失败的
+选中项。
+
+**自定义路径不再无条件覆盖内置**：升级前只要填了 `comfy_wash_template` 就会用它；
+现在必须显式选中「自定义」。老配置靠上面的兼容规则保持原行为。
+界面上填模板路径会自动把选择切到 `custom`（用户填路径就是想用它），
+但保存后仍以选择字段为准。
+
+**工具栏切换是「立即落盘」字段**（`POST /api/config` 只提交
+`comfy_wash_workflow`），与翻译引擎同一条先例；设置页里的同名选择仍随
+「保存设置」走，所以它同时是 `settingsDirtyFields` 的 pending 项。
+加工请求还**显式带 `workflow`**：切换的落盘请求可能还没回来，不能靠配置先更新。
+
+**换白底是提示词变体，不是另一条管线。** `qwen_whitebg_9step.api.json` 由
+`qwen_wash_9step.api.json` 复制而来，只改 `TextEncodeQwenImage21.prompt` 与
+`filename_prefix`。节点 id、槽位类型（`LoadImage` / `SaveImageAdvanced` /
+`RandomNoise`）必须保持一致——`resolve_slots` 按 class_type 找，结构一漂就会
+走到「找不到节点」的报错。想给用户新的处理方式时，先确认它是否只是提示词差异；
+是的话复制模板比新增一套执行逻辑可靠得多。
 
 ---
 

@@ -632,12 +632,39 @@ function applyOpenaiFields(cfg) {
   applyRecaptionBackendFields(cfg);
 }
 
+/** 用服务端的目录重建一个工作流下拉框。工具栏与设置页的文案/过滤规则不同。 */
+function fillWashWorkflowSelect(el, items, currentId, mode) {
+  if (!el) return;
+  const list = Array.isArray(items) ? items : [];
+  // 工具栏只列当前可用的项；设置页把「自定义（未配置路径）」也列出来并禁用，
+  // 让用户知道要先填路径。两种模式共用同一份目录，文案只在下面分一次。
+  const opts = mode === 'toolbar'
+    ? list.filter((it) => it.available || it.id === currentId)
+    : list;
+  el.textContent = '';
+  for (const it of opts) {
+    const o = document.createElement('option');
+    o.value = it.id;
+    if (mode === 'toolbar') {
+      o.textContent = it.builtin ? it.label : `自定义 · ${it.file || it.label}`;
+    } else {
+      o.textContent = it.builtin
+        ? `内置 · ${it.label}`
+        : (it.available ? `自定义 · ${it.file}` : '自定义模板（未配置路径）');
+    }
+    if (!it.available) o.disabled = true;
+    el.appendChild(o);
+  }
+  // 目录为空（老测试/接口未升级）时不改当前值，避免把选择清成空串。
+  if (opts.some((it) => it.id === currentId)) el.value = currentId;
+}
+
 /**
- * 工作流加工面板：回填模板路径、ComfyUI 地址，并说明「当前到底在用哪个」。
+ * 工作流加工面板：回填模板路径、ComfyUI 地址、工作流选择，并说明「当前到底在跑哪个」。
  *
- * 为什么单独给一块「当前使用」而不是只填输入框：模板路径填了但文件不存在时，
- * 后端**报错而不静默回退**（规格里写明的）。用户看到输入框里自己有值，很容易
- * 以为在用自己的模板，实际每次都失败。状态点 + 明确文件名是唯一能自证的方式。
+ * 为什么单独给一块「当前使用」而不是只填输入框：选中内置时用户看不到文件名，
+ * 选中自定义但文件不存在时后端**报错而不静默回退**。状态点 + 明确文件名是
+ * 唯一能自证「这次到底跑的是谁」的地方。
  */
 function applyWashFields(cfg) {
   const tpl = document.getElementById('washTemplateInput');
@@ -650,20 +677,36 @@ function applyWashFields(cfg) {
   const hint = document.getElementById('washCurrentHint');
   if (!label) return;
 
-  const custom = String(cfg.comfy_wash_template || '').trim();
-  if (custom) {
+  const items = Array.isArray(cfg.wash_workflows) ? cfg.wash_workflows : [];
+  const customPath = String(cfg.comfy_wash_template || '').trim();
+  // 老配置：只有模板路径、没有选择字段 → 按「自定义」显示，与后端兼容规则一致。
+  const currentId = cfg.comfy_wash_workflow || (customPath ? 'custom' : 'wash');
+  fillWashWorkflowSelect(
+    document.getElementById('washWorkflowSelect'), items, currentId, 'toolbar');
+  fillWashWorkflowSelect(
+    document.getElementById('washWorkflowInput'), items, currentId, 'settings');
+
+  const cur = items.find((it) => it.id === currentId);
+  const runBtn = document.getElementById('btnWash');
+
+  if (currentId === 'custom') {
     // 只显示 basename：完整路径太长，挤在状态行里看不清；路径本身在输入框里。
+    const custom = customPath || (cur && cur.path) || '';
     const name = custom.split(/[\\/]/).pop() || custom;
     if (dot) dot.className = 'wash-current-dot custom';
-    label.textContent = `自定义模板：${name}`;
-    if (hint) hint.textContent = `路径：${custom}`;
+    label.textContent = `自定义模板：${name || '（未配置路径）'}`;
+    if (hint) hint.textContent = custom ? `路径：${custom}` : '请先在下面填写模板路径。';
+    if (runBtn) runBtn.title = '调用本机 ComfyUI 加工当前图（当前：自定义模板）';
   } else {
+    const name = (cur && (cur.template_name || cur.label)) || 'Qwen 洗图 9 步版';
+    const file = (cur && cur.file) || 'qwen_wash_9step.api.json';
     if (dot) dot.className = 'wash-current-dot';
-    label.textContent = '内置模板：Qwen 洗图 9 步版（qwen_wash_9step.api.json）';
+    label.textContent = `内置模板：${name}（${file}）`;
     if (hint) {
-      hint.textContent = '内置模板随包分发，不需要任何配置。它固定是 9 步 —— '
-        + '比 8 步多一档低噪精修，锐度 +7~12%、耗时只多 4 s。';
+      hint.textContent = (cur && cur.desc)
+        || '内置模板随包分发，不需要任何配置。9 步版比 8 步多一档低噪精修。';
     }
+    if (runBtn) runBtn.title = `调用本机 ComfyUI 加工当前图（当前：${(cur && cur.label) || name}）`;
   }
 }
 
@@ -1055,7 +1098,9 @@ function readSettingsFields() {
     openaiModel: val('openaiModelInput'),
     recaptionBackend: val('recaptionBackendSelect'),
     recaptionModel: val('recaptionModelInput'),
-    // 工作流加工：两项都随「保存设置」落盘，关窗会丢，按 pending 处理。
+    // 工作流加工：三项都随「保存设置」落盘，关窗会丢，按 pending 处理。
+    // （工具栏的下拉框是立即落盘的，不经过这个快照。）
+    comfyWashWorkflow: val('washWorkflowInput'),
     comfyWashTemplate: val('washTemplateInput'),
     comfyBaseUrl: val('washBaseUrlInput'),
     // 语义检索：开关读 checked，其余读 value；都随「保存设置」落盘，按 pending 处理。
@@ -1149,7 +1194,9 @@ async function saveSettings() {
     openai_model: document.getElementById('openaiModelInput').value.trim(),
     recaption_backend: document.getElementById('recaptionBackendSelect').value,
     recaption_model: document.getElementById('recaptionModelInput').value.trim(),
-    // 工作流加工。模板留空 = 清空配置 = 回内置；地址留空 = 回默认 8188。
+    // 工作流加工。selected = wash | whitebg | custom；custom 需要模板路径。
+    // 模板留空 = 清空自定义配置；地址留空 = 回默认 8188。
+    comfy_wash_workflow: document.getElementById('washWorkflowInput').value,
     comfy_wash_template: document.getElementById('washTemplateInput').value.trim(),
     comfy_base_url: document.getElementById('washBaseUrlInput').value.trim(),
     // 语义检索。开关按布尔、地址/模型留空 = 回默认、设备按整数（0=CPU, -1=GPU）。
@@ -2039,6 +2086,16 @@ function bindEvents() {
   };
   document.getElementById('btnRecaptionPromptsReset').onclick = resetRecaptionPrompts;
   document.getElementById('btnThumbClean').onclick = cleanThumbCache;
+
+  // 填自定义模板路径 = 想用它。自动把「加工工作流」切到自定义，省得用户
+  // 填了路径却仍选着内置、保存后以为自定义生效了。
+  const washTplInput = document.getElementById('washTemplateInput');
+  if (washTplInput) {
+    washTplInput.addEventListener('input', () => {
+      const wf = document.getElementById('washWorkflowInput');
+      if (wf && washTplInput.value.trim()) wf.value = 'custom';
+    });
+  }
 
   document.getElementById('btnLocalmtLoad').onclick = loadLocalmt;
   document.getElementById('btnLocalmtUnload').onclick = unloadLocalmt;

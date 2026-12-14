@@ -191,6 +191,23 @@ try:
     check("API 格式被接受", "1" in t and "9" in t)
     check("内置模板存在且可加载", os.path.isfile(cc.BUILTIN_TEMPLATE)
           and "5" in cc.load_template(None))
+    check("内置注册表含去水印与换白底",
+          set(cc.BUILTIN_WORKFLOWS) == {"wash", "whitebg"},
+          str(sorted(cc.BUILTIN_WORKFLOWS)))
+    white_path = cc.builtin_path("whitebg")
+    check("白底内置模板存在且可加载",
+          os.path.isfile(white_path) and "5" in cc.load_template(white_path))
+    check("白底提示词是换纯白背景",
+          "纯白" in cc.load_template(white_path)["5"]["inputs"]["prompt"])
+    check("内置模板默认仍是去水印",
+          cc.BUILTIN_TEMPLATE == cc.builtin_path(cc.DEFAULT_WORKFLOW))
+    check("未知工作流 id 不给路径", cc.builtin_path("bogus") == "")
+    catalog = cc.workflow_catalog("")
+    check("目录列两个内置 + 一个不可用的自定义",
+          [it["id"] for it in catalog] == ["wash", "whitebg", "custom"]
+          and catalog[2]["available"] is False, str(catalog))
+    check("自定义路径填入后目录项可用",
+          cc.workflow_catalog(r"D:\wf\mine.api.json")[2]["available"] is True)
     ui = write_tpl("ui.json", {"nodes": [{"id": 1, "type": "LoadImage"}], "links": []})
     try:
         cc.load_template(ui)

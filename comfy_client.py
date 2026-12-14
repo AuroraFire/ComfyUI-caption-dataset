@@ -58,12 +58,72 @@ import time
 import httpx
 from PIL import Image
 
-# 内置模板：Qwen 洗图 9 步版。用户实测结论（写在原工作流的 MarkdownNote 里）：
-# 相比 8 步多一档 0.150000 低噪精修，3 个 seed 上锐度一致提升 7–12%，耗时只多 4 s。
-# 注意 data/workflows/ 下这份是 API 格式；wash_api.json（scripts/lora-dataset/）
+# 内置工作流。两个都基于同一份 Qwen 9 步管线，只差提示词：
+#
+# - `wash`（去水印）：用户实测结论（写在原工作流的 MarkdownNote 里）——相比 8 步
+#   多一档 0.150000 低噪精修，3 个 seed 上锐度一致提升 7–12%，耗时只多 4 s。
+# - `whitebg`（换白底）：同一图结构，提示词改成「背景替换为纯白、主体不变」。
+#
+# 注意 data/workflows/ 下这两份是 API 格式；wash_api.json（scripts/lora-dataset/）
 # 是 8 步版且文本编码器/缓存 dtype 都是旧的，不要拿它当模板。
+#
+# 模板路径知识只在这里：routes 的配置读写、envcheck 的模板检查都从这里取，
+# 不在别处拼 "qwen_*.api.json" 这类文件名。
 _BUILTIN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "workflows")
-BUILTIN_TEMPLATE = os.path.join(_BUILTIN_DIR, "qwen_wash_9step.api.json")
+
+BUILTIN_WORKFLOWS = {
+    "wash": {
+        "label": "去水印",
+        "template_name": "Qwen 洗图 9 步版",
+        "file": "qwen_wash_9step.api.json",
+        "desc": "去除水印、文字、链接与角标；9 步版比 8 步多一档低噪精修。",
+    },
+    "whitebg": {
+        "label": "换白底",
+        "template_name": "Qwen 换白底 9 步版",
+        "file": "qwen_whitebg_9step.api.json",
+        "desc": "把背景替换为纯白色，主体与细节保持不变；与洗图共用同一套 9 步管线。",
+    },
+}
+DEFAULT_WORKFLOW = "wash"
+# 向后兼容：旧代码/测试把「内置模板」理解成唯一的去水印模板。
+BUILTIN_TEMPLATE = os.path.join(_BUILTIN_DIR, BUILTIN_WORKFLOWS[DEFAULT_WORKFLOW]["file"])
+
+
+def builtin_path(workflow: str) -> str:
+    """内置工作流 id → 模板绝对路径。未知 id 返回空串（由调用方报错）。"""
+    item = BUILTIN_WORKFLOWS.get(str(workflow or "").strip().lower())
+    return os.path.join(_BUILTIN_DIR, item["file"]) if item else ""
+
+
+def workflow_catalog(custom_path: str = "") -> list[dict]:
+    """给界面用的工作流目录。`custom` 项始终列出，`available` 表示路径是否已配置。"""
+    items = []
+    for wid, meta in BUILTIN_WORKFLOWS.items():
+        items.append({
+            "id": wid,
+            "label": meta["label"],
+            "template_name": meta["template_name"],
+            "file": meta["file"],
+            "path": os.path.join(_BUILTIN_DIR, meta["file"]),
+            "builtin": True,
+            "available": True,
+            "desc": meta["desc"],
+        })
+    custom = str(custom_path or "").strip()
+    items.append({
+        "id": "custom",
+        "label": "自定义模板",
+        "template_name": os.path.splitext(os.path.basename(custom))[0] if custom else "",
+        "file": os.path.basename(custom) if custom else "",
+        "path": custom,
+        "builtin": False,
+        "available": bool(custom),
+        "desc": "使用在设置里指定的 API 格式工作流文件。" if custom
+                else "还没有指定模板路径，填写后才能选择。",
+    })
+    return items
+
 
 # 槽位：按 class_type 找。保存节点有多个候选，取第一个存在的类型。
 INPUT_CLASSES = ("LoadImage",)

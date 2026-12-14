@@ -230,12 +230,15 @@
             <button class="btn btn-outline-secondary active" id="btnRecaptionStyle" title="必须点名物种/生物类型">画风</button>
           </div>
           <button class="btn btn-sm btn-outline-primary" id="btnRecaption">重新描述</button>
-          <!-- 工作流加工：调本机 ComfyUI 的 API 格式工作流加工当前图（第一版只有去水印）。
-               与「重新描述」并列——两者都是「让模型帮我生成/改动内容」。
-               实测（1280 视口、右卡 615px）第二行加这一个后仍未换行，右边界 1042 / 可用 1185。
-               结果先落暂存并弹窗预览，用户点「替换原图」才动磁盘。 -->
-          <button class="btn btn-sm btn-outline-primary" id="btnWash"
-                  title="调用本机 ComfyUI 工作流加工当前图（如去水印）">工作流加工</button>
+          <!-- 工作流加工：调本机 ComfyUI 的 API 格式工作流加工当前图。
+               下拉框直接切换工作流（去水印 / 换白底 / 已配置的自定义模板），
+               切换立即落盘，不需要先进设置。结果先落暂存并弹窗预览，
+               用户点「替换原图」才动磁盘。 -->
+          <div class="input-group input-group-sm wash-run-group">
+            <select class="form-select" id="washWorkflowSelect" title="选择加工工作流"></select>
+            <button class="btn btn-outline-primary" id="btnWash"
+                    title="调用本机 ComfyUI 工作流加工当前图">工作流加工</button>
+          </div>
           <div class="btn-group btn-group-sm" role="group">
             <button class="btn btn-outline-secondary" id="btnPrev">◀</button>
             <button class="btn btn-outline-secondary" id="btnNext">▶</button>
@@ -702,12 +705,21 @@
 
             <div class="settings-row">
               <div class="settings-row-main">
-                <p class="settings-row-title">工作流模板</p>
-                <p class="settings-row-desc">留空用内置；填路径则用你自己的。文件必须是
-                  <b>Export (API)</b> 导出的 json —— 画布存档会被拒绝并提示重新导出。</p>
+                <p class="settings-row-title">加工工作流</p>
+                <p class="settings-row-desc">内置「去水印」与「换白底」两套 9 步管线；
+                  自定义模板需要先在下面填写路径。</p>
+                <select class="form-select form-select-sm" id="washWorkflowInput"></select>
+              </div>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">自定义工作流模板</p>
+                <p class="settings-row-desc">只有选中「自定义模板」时才使用这个文件。
+                  文件必须是 <b>Export (API)</b> 导出的 json —— 画布存档会被拒绝并提示重新导出。</p>
                 <div class="settings-cred-ctl">
                   <input type="text" class="form-control form-control-sm mono" id="washTemplateInput"
-                         placeholder="留空 = 用内置模板。例如 D:\workflows\my_wash.api.json"
+                         placeholder="例如 D:\workflows\my_wash.api.json（填写后自动选为自定义）"
                          autocomplete="off" spellcheck="false">
                 </div>
                 <div class="settings-row-desc">
@@ -1207,7 +1219,7 @@
     <div class="modal-content">
       <div class="modal-header py-2">
         <h6 class="modal-title">工作流加工预览</h6>
-        <span class="badge text-bg-secondary ms-2" id="washJobLabel">去水印（Qwen 9 步）</span>
+        <span class="badge text-bg-secondary ms-2" id="washJobLabel">工作流加工</span>
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body">

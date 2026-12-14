@@ -2481,7 +2481,7 @@ try:
         buf = _io.BytesIO()
         _I.new("RGB", (96, 128), "green").save(buf, "PNG")
         return {"blob": buf.getvalue(), "size": (96, 128), "prompt_id": "pid",
-                "template": _cc.BUILTIN_TEMPLATE}
+                "template": kw.get("template_path") or _cc.BUILTIN_TEMPLATE}
 
     STUB_BEHAVIOR = {"raise": ""}
     # api_wash_run 里 `from . import comfy_client as cc` 走的是包内的模块对象，
@@ -2629,6 +2629,24 @@ try:
     check("config 回显 base_url",
           (body or {}).get("comfy_base_url") == "http://127.0.0.1:9999", str(body)[:200])
     check("config 回显空模板路径", (body or {}).get("comfy_wash_template") == "")
+    check("config 默认工作流是去水印",
+          (body or {}).get("comfy_wash_workflow") == "wash",
+          str((body or {}).get("comfy_wash_workflow")))
+    wf_items = (body or {}).get("wash_workflows") or []
+    check("工作流目录含 wash / whitebg / custom",
+          [w.get("id") for w in wf_items] == ["wash", "whitebg", "custom"],
+          str([w.get("id") for w in wf_items]))
+    white = next((w for w in wf_items if w.get("id") == "whitebg"), {})
+    check("白底目录项标为内置且可用",
+          white.get("builtin") is True and white.get("available") is True,
+          str(white))
+    check("白底模板文件真实存在",
+          os.path.isfile(_cc.builtin_path("whitebg")),
+          _cc.builtin_path("whitebg"))
+    check("自定义项未配置路径时不可用",
+          next((w for w in wf_items if w.get("id") == "custom"), {}).get("available")
+          is False,
+          str(next((w for w in wf_items if w.get("id") == "custom"), {})))
 
     # 模板路径保存在时校验存在性：坏路径立刻 400，不等到用户点加工才报。
     tpl_real = os.path.join(tmp, "my_wash.api.json")
@@ -2666,6 +2684,104 @@ try:
     st, body, err = call(routes.api_config, FakeRequest({}))
     check("清空后回内置（空串）", (body or {}).get("comfy_wash_template") == "",
           repr((body or {}).get("comfy_wash_template")))
+
+    # 运行时选择：请求里显式带 workflow，不依赖配置是否已经落盘。
+    n_before = len(routes_calls)
+    st, body, err = call(routes.api_wash_run,
+                         FakeRequest({"root": WASH_R},
+                                     {"root": WASH_R, "stem": "0005",
+                                      "workflow": "whitebg"}))
+    check("白底 run 成功 200", st == 200, f"{st} {body} {err}")
+    check("白底 run 回显 workflow", (body or {}).get("workflow") == "whitebg", str(body)[:200])
+    check("白底 run 回显可读名称", (body or {}).get("workflow_label") == "换白底",
+          str((body or {}).get("workflow_label")))
+    check("白底 run 使用白底模板文件",
+          (body or {}).get("template") == "qwen_whitebg_9step.api.json",
+          str((body or {}).get("template")))
+    check("白底模板路径确实传给客户端",
+          routes_calls[-1]["kw"].get("template_path") == _cc.builtin_path("whitebg"),
+          str(routes_calls[-1]["kw"].get("template_path")))
+    check("白底 run 只调用一次推理", len(routes_calls) == n_before + 1,
+          f"{n_before} -> {len(routes_calls)}")
+
+    st, body, err = call(routes.api_wash_run,
+                         FakeRequest({"root": WASH_R},
+                                     {"root": WASH_R, "stem": "0005",
+                                      "workflow": "bogus"}))
+    check("未知工作流 400", st == 400, f"{st} {body}")
+    check("未知工作流不发起推理", len(routes_calls) == n_before + 1,
+          str(len(routes_calls)))
+
+    # 配置切换：单独提交工作流字段，不动 root / 其它配置。
+    st, body, err = call(routes.api_save_config,
+                         FakeRequest({}, {"comfy_wash_workflow": "whitebg"}))
+    check("保存工作流选择 200", st == 200, f"{st} {body}")
+    cfg_now = json.load(open(routes.CONFIG_FILE, encoding="utf-8"))
+    check("工作流已落盘", cfg_now.get("comfy_wash_workflow") == "whitebg", str(cfg_now))
+    check("切工作流不动 root", cfg_now.get("root") == WASH_R, str(cfg_now.get("root")))
+    st, body, err = call(routes.api_config, FakeRequest({}))
+    check("config 回显白底选择",
+          (body or {}).get("comfy_wash_workflow") == "whitebg", str(body)[:200])
+
+    # 自定义：显式选择后才使用模板路径，不再无条件覆盖内置。
+    st, body, err = call(routes.api_save_config,
+                         FakeRequest({}, {"comfy_wash_template": tpl_real}))
+    check("保存自定义模板路径 200", st == 200, f"{st} {body}")
+    st, body, err = call(routes.api_config, FakeRequest({}))
+    check("存在自定义模板路径但选内置时，内置仍生效",
+          (body or {}).get("comfy_wash_workflow") == "whitebg"
+          and (body or {}).get("comfy_wash_template") == tpl_real,
+          str(body)[:200])
+    st, body, err = call(routes.api_save_config,
+                         FakeRequest({}, {"comfy_wash_workflow": "custom"}))
+    check("选中自定义 200", st == 200, f"{st} {body}")
+    st, body, err = call(routes.api_config, FakeRequest({}))
+    check("config 回显自定义选择",
+          (body or {}).get("comfy_wash_workflow") == "custom", str(body)[:200])
+    custom_item = next((w for w in (body or {}).get("wash_workflows") or []
+                        if w.get("id") == "custom"), {})
+    check("自定义项标为可用且带文件名",
+          custom_item.get("available") is True
+          and custom_item.get("file") == "my_wash.api.json", str(custom_item))
+    st, body, err = call(routes.api_wash_run,
+                         FakeRequest({"root": WASH_R},
+                                     {"root": WASH_R, "stem": "0005",
+                                      "workflow": "custom"}))
+    check("自定义 run 成功", st == 200, f"{st} {body} {err}")
+    check("自定义 run 使用配置的路径",
+          routes_calls[-1]["kw"].get("template_path") == tpl_real,
+          str(routes_calls[-1]["kw"].get("template_path")))
+    check("自定义 run 回显名称", (body or {}).get("workflow_label") == "自定义模板",
+          str((body or {}).get("workflow_label")))
+
+    # 清空模板 = 选择回默认，不能停在一个必然失败的 custom 上。
+    st, body, err = call(routes.api_save_config,
+                         FakeRequest({}, {"comfy_wash_template": ""}))
+    check("清空模板路径（custom 选中）200", st == 200, f"{st} {body}")
+    st, body, err = call(routes.api_config, FakeRequest({}))
+    check("清空后选择回默认内置",
+          (body or {}).get("comfy_wash_workflow") == "wash", str(body)[:200])
+    st, body, err = call(routes.api_save_config,
+                         FakeRequest({}, {"comfy_wash_workflow": "custom"}))
+    check("无模板路径时选自定义 400", st == 400, f"{st} {body}")
+    check("错误文案指出先填路径", "模板路径" in str((body or {}).get("error")),
+          str(body)[:160])
+
+    # 非法 id 按「没填」处理，沿用原值（与 translate_engine 同一契约）。
+    st, body, err = call(routes.api_save_config,
+                         FakeRequest({}, {"comfy_wash_workflow": "bogus"}))
+    check("非法工作流 id 200 但被忽略", st == 200, f"{st} {body}")
+    st, body, err = call(routes.api_config, FakeRequest({}))
+    check("非法 id 没有覆盖原选择",
+          (body or {}).get("comfy_wash_workflow") == "wash", str(body)[:200])
+
+    # 老配置：只有模板路径、没有工作流字段 → 视为自定义（升级前后行为一致）。
+    with open(routes.CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump({"root": WASH_R, "recent_roots": [WASH_R],
+                   "comfy_wash_template": tpl_real}, f)
+    st, body, err = call(routes.api_config, FakeRequest({}))
+    check("老配置有模板路径 → 视为 custom",
+          (body or {}).get("comfy_wash_workflow") == "custom", str(body)[:200])
 
     print("\n25. 环境检查接口（只读、无参数）")
     # 三条模型路径都指向不存在的位置：这样文件失败与配置停用能独立观察。

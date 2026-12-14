@@ -18,6 +18,32 @@
 
 let washState = null;   // {token, stem, origSize, newSize} —— 当前预览对应的暂存
 
+/** 工具栏下拉框当前选中的工作流 id。目录未加载时为空串，后端回退到配置值。 */
+function currentWashWorkflow() {
+  const el = document.getElementById('washWorkflowSelect');
+  return el ? String(el.value || '') : '';
+}
+
+/** 工具栏切换工作流：立即落盘（与翻译引擎同一先例），不等「保存设置」。 */
+async function persistWashWorkflow(workflow) {
+  const id = String(workflow || '');
+  if (!id) return;
+  try {
+    const out = await api('/config', {
+      method: 'POST',
+      body: JSON.stringify({ comfy_wash_workflow: id }),
+    });
+    if (out && out.config) {
+      state.config = out.config;
+      applyWashFields(out.config);
+    }
+  } catch (e) {
+    toast(`切换加工工作流失败：${e.message}`, 'danger');
+    // 落盘失败就把界面拉回服务端的真实状态，避免下拉框显示一个没生效的选择。
+    if (state.config) applyWashFields(state.config);
+  }
+}
+
 /** 工作流加工：跑一次推理，成功后弹预览。 */
 async function washCurrent() {
   if (!state.currentStem) { toast('先选一个文件', 'warning'); return; }
@@ -37,7 +63,12 @@ async function washCurrent() {
   try {
     const data = await api('/wash/run', {
       method: 'POST',
-      body: JSON.stringify({ root: state.root, stem: state.currentStem }),
+      body: JSON.stringify({
+        root: state.root,
+        stem: state.currentStem,
+        // 显式带选择：切换下拉框的落盘请求可能还没回来，不能靠配置先更新。
+        workflow: currentWashWorkflow(),
+      }),
     });
     washState = {
       token: data.token,
@@ -77,9 +108,10 @@ function openWashModal(data) {
 
   document.getElementById('washOrigDim').textContent = fmtDim(washState.origSize);
   document.getElementById('washNewDim').textContent = fmtDim(washState.newSize);
+  const wfLabel = data.workflow_label || '工作流加工';
   document.getElementById('washJobLabel').textContent = data.template
-    ? `去水印（${String(data.template).replace(/\.api\.json$|\.json$/i, '')}）`
-    : '去水印';
+    ? `${wfLabel}（${String(data.template).replace(/\.api\.json$|\.json$/i, '')}）`
+    : wfLabel;
 
   const note = document.getElementById('washSizeNote');
   const changed = washState.origSize && washState.newSize &&
@@ -88,7 +120,7 @@ function openWashModal(data) {
   if (changed) {
     note.className = 'small mt-2 text-warning-emphasis';
     note.textContent = `⚠ 尺寸变了：${fmtDim(washState.origSize)} → ${fmtDim(washState.newSize)}` +
-      '（Qwen 洗图按 1024 像素预算重算输出，不是错误）';
+      '（Qwen 工作流按 1024 像素预算重算输出，不是错误）';
   } else {
     note.className = 'small mt-2 text-success';
     note.textContent = '尺寸与原图一致';
@@ -180,6 +212,9 @@ async function refreshImageAndList(stem) {
 function wireWash() {
   const btn = document.getElementById('btnWash');
   if (btn) btn.onclick = washCurrent;
+  // 工具栏直接切换工作流：change 即落盘，用户不必先进设置。
+  const sel = document.getElementById('washWorkflowSelect');
+  if (sel) sel.onchange = () => persistWashWorkflow(sel.value);
   const apply = document.getElementById('btnWashApply');
   if (apply) apply.onclick = applyWash;
   const discard = document.getElementById('btnWashDiscard');

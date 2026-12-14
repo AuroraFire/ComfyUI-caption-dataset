@@ -139,15 +139,46 @@ def _comfy_base_url(cfg: dict) -> str:
 
 
 def _comfy_wash_template(cfg: dict) -> str:
-    """空串 = 用内置模板（见 comfy_client.BUILTIN_TEMPLATE）。"""
+    """自定义模板路径。空串 = 没有配置自定义工作流。"""
     return str(cfg.get("comfy_wash_template") or "").strip()
+
+
+def _comfy_wash_workflow(cfg: dict, requested: str | None = None) -> str:
+    """当前选中的工作流 id：内置 id 或 `custom`。
+
+    优先级：请求里显式给的值 → 配置字段 → 老配置兼容 → 默认。
+    老配置只有 `comfy_wash_template`、没有工作流字段时视为 `custom`，行为与升级前
+    一致。`custom` 即使模板路径为空也原样返回（不静默回退到内置）——由加工入口
+    报「请先填写模板路径」，保存逻辑则保证正常路径下不会留下这种组合。
+    """
+    want = str(requested or "").strip().lower()
+    if want:
+        # 未知 id 返回空串，由调用方报错；custom 留给模板路径检查。
+        return want if (want in cc.BUILTIN_WORKFLOWS or want == "custom") else ""
+    want = str(cfg.get("comfy_wash_workflow") or "").strip().lower()
+    if want in cc.BUILTIN_WORKFLOWS or want == "custom":
+        return want
+    if _comfy_wash_template(cfg):
+        return "custom"
+    return cc.DEFAULT_WORKFLOW
+
+
+def _comfy_wash_template_for(cfg: dict, workflow: str | None = None) -> str:
+    """把工作流 id 解析成模板路径。调用方应先用 `_comfy_wash_workflow` 校验。"""
+    wid = workflow or _comfy_wash_workflow(cfg)
+    if wid == "custom":
+        return _comfy_wash_template(cfg)
+    return cc.builtin_path(wid)
 
 
 def _comfy_public(cfg: dict) -> dict:
     """配置接口里的工作流加工字段。模板路径原样回显，前端据此判断用内置还是自定义。"""
+    custom = _comfy_wash_template(cfg)
     return {
         "comfy_base_url": _comfy_base_url(cfg),
-        "comfy_wash_template": _comfy_wash_template(cfg),
+        "comfy_wash_template": custom,
+        "comfy_wash_workflow": _comfy_wash_workflow(cfg),
+        "wash_workflows": cc.workflow_catalog(custom),
     }
 
 
@@ -506,7 +537,7 @@ def _env_paths(cfg: dict) -> dict:
         "localmt_model": _localmt_model(cfg),
         "recaption_model": model,
         "recaption_mmproj": mmproj,
-        "wash_template": _comfy_wash_template(cfg) or cc.BUILTIN_TEMPLATE,
+        "wash_template": _comfy_wash_template_for(cfg) or cc.BUILTIN_TEMPLATE,
         # 语义检索没有单个文件：定位到索引所在目录（runtime/）。
         "semantic": os.path.join(RUNTIME_DIR, sem.INDEX_FILENAME),
     }
@@ -534,7 +565,7 @@ async def api_env_check(request):
     lm = _localmt if _localmt and _localmt.model_path == paths["localmt_model"] else None
     return web.json_response(ec.run_check(
         localmt_model=paths["localmt_model"],
-        template_path=_comfy_wash_template(cfg),
+        template_path=_comfy_wash_template_for(cfg),
         # 「当前是否启用」也在这里算好：envcheck 不认识配置字段与合法值集合，
         # 归一化规则只留在 routes 一处（与 GET /api/config 用的是同一组函数）。
         localmt_enabled=_translate_engine(cfg) == "local",
@@ -881,6 +912,19 @@ async def api_save_config(request):
                 return web.json_response(
                     {"ok": False, "error": f"模板文件不存在：{want_tpl}"}, status=400)
 
+    # 工作流选择。非法 id 按「没填」处理（沿用原值），与 translate_engine 同一契约；
+    # `custom` 需要模板路径：本次提交的、或配置里已有的，两者都没有就拒绝。
+    # 校验放在所有字段之前，避免提前 return 丢掉后面的 Key / 凭据（§5.24 ⑫）。
+    want_wf = ""
+    if "comfy_wash_workflow" in body:
+        want_wf = str(body.get("comfy_wash_workflow") or "").strip().lower()
+        if want_wf == "custom":
+            if not (want_tpl or _comfy_wash_template(cfg)):
+                return web.json_response(
+                    {"ok": False, "error": "选择自定义工作流前，请先填写模板路径"}, status=400)
+        elif want_wf not in cc.BUILTIN_WORKFLOWS:
+            want_wf = ""
+
     # 语义检索的服务地址只接受回环地址：这个值会被服务端拿去发请求，
     # 接受任意主机等于开了 SSRF 面（与 api_reveal 的路径白名单同一思路）。
     # 校验与 want_tpl 一样放在所有字段之前，避免提前 return 把它后面的字段整批丢掉。
@@ -948,7 +992,15 @@ async def api_save_config(request):
             cfg["comfy_wash_template"] = want_tpl
         else:
             cfg.pop("comfy_wash_template", None)
+            # 清空自定义模板后不能让选择停在 custom —— 那会让下一次加工必然失败。
+            if str(cfg.get("comfy_wash_workflow") or "").strip().lower() == "custom":
+                cfg["comfy_wash_workflow"] = cc.DEFAULT_WORKFLOW
         _save_config(cfg)
+    if want_wf:
+        # 上面的模板块可能刚把 custom 降级回默认；以当前配置为准再判一次。
+        if want_wf != "custom" or _comfy_wash_template(cfg):
+            cfg["comfy_wash_workflow"] = want_wf
+            _save_config(cfg)
     # 语义检索：四个字段都按「出现即写」处理。地址已在校验段确认是回环，
     # 空串表示回默认地址；模型名空串同样回默认。
     if "embedding_enabled" in body:
@@ -2373,7 +2425,17 @@ async def api_wash_run(request):
 
     cfg = _load_config()
     base_url = _comfy_base_url(cfg)
-    template = _comfy_wash_template(cfg)
+    # 工具栏在请求里显式带 workflow，避免「切换的落盘请求还没回来就点加工」的竞态。
+    requested = str(body.get("workflow") or "").strip().lower()
+    workflow = _comfy_wash_workflow(cfg, requested or None)
+    if not workflow:
+        return web.json_response({"ok": False, "error": "未知的工作流选择"}, status=400)
+    template = _comfy_wash_template_for(cfg, workflow)
+    if not template:
+        return web.json_response(
+            {"ok": False, "error": "选了自定义工作流，但还没有填写模板路径"}, status=400)
+    meta = cc.BUILTIN_WORKFLOWS.get(workflow) or {}
+    workflow_label = meta.get("label") or "自定义模板"
 
     if _recaption_lock.locked():
         return web.json_response(
@@ -2402,7 +2464,7 @@ async def api_wash_run(request):
             # （多查一次就是多一个 8 秒超时的机会）。
             result = await asyncio.to_thread(
                 cc.run_image, base_url, image_path,
-                template_path=template or None, timeout=WASH_TIMEOUT,
+                template_path=template, timeout=WASH_TIMEOUT,
                 check_queue=False)
         except cc.ComfyError as e:
             return web.json_response({"ok": False, "error": str(e)}, status=502)
@@ -2427,6 +2489,8 @@ async def api_wash_run(request):
         "new_size": list(result["size"]),
         "released_localmt": freed,
         "template": os.path.basename(result["template"]),
+        "workflow": workflow,
+        "workflow_label": workflow_label,
         "stem": stem,
     })
 

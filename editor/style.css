@@ -100,6 +100,20 @@ body {
   color: #fff;
 }
 
+/* 工具栏「工作流加工」：下拉框 + 按钮合成一组。input-group 默认 width:100%，
+   放进 flex 工具栏会把整行撑开，所以这里退回内容宽度。 */
+.wash-run-group {
+  width: auto;
+  flex: 0 0 auto;
+}
+
+.wash-run-group .form-select {
+  width: auto;
+  min-width: 82px;
+  max-width: 132px;
+  font-size: 12.5px;
+}
+
 /* 「自动编号」常驻勾选框：和上传/重命名按钮同一行、同一视觉高度。
    .form-check-inline 自带的 margin-bottom 在窄工具栏里会把行撑高。 */
 .upload-autoname {
