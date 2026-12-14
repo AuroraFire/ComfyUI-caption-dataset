@@ -2633,8 +2633,8 @@ try:
           (body or {}).get("comfy_wash_workflow") == "wash",
           str((body or {}).get("comfy_wash_workflow")))
     wf_items = (body or {}).get("wash_workflows") or []
-    check("工作流目录含 wash / whitebg / custom",
-          [w.get("id") for w in wf_items] == ["wash", "whitebg", "custom"],
+    check("工作流目录含 wash / whitebg / localedit / custom",
+          [w.get("id") for w in wf_items] == ["wash", "whitebg", "localedit", "custom"],
           str([w.get("id") for w in wf_items]))
     white = next((w for w in wf_items if w.get("id") == "whitebg"), {})
     check("白底目录项标为内置且可用",
@@ -2774,6 +2774,95 @@ try:
     st, body, err = call(routes.api_config, FakeRequest({}))
     check("非法 id 没有覆盖原选择",
           (body or {}).get("comfy_wash_workflow") == "wash", str(body)[:200])
+
+    # 局部编辑：渲染与合成打桩，只验路由把三张图、提示词、合成串起来。
+    local_calls = []
+
+    def stub_local_render(image_path, regions, out_dir):
+        local_calls.append({"regions": regions, "out": out_dir})
+        return {
+            "mask_path": os.path.join(out_dir, "mask.png"),
+            "marked_path": os.path.join(out_dir, "marked.png"),
+            "mask_image": Image.new("L", (64, 64), 255),
+            "prompt": "PROMPT",
+            "source_size": [64, 64],
+            "source_mode": "RGB",
+        }
+
+    def stub_composite(blob, image_path, mask, feather=None):
+        local_calls.append({"composite": True})
+        return blob, (64, 64)
+
+    def stub_run_local(base_url, source_path, marked_path, mask_path,
+                       prompt_text, **kw):
+        local_calls.append({"base_url": base_url, "source": source_path,
+                            "marked": marked_path, "mask": mask_path,
+                            "prompt": prompt_text, "kw": kw})
+        import io as _io
+        buf = _io.BytesIO()
+        Image.new("RGB", (64, 64), "red").save(buf, "PNG")
+        return {"blob": buf.getvalue(), "size": (64, 64), "prompt_id": "pid",
+                "template": _cc.builtin_path("localedit")}
+
+    old_render, old_comp = routes.le.render, routes.le.composite_result
+    pkg_cc.run_local_edit = stub_run_local
+    routes.le.render = stub_local_render
+    routes.le.composite_result = stub_composite
+    try:
+        local_regions = [{"color": "red", "instruction": "改成黑色头发",
+                          "strokes": [{"width": 8, "points": [[1, 1], [2, 2]]}],
+                          "rects": []}]
+        st, body, err = call(routes.api_wash_run,
+                             FakeRequest({"root": WASH_R},
+                                         {"root": WASH_R, "stem": "0005",
+                                          "workflow": "localedit",
+                                          "regions": local_regions}))
+        check("局部编辑 run 200", st == 200, f"{st} {body} {err}")
+        check("局部编辑回显 workflow",
+              (body or {}).get("workflow") == "localedit", str(body)[:200])
+        check("局部编辑回显可读名称",
+              (body or {}).get("workflow_label") == "局部编辑",
+              str((body or {}).get("workflow_label")))
+        check("局部编辑收到区域数据",
+              local_calls and local_calls[0]["regions"][0]["instruction"] == "改成黑色头发",
+              str(local_calls[:1]))
+        check("局部编辑上传标记图与 mask",
+              any(str(c.get("marked", "")).endswith("marked.png") for c in local_calls)
+              and any(str(c.get("mask", "")).endswith("mask.png") for c in local_calls),
+              str(local_calls))
+        check("局部编辑把 prompt 传给客户端",
+              any(c.get("prompt") == "PROMPT" for c in local_calls), str(local_calls))
+        check("局部编辑结果经过合成",
+              any(c.get("composite") for c in local_calls), str(local_calls))
+        check("局部编辑预览尺寸取合成结果",
+              (body or {}).get("new_size") == [64, 64], str(body)[:200])
+        check("局部编辑暂存文件存在",
+              os.path.isfile(os.path.join(routes.COMFY_WASH_STAGING,
+                                          body["token"] + ".png")))
+        check("局部编辑没有在数据集里留标记图",
+              not any(n.endswith("marked.png") or n.endswith("mask.png")
+                      for n in os.listdir(WASH_R)),
+              str(os.listdir(WASH_R)))
+
+        # 渲染校验失败 → 400，且不进入推理。
+        n_before = len(local_calls)
+
+        def bad_render(image_path, regions, out_dir):
+            raise routes.le.LocalEditError("请先标记至少一个区域")
+
+        routes.le.render = bad_render
+        st, body, err = call(routes.api_wash_run,
+                             FakeRequest({"root": WASH_R},
+                                         {"root": WASH_R, "stem": "0005",
+                                          "workflow": "localedit",
+                                          "regions": []}))
+        check("局部编辑空区域 400", st == 400, f"{st} {body}")
+        check("局部编辑错误文案可读",
+              "区域" in str((body or {}).get("error")), str(body)[:160])
+        check("局部编辑校验失败不推理", len(local_calls) == n_before,
+              f"{n_before} -> {len(local_calls)}")
+    finally:
+        routes.le.render, routes.le.composite_result = old_render, old_comp
 
     # 老配置：只有模板路径、没有工作流字段 → 视为自定义（升级前后行为一致）。
     with open(routes.CONFIG_FILE, "w", encoding="utf-8") as f:

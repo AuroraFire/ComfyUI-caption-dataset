@@ -57,6 +57,12 @@ async function washCurrent() {
     return;
   }
 
+  // 局部编辑不是一次固定推理：先让用户画区域、填指令。
+  if (currentWashWorkflow() === 'localedit') {
+    openLocalEditModal();
+    return;
+  }
+
   const btn = document.getElementById('btnWash');
   const origText = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = '加工中…'; }
@@ -1241,4 +1247,5 @@ function wireImageManagement() {
   document.getElementById('btnLocateCurrent').onclick = locateCurrentInList;
   document.getElementById('btnReviewMark').onclick = toggleReview;
   wireWash();
+  if (typeof wireLocalEdit === 'function') wireLocalEdit();
 }

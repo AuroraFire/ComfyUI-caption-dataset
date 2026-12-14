@@ -2117,6 +2117,90 @@ check('29.2 fmtDim 零尺寸给破折号', get('fmtDim')([0, 0]) === '—');
   documentStub.getElementById('washWorkflowSelect').value = '';
 }
 
+// 29.7 局部编辑：弹窗结构、区域校验/增删/撤销/载荷、入口分流
+{
+  const byId = (id) => documentStub.getElementById(id);
+  check('29.7 局部编辑弹窗存在', !!byId('localEditModal'));
+  check('29.7 画笔/矩形工具存在', !!byId('btnLocalBrush') && !!byId('btnLocalRect'));
+  check('29.7 画布与图片存在', !!byId('localEditCanvas') && !!byId('localEditImg'));
+  check('29.7 区域列表与生成按钮存在',
+    !!byId('localEditRegions') && !!byId('btnLocalGenerate'));
+
+  const setState = (code) => vm.runInContext(code, sandbox);
+  setState('localEditRegions = []; localEditHistory = []; localEditActive = 0;');
+
+  // 空区域
+  setState('localEditRegions = [];');
+  check('29.7 空区域校验失败',
+    String(get('localEditValidate')()).includes('标记'), get('localEditValidate')());
+
+  // 有区域但没画
+  setState("localEditRegions = [{color:'red', instruction:'改发色', strokes:[], rects:[]}];");
+  check('29.7 没画标记校验失败',
+    String(get('localEditValidate')()).includes('画'), get('localEditValidate')());
+
+  // 有标记但空指令
+  setState("localEditRegions = [{color:'red', instruction:'  ', strokes:[{width:8, points:[[1,1],[2,2]]}], rects:[]}];");
+  check('29.7 空指令校验失败',
+    String(get('localEditValidate')()).includes('指令'), get('localEditValidate')());
+
+  // 合法
+  setState("localEditRegions = [{color:'red', instruction:'改发色', strokes:[{width:8, points:[[1,1],[2.4,2.6]]}], rects:[{x:1.2,y:2.8,w:10.4,h:20.1}]}];");
+  check('29.7 合法区域校验通过', get('localEditValidate')() === '', get('localEditValidate')());
+  const payload = get('localEditPayload')();
+  check('29.7 载荷保留颜色与指令',
+    payload.regions[0].color === 'red' && payload.regions[0].instruction === '改发色',
+    JSON.stringify(payload));
+  check('29.7 载荷坐标取整',
+    payload.regions[0].strokes[0].points[1][0] === 2
+    && payload.regions[0].rects[0].w === 10
+    && payload.regions[0].rects[0].h === 20, JSON.stringify(payload));
+
+  // 增删与撤销
+  setState('localEditRegions = []; localEditHistory = []; localEditActive = 0; localEditColors = ["red","blue","green","yellow"];');
+  for (let i = 0; i < 5; i += 1) get('localEditAddRegion')();
+  check('29.7 最多 4 个区域', get('localEditRegions').length === 4,
+    String(get('localEditRegions').length));
+  check('29.7 区域颜色不重复',
+    new Set(get('localEditRegions').map((r) => r.color)).size === 4,
+    JSON.stringify(get('localEditRegions').map((r) => r.color)));
+
+  setState("localEditRegions = [{color:'red', instruction:'a', strokes:[], rects:[]}, {color:'blue', instruction:'b', strokes:[], rects:[]}]; localEditActive = 1;");
+  get('localEditDeleteRegion')(0);
+  check('29.7 删除区域后剩一个', get('localEditRegions').length === 1);
+  check('29.7 删除后 active 不越界', get('localEditActive') === 0,
+    String(get('localEditActive')));
+
+  setState("localEditRegions = [{color:'red', instruction:'a', strokes:[{width:8, points:[[1,1]]}], rects:[]}]; localEditHistory = []; localEditActive = 0;");
+  setState('localEditHistory.push({regionIndex:0, kind:"stroke", op: localEditRegions[0].strokes[0]});');
+  get('localEditUndo')();
+  check('29.7 撤销移除最后一笔', get('localEditRegions')[0].strokes.length === 0,
+    JSON.stringify(get('localEditRegions')[0].strokes));
+
+  // 入口分流：选局部编辑时 washCurrent 打开弹窗而不是发请求。
+  const s = get('state');
+  const savedStem = s.currentStem;
+  const sel = documentStub.getElementById('washWorkflowSelect');
+  const savedWorkflow = sel.value;
+  s.currentStem = '0001';
+  s.unsaved.delete('0001');
+  sel.value = 'localedit';
+  const realFetch = sandbox.fetch;
+  let fetched = 0;
+  sandbox.fetch = async () => { fetched += 1; return { ok: true, status: 200, text: async () => '{}' }; };
+  setState('globalThis.__localEditOpened = 0; globalThis.__origOpenLocalEdit = openLocalEditModal; openLocalEditModal = () => { globalThis.__localEditOpened += 1; };');
+  const p = get('washCurrent')();
+  check('29.7 选局部编辑时打开绘制弹窗',
+    vm.runInContext('globalThis.__localEditOpened', sandbox) === 1,
+    String(vm.runInContext('globalThis.__localEditOpened', sandbox)));
+  check('29.7 选局部编辑时不发请求', fetched === 0, String(fetched));
+  setState('openLocalEditModal = globalThis.__origOpenLocalEdit;');
+  p.catch(() => {});
+  sandbox.fetch = realFetch;
+  sel.value = savedWorkflow;
+  s.currentStem = savedStem;
+}
+
 // 30. 环境检查面板（app-env.js）
 console.log('\n30. 环境检查面板 renderEnvReport');
 

@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 import time
 
@@ -83,6 +84,12 @@ BUILTIN_WORKFLOWS = {
         "template_name": "Qwen 换白底 9 步版",
         "file": "qwen_whitebg_9step.api.json",
         "desc": "把背景替换为纯白色，主体与细节保持不变；与洗图共用同一套 9 步管线。",
+    },
+    "localedit": {
+        "label": "局部编辑",
+        "template_name": "Qwen 局部编辑 9 步版",
+        "file": "qwen_localedit_9step.api.json",
+        "desc": "画笔或矩形标记区域，每个区域一句指令；区域外按原图合成。",
     },
 }
 DEFAULT_WORKFLOW = "wash"
@@ -311,6 +318,72 @@ def resolve_slots(data: dict) -> dict:
         listing = "、".join(f"#{nid}" for nid, _ in seeds)
         raise ComfyError(f"模板里有多个随机种子节点：{listing}，无法确定用哪一个。")
     return {"input": in_id, "output": out_id,
+            "seed": seeds[0][0] if seeds else None}
+
+
+def edit_canvas_size(width: int, height: int, resolution: int = 1024) -> tuple[int, int]:
+    """与官方 `TextEncodeQwenImage21` 一致的参考图尺寸：约 resolution² 面积、
+    保持宽高比、32 对齐。源 latent 要先缩到这个尺寸，才能和参考 latent 对齐。"""
+    ratio = width / height
+    w = max(32, round(math.sqrt(resolution * resolution * ratio) / 32) * 32)
+    h = max(32, round(math.sqrt(resolution * resolution / ratio) / 32) * 32)
+    return int(w), int(h)
+
+
+def resolve_local_edit_slots(data: dict) -> dict:
+    """局部编辑模板的槽位：按 LoadImage 的 `_meta.title` 区分三张输入图。
+
+    不能用「第几个 LoadImage」：用户以后调整模板顺序时那是静默失效。
+    标题约定写在模板里：`source` / `marked` / `mask`。
+    """
+    def _one_by_title(class_type: str, title: str, role: str) -> str:
+        found = [
+            nid for nid, node in data.items()
+            if isinstance(node, dict)
+            and node.get("class_type") == class_type
+            and str((node.get("_meta") or {}).get("title") or "").strip() == title
+        ]
+        if len(found) != 1:
+            raise ComfyError(
+                f"局部编辑模板需要恰好一个 title={title} 的 {class_type} 节点（{role}），"
+                f"实际找到 {len(found)} 个。")
+        return found[0]
+
+    source = _one_by_title("LoadImage", "source", "原图")
+    marked = _one_by_title("LoadImage", "marked", "标记图")
+    mask = _one_by_title("LoadImageMask", "mask", "mask")
+    encoder, _ = _pick_one(data, ("TextEncodeQwenImage21",), "Qwen 文本编码")
+
+    # 编码节点必须真的接着这三张图；否则我们注入的文件名不会被模型看见。
+    enc_inputs = data[encoder].get("inputs") or {}
+    if enc_inputs.get("images.image_1") != [source, 0]:
+        raise ComfyError("局部编辑模板的 images.image_1 没有接到 source 节点。")
+    if enc_inputs.get("images.image_2") != [marked, 0]:
+        raise ComfyError("局部编辑模板的 images.image_2 没有接到 marked 节点。")
+
+    # 源 latent 必须先缩到与参考图相同的画布，再套 noise_mask；否则采样从
+    # 空 latent 或尺寸不一致的 latent 开始，区域外/主体会错位。
+    scale, _ = _pick_one(data, ("ImageScale",), "画布缩放")
+    vae_encode, _ = _pick_one(data, ("VAEEncode",), "源图编码")
+    set_mask, _ = _pick_one(data, ("SetLatentNoiseMask",), "mask 应用")
+    if (data[scale].get("inputs") or {}).get("image") != [source, 0]:
+        raise ComfyError("局部编辑模板的 ImageScale 没有接 source。")
+    if (data[vae_encode].get("inputs") or {}).get("pixels") != [scale, 0]:
+        raise ComfyError("局部编辑模板的 VAEEncode 没有接 ImageScale。")
+    set_inputs = data[set_mask].get("inputs") or {}
+    if set_inputs.get("samples") != [vae_encode, 0] or set_inputs.get("mask") != [mask, 0]:
+        raise ComfyError("局部编辑模板的 SetLatentNoiseMask 没有接 VAEEncode / mask。")
+
+    if any(find_nodes(data, ct) for ct in OUTPUT_CLASSES):
+        out_id, _ = _pick_one(data, OUTPUT_CLASSES, "保存")
+    else:
+        out_id, _ = _pick_one(data, OUTPUT_FALLBACK_CLASSES, "输出")
+    seeds = [(nid, ct) for ct in SEED_CLASSES for nid in find_nodes(data, ct)]
+    if len(seeds) > 1:
+        listing = "、".join(f"#{nid}" for nid, _ in seeds)
+        raise ComfyError(f"模板里有多个随机种子节点：{listing}，无法确定用哪一个。")
+    return {"source": source, "marked": marked, "mask": mask,
+            "encoder": encoder, "scale": scale, "output": out_id,
             "seed": seeds[0][0] if seeds else None}
 
 
@@ -566,6 +639,60 @@ def build_prompt(template: dict, slots: dict, uploaded_name: str,
     if slots.get("seed") and seed is not None:
         prompt[slots["seed"]]["inputs"]["noise_seed"] = int(seed)
     return prompt
+
+
+def build_local_edit_prompt(template: dict, slots: dict, source_name: str,
+                            marked_name: str, mask_name: str, prompt_text: str,
+                            canvas_size: tuple[int, int] | None = None,
+                            seed: int | None = None) -> dict:
+    """注入三张临时图、画布尺寸与区域提示词，返回可直接提交的 dict。"""
+    prompt = json.loads(json.dumps(prune_to_output(template, slots["output"])))
+    for key, name in (("source", source_name), ("marked", marked_name),
+                      ("mask", mask_name)):
+        prompt[slots[key]]["inputs"]["image"] = name + TEMP_SUFFIX
+    prompt[slots["encoder"]]["inputs"]["prompt"] = prompt_text
+    if canvas_size:
+        prompt[slots["scale"]]["inputs"]["width"] = int(canvas_size[0])
+        prompt[slots["scale"]]["inputs"]["height"] = int(canvas_size[1])
+    if prompt[slots["output"]]["class_type"] != PREVIEW_CLASS:
+        prompt[slots["output"]] = _to_preview_node(prompt[slots["output"]])
+    if slots.get("seed") and seed is not None:
+        prompt[slots["seed"]]["inputs"]["noise_seed"] = int(seed)
+    return prompt
+
+
+def run_local_edit(base_url: str, source_path: str, marked_path: str,
+                   mask_path: str, prompt_text: str, *,
+                   template_path: str | None = None, seed: int | None = None,
+                   timeout: float = DEFAULT_TIMEOUT,
+                   check_queue: bool = True) -> dict:
+    """局部编辑完整流程：上传原图 / 标记图 / mask，提交并取回结果。"""
+    tpl = template_path or builtin_path("localedit")
+    template = load_template(tpl)
+    slots = resolve_local_edit_slots(template)   # 早失败：不给队列发无用的活
+
+    if check_queue and not queue_idle(base_url):
+        raise ComfyError("ComfyUI 正忙（队列里有任务在跑或等待）。\n"
+                         "为避免排在你自己的生成任务后面干等，这次没有提交。"
+                         "等画布空闲后再试。")
+
+    try:
+        with Image.open(source_path) as im:
+            source_size = im.size
+    except Exception as e:  # noqa: BLE001
+        raise ComfyError(f"读取原图尺寸失败：{type(e).__name__}") from None
+    canvas_size = edit_canvas_size(*source_size)
+
+    source_name = upload_image(base_url, source_path)
+    marked_name = upload_image(base_url, marked_path)
+    mask_name = upload_image(base_url, mask_path)
+    prompt = build_local_edit_prompt(
+        template, slots, source_name, marked_name, mask_name, prompt_text,
+        canvas_size=canvas_size, seed=seed)
+    pid = submit(base_url, prompt)
+    entry = wait(base_url, pid, timeout=timeout)
+    blob, size = fetch_output(base_url, entry, slots["output"])
+    return {"blob": blob, "size": size, "prompt_id": pid, "template": tpl}
 
 
 def run_image(base_url: str, image_path: str, *, template_path: str | None = None,

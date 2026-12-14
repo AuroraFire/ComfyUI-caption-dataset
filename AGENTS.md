@@ -53,7 +53,8 @@ ComfyUI-caption-dataset/
 | `translate.py` | 425 | 百度翻译 + 切句 + 磁盘缓存 + 本地引擎批处理入口 | 中：切句影响保存 |
 | `localmt.py` | 330 | 本地翻译引擎生命周期：惰性启动、空闲卸载、显存测量 | 中：子进程管理 + Windows PDH |
 | `openai_client.py` | 221 | OpenAI Chat Completions 兼容客户端：`chat()` 是唯一出口（翻译引擎「API」与重新描述后端「API」共用）+ API Key 存取 | 中：**真实计费**，测试必须整段打桩；见 §5.23 |
-| `comfy_client.py` | 460 | 调用本机 ComfyUI 的 API 格式工作流：模板校验/依赖裁剪/槽位解析/上传/提交/轮询/取图 | 中：**不 import 任何 ComfyUI 模块**；见 §5.24 |
+| `comfy_client.py` | 660 | 调用本机 ComfyUI 的 API 格式工作流：模板校验/依赖裁剪/槽位解析/上传/提交/轮询/取图 | 中：**不 import 任何 ComfyUI 模块**；见 §5.24 |
+| `localedit.py` | 250 | 局部编辑：区域校验、mask/标记图渲染、prompt 组装、区域外合成 | 中：坐标来自前端，校验与合成必须单测；见 §5.24 ⑮ |
 | `localmt_worker.py` | 250 | 子进程：llama.cpp 加载 GGUF，stdin/stdout 行协议 | 中：**协议通道隔离见 §5.10** |
 | `history.py` | 300 | 版本历史存取 + 跨文件改动总览扫描 | 中：uid 语义见 §5.3；`scan_overview` 只读勿建目录 |
 | `difftext.py` | 225 | 行级 + 词级 diff | 中：只此一份实现 |
@@ -71,6 +72,7 @@ ComfyUI-caption-dataset/
 | `editor/app-fav.js` | 449 | 词汇收藏夹（双语释义、两处列表共用渲染） | 低 |
 | `editor/app-history.js` | 474 | 版本历史时间线 + 跨文件改动总览 | 中 |
 | `editor/app-images.js` | 551 | 图片管理（上传/删/改名）、重新描述、资源管理器、目录浏览、定位到列表、审阅标记 | 中 |
+| `editor/app-local-edit.js` | 480 | 局部编辑绘制弹窗：画笔/矩形、区域指令、颜色分配、生成请求 | 中：画布坐标与 mask 语义见 §5.24 ⑮ |
 | `editor/app-env.js` | 191 | 环境检查面板渲染与目录定位（只画，不判定） | 低：状态全由服务端给 |
 | `editor/style.css` | 1795 | 样式 | 中：见 §6 的按钮尺寸陷阱 |
 | `editor/index.html` | 717 | 编辑器结构 | 中：id 被 app-*.js 大量引用 |
@@ -86,7 +88,7 @@ ComfyUI-caption-dataset/
 
 **前端为何拆成多个文件**：原来 `app.js` 5176 行，改一处不知道影响范围。2026-11-28
 按功能块拆开（用一次性脚本按行区间原样切，**逐行比对确认 3770 行有效代码一字未改**）。
-现在 8 个文件（2026-12-11 增加了 `drag-reorder.js`，三处拖拽共用）。
+现在 10 个文件（2026-12-11 增加 `drag-reorder.js`，2026-12-14 增加 `app-local-edit.js`）。
 单文件最大 `app-core.js` 2456 行——基础设施 + 事件绑定 + 启动确实堆在一处，
 要再拆应先把「事件绑定」独立出去。
 
@@ -100,11 +102,11 @@ ComfyUI-caption-dataset/
 
 ```bash
 node tests/check_globals.js     # 同名重复声明 / 加载即报错 / html 顺序不一致
-node tests/test_editor_frontend.js   # 真加载全部 8 个文件跑交互断言
+node tests/test_editor_frontend.js   # 真加载全部 10 个文件跑交互断言
 ```
 
 新增/移动函数后至少跑这两个。**不要再用 `comm -12` 手工比对同名**——它只看得到
-两个文件，8 个文件要 28 组组合。
+两个文件，多文件要组合爆炸，手工比对不可靠。
 
 `editor/vendor/` 是本地化的 Bootstrap，**不要**移到 `js/`（见 §6.1）。
 
@@ -197,7 +199,7 @@ node custom_nodes/ComfyUI-caption-dataset/tests/test_editor_frontend.js
 - `test_nodes.py` 自己生成测试图片，无外部依赖。
 - `tests/audit_captions.py` **不是测试**（没有断言，是诊断工具），`run_all.py` 不收它。
 
-- 前端那套用 `node vm` + DOM 打桩整体加载全部 7 个脚本，不起浏览器、不发请求。
+- 前端那套用 `node vm` + DOM 打桩整体加载全部 10 个脚本，不起浏览器、不发请求。
   它守的是「改坏了立刻能发现」，不是覆盖率。
   加载顺序取自 `tests/script_order.js`（与 `index.html` 由 check_globals 核对），
   所以「core.js 里的函数在浏览器里拿不到」这类错误它也能抓到。
@@ -854,6 +856,34 @@ API 重新描述过完整清洗链，保证三个来源的描述风格一致。
 `RandomNoise`）必须保持一致——`resolve_slots` 按 class_type 找，结构一漂就会
 走到「找不到节点」的报错。想给用户新的处理方式时，先确认它是否只是提示词差异；
 是的话复制模板比新增一套执行逻辑可靠得多。
+
+**⑮ 局部编辑：标记是位置提示，不是硬边界。** Qwen-Image-2.1 的圈/涂抹/mask
+只告诉模型「大概改这里」，官方也说明编辑可能溢出标记区域。所以「区域外严格保留」
+不能只靠标记图，必须两步都做：
+
+1. 区域并集作为 `noise_mask`（模板里的 `SetLatentNoiseMask`）；
+2. 生成后用原图在 mask 外做像素合成（`localedit.composite_result`）。
+
+只做第 1 步仍可能在 mask 边缘出现模型重绘的痕迹；只做第 2 步则模型会整图重画，
+区域外虽然被盖回去，但接缝更明显。两步一起才是当前规格。
+
+**前端只传矢量数据，不传大图。** 区域坐标是原图像素；后端 `localedit.render()`
+用 PIL 画 mask 与彩色标记图。这样请求体小、渲染可单测，也避免 base64 大图
+触发 aiohttp 的请求体上限。标记图与 mask 写在临时目录，请求结束就删；数据集里
+永远不该出现 `marked.png` / `mask.png`。
+
+**局部编辑模板的槽位靠 `_meta.title`。** 三个输入节点标题固定为
+`source` / `marked` / `mask`，`resolve_local_edit_slots()` 按标题找，不按
+「第几个 LoadImage」。同一张图出现两个同类节点时 `resolve_slots` 会拒绝，而
+局部编辑本来就需要两个 `LoadImage`，所以它走独立的解析函数。
+
+**局部编辑固定用内置模板。** 设置里的「自定义模板」只服务去水印/换白底；
+局部编辑的三图槽位与合成步骤是写死的，换一份结构不同的 json 会直接报错。
+要支持自定义局部编辑模板，得先定义一套槽位约定，而不是把路径接进去就行。
+
+**颜色不是随便选的。** 前端从 8 个高饱和色里，按图片实际像素挑出现最少的 4 个，
+避免标记和画面主色混在一起。后端只接受这 8 个颜色名；prompt 里用颜色称呼区域
+（"In the red marked area: ..."），因为 Qwen 的提示词格式不支持坐标。
 
 ---
 

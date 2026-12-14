@@ -19,6 +19,7 @@
 //   app-fav.js         词汇收藏夹
 //   app-history.js     版本历史 + 跨文件改动总览
 //   app-images.js      图片管理 / 重新描述 / 资源管理器 / 目录浏览
+//   app-local-edit.js  工作流加工「局部编辑」的绘制弹窗
 //   app-core.js        基础设施（API/state/toast/撤销/配置/文件列表）+ 事件绑定 + 启动
 //
 // app-core.js 放最后：它含 DOMContentLoaded 启动逻辑，必须等其他文件的
@@ -32,6 +33,7 @@ const SCRIPTS = [
   'app-fav.js',
   'app-history.js',
   'app-images.js',
+  'app-local-edit.js',
   'app-env.js',
   'app-core.js',
 ];

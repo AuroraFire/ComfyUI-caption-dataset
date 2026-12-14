@@ -39,6 +39,7 @@ from . import datasets as ds
 from . import reviewed as rv
 from . import openai_client as oa
 from . import semantic as sem
+from . import localedit as le
 from .nodes import IMAGE_EXTS
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -2437,62 +2438,91 @@ async def api_wash_run(request):
     meta = cc.BUILTIN_WORKFLOWS.get(workflow) or {}
     workflow_label = meta.get("label") or "自定义模板"
 
-    if _recaption_lock.locked():
-        return web.json_response(
-            {"ok": False, "error": "已有一次本地推理在运行（重新描述或工作流加工），请稍候"},
-            status=409)
-
-    # 队列忙在拿锁之前就拒掉。放在锁内/卸载模型之后的话，用户要先等锁、
-    # 再等本地模型卸载（约 1–2 秒，还可能触发 ComfyUI 那边的显存回收），
-    # 最后才被告知"队列忙"——那是白等。
+    # 局部编辑的标记图/mask 只活到本次请求结束；数据集里永远看不到它们。
+    local_tmp = None
     try:
-        if not await asyncio.to_thread(cc.queue_idle, base_url):
-            return web.json_response(
-                {"ok": False, "error": "ComfyUI 正忙（队列里有任务在跑或等待）。\n"
-                                       "为避免排在你自己的生成任务后面干等，这次没有提交。"
-                                       "等画布空闲后再试。"}, status=409)
-    except cc.ComfyError as e:
-        return web.json_response({"ok": False, "error": str(e)}, status=502)
+        rendered = None
+        if workflow == "localedit":
+            local_tmp = tempfile.mkdtemp(prefix="caption_localedit_")
+            try:
+                rendered = await asyncio.to_thread(
+                    le.render, image_path, body.get("regions"), local_tmp)
+            except le.LocalEditError as e:
+                return web.json_response({"ok": False, "error": str(e)}, status=400)
 
-    async with _inference_task_scope("wash"):
-        # 去水印在 ComfyUI 里跑、ToriiGate 在自己的子进程里跑，争的是同一块显卡。
-        # 放进同一把锁是正确语义，也顺带让并发变明确的 409。
-        freed = await _release_localmt_for_recaption()
+        if _recaption_lock.locked():
+            return web.json_response(
+                {"ok": False, "error": "已有一次本地推理在运行（重新描述或工作流加工），请稍候"},
+                status=409)
+
+        # 队列忙在拿锁之前就拒掉。放在锁内/卸载模型之后的话，用户要先等锁、
+        # 再等本地模型卸载（约 1–2 秒，还可能触发 ComfyUI 那边的显存回收），
+        # 最后才被告知"队列忙"——那是白等。
         try:
-            # 阻塞的 httpx 调用全部丢进线程，别占事件循环。
-            # check_queue=False：上面已经查过了，run_image 里不必再查一遍
-            # （多查一次就是多一个 8 秒超时的机会）。
-            result = await asyncio.to_thread(
-                cc.run_image, base_url, image_path,
-                template_path=template, timeout=WASH_TIMEOUT,
-                check_queue=False)
+            if not await asyncio.to_thread(cc.queue_idle, base_url):
+                return web.json_response(
+                    {"ok": False, "error": "ComfyUI 正忙（队列里有任务在跑或等待）。\n"
+                                           "为避免排在你自己的生成任务后面干等，这次没有提交。"
+                                           "等画布空闲后再试。"}, status=409)
         except cc.ComfyError as e:
             return web.json_response({"ok": False, "error": str(e)}, status=502)
-        finally:
-            # 无论成败都请 ComfyUI 释放显存；失败只记日志，不影响结果。
+
+        async with _inference_task_scope("wash"):
+            # 去水印在 ComfyUI 里跑、ToriiGate 在自己的子进程里跑，争的是同一块显卡。
+            # 放进同一把锁是正确语义，也顺带让并发变明确的 409。
+            freed = await _release_localmt_for_recaption()
             try:
-                await asyncio.to_thread(cc.free_cache, base_url)
-            except Exception as e:  # noqa: BLE001
-                print(f"[caption-dataset] 请 ComfyUI 释放显存失败: {e}", file=sys.stderr)
+                # 阻塞的 httpx / PIL 调用全部丢进线程，别占事件循环。
+                # check_queue=False：上面已经查过了，客户端里不必再查一遍
+                # （多查一次就是多一个 8 秒超时的机会）。
+                if workflow == "localedit":
+                    result = await asyncio.to_thread(
+                        cc.run_local_edit, base_url, image_path,
+                        rendered["marked_path"], rendered["mask_path"],
+                        rendered["prompt"], timeout=WASH_TIMEOUT,
+                        check_queue=False)
+                    # 区域外必须来自原图：采样 mask 只是让模型少改别处，
+                    # 真正保证边界的是这一步合成。
+                    blob, size = await asyncio.to_thread(
+                        le.composite_result, result["blob"], image_path,
+                        rendered["mask_image"])
+                    result["blob"] = blob
+                    result["size"] = size
+                else:
+                    result = await asyncio.to_thread(
+                        cc.run_image, base_url, image_path,
+                        template_path=template, timeout=WASH_TIMEOUT,
+                        check_queue=False)
+            except (cc.ComfyError, le.LocalEditError) as e:
+                return web.json_response({"ok": False, "error": str(e)}, status=502)
+            finally:
+                # 无论成败都请 ComfyUI 释放显存；失败只记日志，不影响结果。
+                try:
+                    await asyncio.to_thread(cc.free_cache, base_url)
+                except Exception as e:  # noqa: BLE001
+                    print(f"[caption-dataset] 请 ComfyUI 释放显存失败: {e}", file=sys.stderr)
 
-        token = secrets.token_hex(16)
-        _clear_staging(keep=token)
-        staged = _wash_staging_path(token)
-        with open(staged, "wb") as f:
-            f.write(result["blob"])
+            token = secrets.token_hex(16)
+            _clear_staging(keep=token)
+            staged = _wash_staging_path(token)
+            with open(staged, "wb") as f:
+                f.write(result["blob"])
 
-    return web.json_response({
-        "ok": True,
-        "token": token,
-        "preview_url": f"{ROUTE_PREFIX}/api/wash/preview?token={token}",
-        "orig_size": _wash_image_size(image_path),
-        "new_size": list(result["size"]),
-        "released_localmt": freed,
-        "template": os.path.basename(result["template"]),
-        "workflow": workflow,
-        "workflow_label": workflow_label,
-        "stem": stem,
-    })
+        return web.json_response({
+            "ok": True,
+            "token": token,
+            "preview_url": f"{ROUTE_PREFIX}/api/wash/preview?token={token}",
+            "orig_size": rendered["source_size"] if rendered else _wash_image_size(image_path),
+            "new_size": list(result["size"]),
+            "released_localmt": freed,
+            "template": os.path.basename(result["template"]),
+            "workflow": workflow,
+            "workflow_label": workflow_label,
+            "stem": stem,
+        })
+    finally:
+        if local_tmp:
+            shutil.rmtree(local_tmp, ignore_errors=True)
 
 
 async def api_wash_preview(request):

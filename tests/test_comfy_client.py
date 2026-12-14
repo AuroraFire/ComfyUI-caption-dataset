@@ -191,9 +191,40 @@ try:
     check("API 格式被接受", "1" in t and "9" in t)
     check("内置模板存在且可加载", os.path.isfile(cc.BUILTIN_TEMPLATE)
           and "5" in cc.load_template(None))
-    check("内置注册表含去水印与换白底",
-          set(cc.BUILTIN_WORKFLOWS) == {"wash", "whitebg"},
+    check("内置注册表含去水印 / 换白底 / 局部编辑",
+          set(cc.BUILTIN_WORKFLOWS) == {"wash", "whitebg", "localedit"},
           str(sorted(cc.BUILTIN_WORKFLOWS)))
+    local_tpl = cc.load_template(cc.builtin_path("localedit"))
+    local_slots = cc.resolve_local_edit_slots(local_tpl)
+    check("局部编辑槽位按 title 找到 source/marked/mask",
+          local_slots["source"] == "4" and local_slots["marked"] == "5"
+          and local_slots["mask"] == "6" and local_slots["encoder"] == "7"
+          and local_slots["scale"] == "17",
+          str(local_slots))
+    check("局部编辑画布尺寸按 1024² 面积与 32 对齐",
+          cc.edit_canvas_size(832, 1248) == (832, 1248),
+          str(cc.edit_canvas_size(832, 1248)))
+    check("局部编辑画布保持宽高比",
+          cc.edit_canvas_size(1000, 500) == (1440, 736),
+          str(cc.edit_canvas_size(1000, 500)))
+    check("局部编辑模板有源图缩放与 VAE 编码",
+          "17" in local_tpl and local_tpl["17"]["class_type"] == "ImageScale"
+          and "18" in local_tpl and local_tpl["18"]["class_type"] == "VAEEncode")
+    local_prompt = cc.build_local_edit_prompt(
+        local_tpl, local_slots, "a.png", "b.png", "c.png", "edit this",
+        canvas_size=(640, 384))
+    check("局部编辑注入三张图与提示词",
+          local_prompt["4"]["inputs"]["image"] == "a.png [temp]"
+          and local_prompt["5"]["inputs"]["image"] == "b.png [temp]"
+          and local_prompt["6"]["inputs"]["image"] == "c.png [temp]"
+          and local_prompt["7"]["inputs"]["prompt"] == "edit this",
+          str(local_prompt["7"]["inputs"].get("prompt")))
+    check("局部编辑产物节点换成 PreviewImage",
+          local_prompt[local_slots["output"]]["class_type"] == "PreviewImage")
+    check("局部编辑注入画布尺寸",
+          local_prompt["17"]["inputs"]["width"] == 640
+          and local_prompt["17"]["inputs"]["height"] == 384,
+          str(local_prompt["17"]["inputs"]))
     white_path = cc.builtin_path("whitebg")
     check("白底内置模板存在且可加载",
           os.path.isfile(white_path) and "5" in cc.load_template(white_path))
@@ -203,11 +234,11 @@ try:
           cc.BUILTIN_TEMPLATE == cc.builtin_path(cc.DEFAULT_WORKFLOW))
     check("未知工作流 id 不给路径", cc.builtin_path("bogus") == "")
     catalog = cc.workflow_catalog("")
-    check("目录列两个内置 + 一个不可用的自定义",
-          [it["id"] for it in catalog] == ["wash", "whitebg", "custom"]
-          and catalog[2]["available"] is False, str(catalog))
+    check("目录列三个内置 + 一个不可用的自定义",
+          [it["id"] for it in catalog] == ["wash", "whitebg", "localedit", "custom"]
+          and catalog[3]["available"] is False, str(catalog))
     check("自定义路径填入后目录项可用",
-          cc.workflow_catalog(r"D:\wf\mine.api.json")[2]["available"] is True)
+          cc.workflow_catalog(r"D:\wf\mine.api.json")[3]["available"] is True)
     ui = write_tpl("ui.json", {"nodes": [{"id": 1, "type": "LoadImage"}], "links": []})
     try:
         cc.load_template(ui)

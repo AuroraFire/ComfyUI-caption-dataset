@@ -1257,6 +1257,56 @@
   </div>
 </div>
 
+<!-- 局部编辑：在大图上用画笔/矩形标区域，每个区域一句指令。
+     结果仍走 washModal 预览；这里不碰磁盘、不保存标记图。 -->
+<div class="modal fade" id="localEditModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered modal-xl local-edit-dialog">
+    <div class="modal-content">
+      <div class="modal-header py-2">
+        <h6 class="modal-title">局部编辑</h6>
+        <span class="badge text-bg-secondary ms-2" id="localEditJobLabel">在图上标记要修改的区域</span>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body local-edit-body">
+        <div class="local-edit-main">
+          <div class="local-edit-tools">
+            <div class="btn-group btn-group-sm" role="group" aria-label="局部编辑工具">
+              <button type="button" class="btn btn-outline-secondary active" id="btnLocalBrush">画笔</button>
+              <button type="button" class="btn btn-outline-secondary" id="btnLocalRect">矩形</button>
+            </div>
+            <label class="small text-muted local-edit-brush">
+              笔刷
+              <input type="range" id="localBrushSize" min="4" max="160" value="24">
+            </label>
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="btnLocalUndo">撤销</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="btnLocalClear">清空当前区域</button>
+          </div>
+          <div class="local-edit-canvas-wrap" id="localEditCanvasWrap">
+            <img id="localEditImg" alt="局部编辑原图">
+            <canvas id="localEditCanvas"></canvas>
+          </div>
+        </div>
+        <div class="local-edit-side">
+          <div class="local-edit-side-head">
+            <span>区域</span>
+            <button type="button" class="btn btn-sm btn-outline-secondary"
+                    id="btnLocalAddRegion">+ 添加区域</button>
+          </div>
+          <div id="localEditRegions"></div>
+          <div class="local-edit-tip">
+            标记只作为位置提示；生成后会按原图把区域外合成回去，区域外不变。
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer py-1">
+        <span class="small text-muted me-auto" id="localEditFooterNote"></span>
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">取消</button>
+        <button type="button" class="btn btn-sm btn-primary" id="btnLocalGenerate">生成预览</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script src="/caption-editor/web/vendor/bootstrap.bundle.min.js"></script>
 <!-- 全部是普通 <script>，共享全局作用域（不做 ES module：Electron 里的行为要重验，
      见 AGENTS.md §6.1）。顺序定义在 tests/script_order.js，由 check_globals.js
@@ -1269,6 +1319,7 @@
 <script src="/caption-editor/web/app-fav.js"></script>
 <script src="/caption-editor/web/app-history.js"></script>
 <script src="/caption-editor/web/app-images.js"></script>
+<script src="/caption-editor/web/app-local-edit.js"></script>
 <script src="/caption-editor/web/app-env.js"></script>
 <script src="/caption-editor/web/app-core.js"></script>
 </body>

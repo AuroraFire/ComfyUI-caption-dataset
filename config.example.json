@@ -17,5 +17,5 @@
   "embedding_num_gpu": 0,
   "comfy_base_url": "",
   "comfy_wash_workflow": "wash",
-  "_comfy_comment": "工作流加工：comfy_wash_workflow = wash（去水印）| whitebg（换白底）| custom。comfy_base_url 留空 = 127.0.0.1:8188。选 custom 时必须另有 comfy_wash_template 指向 Export (API) 导出的 json。"
+  "_comfy_comment": "工作流加工：comfy_wash_workflow = wash（去水印）| whitebg（换白底）| localedit（局部编辑）| custom。comfy_base_url 留空 = 127.0.0.1:8188。选 custom 时必须另有 comfy_wash_template 指向 Export (API) 导出的 json；localedit 固定用内置模板。"
 }
