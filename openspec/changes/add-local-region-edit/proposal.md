@@ -39,6 +39,7 @@ Qwen-Image-2.1 支持「圈圈 / 涂抹 / 单独 mask」标记局部区域，官
   `comfy_client.py`（局部编辑模板槽位与三图上传）、`routes.py`（`/wash/run` 分支）、
   `editor/app-local-edit.js`（新增前端弹窗）、`editor/{index.html, style.css,
   app-images.js}`、测试与 openspec。
-- 依赖：局部编辑模板使用 `TextEncodeQwenImage21GH`（孤海工具箱），
-  它提供 `mask` 输入并写入 `noise_mask`；官方 `TextEncodeQwenImage21` 没有 mask 输入。
+- 模板只用核心节点：`TextEncodeQwenImage21` 出条件与参考 latent，
+  `ImageScale + VAEEncode` 把原图编码成源 latent，`SetLatentNoiseMask` 套区域 mask。
+  不依赖第三方编码节点。
 - **改了 `routes.py`，需重启 ComfyUI 才能验证。**

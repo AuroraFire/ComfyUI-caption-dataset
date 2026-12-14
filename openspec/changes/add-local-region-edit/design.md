@@ -1,15 +1,22 @@
 # Design
 
-## 为什么不用官方 `TextEncodeQwenImage21`
+## 官方编码 + 源 latent + noise_mask
 
-官方节点只有 prompt + 参考图，没有 mask 输入。2.1 的圈/涂抹/mask 是**位置提示**，
-不是硬边界；官方也说明编辑可能溢出标记区域。要满足「区域外严格保留」，需要：
+官方 `TextEncodeQwenImage21` 只有 prompt + 参考图，没有 mask 输入。2.1 的
+圈/涂抹/mask 是**位置提示**，不是硬边界；官方也说明编辑可能溢出标记区域。
+要满足「区域外严格保留」，需要：
 
 1. 把区域并集作为 `noise_mask` 传给采样器；
 2. 生成后用原图在 mask 外做像素合成。
 
-孤海工具箱的 `TextEncodeQwenImage21GH` 接受 `mask`，内部把 mask 缩放、膨胀、
-羽化后写进 latent 的 `noise_mask`，正好覆盖第 1 步。模板用它替代官方编码节点。
+模板用核心节点完成第 1 步：
+
+- `ImageScale` 把原图缩到与官方编码一致的画布（约 1024²、32 对齐）
+- `VAEEncode` 把缩放后的原图编码成**源 latent**（不能从空 latent 开始编辑）
+- `SetLatentNoiseMask` 把区域 mask 套到源 latent 上
+- `SamplerCustomAdvanced` 以这个 latent 为画布
+
+只依赖 ComfyUI 核心节点，不引入第三方编码节点。
 
 ## 三张输入图
 
@@ -31,7 +38,7 @@
 
 ## 采样尺寸与合成
 
-`latent_width/height` 由后端按原图宽高比、约 1024² 面积、32 对齐算好后注入 GH 节点。
+`ImageScale` 的 width/height 由后端按原图宽高比、约 1024² 面积、32 对齐算好后注入。
 模型输出尺寸可能与原图不同；合成前把输出缩放到原图尺寸，再用羽化后的 mask
 `Image.composite(out, src, mask)`。区域外来自原图，因此严格保留。
 
