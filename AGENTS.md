@@ -65,7 +65,7 @@ ComfyUI-caption-dataset/
 | `datasets.py` | 图片增删改名 + `index.tsv` 同步 | **高**：会搬动用户文件；见 §5.19 |
 | `reviewed.py` | 人工审阅标记存取（`.caption_reviewed.json`） | 低：新文件，不碰字幕与图片；见 §5.22 |
 | `envcheck.py` | 环境检查：模型文件、模板、配置启用与运行状态的**只读**报告 | 低：只 stat + 读 4 字节 + 解析 JSON + 读运行快照；见 §5.25 |
-| `editor/core.js` | **纯逻辑**：切句/拼接、tag 切分、词区间、替换、查找匹配、路径压缩、收藏键、设置改动判据、重排纯函数（`moveInArray`/`reorderSentences`/`reorderStemPlan`） | 低：无 DOM、不读 state |
+| `editor/core.js` | **纯逻辑**：切句/拼接、tag 切分、词区间、替换、查找匹配、路径压缩、收藏键、设置改动判据、重排纯函数（`moveInArray`/`reorderSentences`） | 低：无 DOM、不读 state |
 | `editor/drag-reorder.js` | **拖拽内核**：pointer 阈值、插入指示、边缘滚动、点击抑制。三处拖拽（tag chip / 整句 / 左栏列表）共用 | 中：见 §5.28 |
 | `editor/splitter.js` | **三栏分隔条**：拖动 / 键盘调整左右栏宽、双击复位、localStorage 记忆 | 低：只碰 DOM 与 localStorage；见 §5.29 |
 | `editor/app-core.js` | 基础设施（`API`/`state`/`toast`/撤销/配置/文件列表/选文件）+ **事件绑定** + **启动** | 高：所有功能都挂在它上面 |
@@ -1222,9 +1222,8 @@ state.undoStack = state.undoStack.filter((s) => s.kind === 'delete');
 **⑨ 编号沿用现有号段，不从 1 重排。** 「只换顺序」不该顺手改命名风格。号段 =
 这些 stem 现有的号码集合（升序），前缀取多数派，补零宽度取数字段中位。
 所以删过图的（现存 1、3、4…）拖动后还是这些号，不会凭空补 2。无数字后缀的
-条目（`reference`）不参与换号。前后端各有一份实现（`plan_reorder` /
-`reorderStemPlan`），**改一处必须改另一处**；不同步时表现只是「预览与结果不一致」，
-不会写坏文件。
+条目（`reference`）不参与换号。实现只有后端一份（`datasets.plan_reorder`），
+前端预览现取 `/images/rename-plan`；旧的前端孪生 `reorderStemPlan` 已删除（无调用方且已漂移）。
 
 **⑩ 搜索/审阅筛选/批量勾选时禁止拖左栏。** 可见集合只是全体的一部分，而换号
 是对整个数据集做的——拖一个子集再重排，用户看到的顺序和实际写入的编号对不上。

@@ -1,6 +1,6 @@
 """Verify the global favorites store without a live ComfyUI server.
 
-    .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_favorites.py
+    .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_favorites.py
 """
 
 import importlib.util

@@ -1,6 +1,6 @@
 """Verify recaption.py's pure helpers without loading llama_cpp or torch.
 
-    .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_recaption.py
+    .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_recaption.py
 """
 
 import importlib.util

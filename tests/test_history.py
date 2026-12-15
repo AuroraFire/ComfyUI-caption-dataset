@@ -9,7 +9,7 @@ directly. The point is to pin down the semantics that the UI depends on:
   * a `.bak` shows up as the oldest node;
   * the diff pairs a one-line edit into a single "replace" row with word-level marks.
 
-    .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_history.py
+    .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_history.py
 """
 
 import importlib.util

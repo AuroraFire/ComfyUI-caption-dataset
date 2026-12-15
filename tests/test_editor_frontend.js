@@ -1,16 +1,16 @@
 /* 散文字幕编辑器 —— 前端纯逻辑回归测试
  *
- * editor/app.js 是浏览器脚本，没有模块导出，但里面大部分逻辑（词干归一、
+ * editor/*.js 是浏览器脚本，没有模块导出，但里面大部分逻辑（词干归一、
  * 搜索过滤、路径压缩、凭据校验）其实是纯函数，不需要真浏览器就能验证。
  *
- * 做法：用 node 的 vm 建一个沙箱，只把 document/window 打桩，然后把 app.js
- * 整个跑一遍。顶层只有两个 addEventListener（click / DOMContentLoaded），
- * 而测试从不派发事件，所以初始化流程不会真的启动、也不会发请求。
+ * 做法：用 node 的 vm 建一个沙箱，只把 document/window 打桩，然后按
+ * tests/script_order.js 的顺序把 editor/ 下全部脚本跑一遍。顶层只注册
+ * 监听器，测试从不派发 DOMContentLoaded，所以初始化流程不会真的启动、也不会发请求。
  *
  * 跑法（在插件根目录）：
- *     node test_editor_frontend.js
+ *     node tests/test_editor_frontend.js
  *
- * 这里守的是"改坏了立刻能发现"，不是覆盖率。改动 app.js 后跑一遍即可。
+ * 这里守的是"改坏了立刻能发现"，不是覆盖率。改动 editor/*.js 后跑一遍即可。
  */
 
 'use strict';
@@ -179,7 +179,7 @@ const sandbox = {
   location: { search: '', pathname: '/', href: '/', reload() {} },
   history: { length: 1, back() {}, pushState() {} },
   navigator: { clipboard: { writeText: async () => {} }, userAgent: 'node' },
-  // refreshDot 用 CSS.escape 拼选择器（app.js:167）。浏览器原生提供，测试沙箱补个等价实现。
+  // refreshDot 用 CSS.escape 拼选择器（app-core.js）。浏览器原生提供，测试沙箱补个等价实现。
   CSS: { escape: (s) => String(s) },
   fetch: async () => { throw new Error('测试期间不应发起请求'); },
   setTimeout: (fn) => { if (typeof fn === 'function') { /* 不执行，避免异步副作用 */ } return 0; },
@@ -206,8 +206,8 @@ const sandbox = {
 
 vm.createContext(sandbox);
 
-// 顺序必须和 index.html 一致：core.js 先，app.js 后。两者共享同一个沙箱，
-// 所以 app.js 调 core.js 的函数是走全局查找——和浏览器里完全一样的行为。
+// 顺序必须和 index.html 一致（见 script_order.js）。所有脚本共享同一个沙箱，
+// 跨文件函数调用走全局查找——和浏览器里完全一样的行为。
 // 顺序来自 tests/script_order.js（check_globals.js 也用它），
 // 三处（index.html / 本文件 / check_globals）不再各抄一份。
 const { SCRIPTS: SCRIPT_FILES } = require('./script_order');
@@ -353,7 +353,7 @@ const presentBadge = badgeOf({ has_caption: true });
 check('有字幕时不返回徽标', presentBadge === null, JSON.stringify(presentBadge));
 
 console.log('\n8. 回归：空列表提示不得解析 HTML');
-// 曾经写成 innerHTML 插值，搜索词里的标签会被当 HTML 解析。见 app.js renderFileList。
+// 曾经写成 innerHTML 插值，搜索词里的标签会被当 HTML 解析。见 app-core.js renderFileList。
 const XSS = '<img src=x onerror=alert(1)>';
 innerHTMLLog.length = 0;
 // items 必须非空：空了会走「目录里没有图片」分支，测不到带搜索词的那条路径
@@ -843,11 +843,9 @@ setImmediate(() => {
   check('同位置不动', JSON.stringify(moveTag(base, 1, 1)) === JSON.stringify(base),
     JSON.stringify(moveTag(base, 1, 1)));
 
-  console.log('\n16b. 拖拽排序：moveInArray / reorderSentences / reorderStemPlan');
+  console.log('\n16b. 拖拽排序：moveInArray / reorderSentences');
   const moveInArray = get('moveInArray');
   const reorderSentences = get('reorderSentences');
-  const reorderStemPlan = get('reorderStemPlan');
-  const stemNumberParts = get('stemNumberParts');
 
   check('moveInArray 插到最前',
     JSON.stringify(moveInArray(base, 3, 0)) === JSON.stringify(['d', 'a', 'b', 'c']),
@@ -875,42 +873,6 @@ setImmediate(() => {
   check('整句重排：末位永远无分隔',
     r4.seps[2] === '' && joinSentences(r4.sentences, r4.seps) === 'B\n\nC\n\nA',
     JSON.stringify(joinSentences(r4.sentences, r4.seps)));
-
-  check('stemNumberParts 裸数字',
-    JSON.stringify(stemNumberParts('0008'))
-      === JSON.stringify({ prefix: '', digits: '0008', number: 8 }),
-    JSON.stringify(stemNumberParts('0008')));
-  check('stemNumberParts 带前缀',
-    JSON.stringify(stemNumberParts('cat_0012'))
-      === JSON.stringify({ prefix: 'cat_', digits: '0012', number: 12 }),
-    JSON.stringify(stemNumberParts('cat_0012')));
-  check('stemNumberParts 无数字为 null', stemNumberParts('reference') === null,
-    String(stemNumberParts('reference')));
-
-  const planA = reorderStemPlan(['0001', '0002', '0003'], ['0003', '0001', '0002']);
-  check('顺序重编号：换序不换号',
-    JSON.stringify(planA.map((p) => p.new_stem)) === JSON.stringify(['0001', '0002', '0003']),
-    JSON.stringify(planA.map((p) => [p.old_stem, p.new_stem])));
-  check('顺序重编号：首条是拖动项', planA[0].old_stem === '0003', JSON.stringify(planA[0]));
-
-  // 沿用既有号段：删过图（现存 1、3）也不凭空补 2
-  const planB = reorderStemPlan(['0001', '0003'], ['0003', '0001']);
-  check('顺序重编号：沿用既有号段',
-    JSON.stringify(planB.map((p) => p.new_stem).sort()) === JSON.stringify(['0001', '0003']),
-    JSON.stringify(planB.map((p) => p.new_stem)));
-
-  const planC = reorderStemPlan(['cat_0001', 'cat_0002'], ['cat_0002', 'cat_0001']);
-  check('顺序重编号：保留前缀与宽度',
-    JSON.stringify(planC.map((p) => p.new_stem)) === JSON.stringify(['cat_0001', 'cat_0002']),
-    JSON.stringify(planC.map((p) => p.new_stem)));
-
-  const planD = reorderStemPlan(['0001', 'reference'], ['reference', '0001']);
-  const byOldD = Object.fromEntries(planD.map((p) => [p.old_stem, p.new_stem]));
-  check('顺序重编号：无编号条目保持原名', byOldD.reference === 'reference', JSON.stringify(byOldD));
-
-  const planE = reorderStemPlan(['a', 'b'], ['b', 'a']);
-  check('顺序重编号：全无数字时全部不变',
-    planE.every((p) => p.old_stem === p.new_stem), JSON.stringify(planE));
 
   console.log('\n16c. 三栏分隔条：宽度夹紧与持久化');
   const clampPaneWidth = get('clampPaneWidth');

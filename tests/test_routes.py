@@ -4,7 +4,7 @@ Route registration needs ComfyUI's aiohttp app, but everything that decides whet
 request is safe — path containment, listing, caption read/write — is plain Python and can
 be exercised directly with fake requests.
 
-    .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_routes.py
+    .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_routes.py
 """
 
 import asyncio

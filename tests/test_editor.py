@@ -3,7 +3,7 @@
 ComfyUI's routes need the live server, but sentence splitting, cache behaviour and the
 Baidu signature are plain Python and can be verified here. Run with the ComfyUI venv:
 
-    .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/test_editor.py
+    .venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_editor.py
 """
 
 import hashlib
