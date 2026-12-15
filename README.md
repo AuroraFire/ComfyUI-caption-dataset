@@ -512,54 +512,16 @@ GET /caption-editor/api/history/overview?root=<dir>   body: {unsaved: ["001", ..
 
 ## 测试
 
-```bash
-# 用 ComfyUI 的 venv
-.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_editor.py
-.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_routes.py
-.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_tagdict.py
-.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_history.py
-.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_favorites.py
-.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_nodes.py
-.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_recaption.py
-.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/test_localmt.py
+一条命令跑齐（自动发现 `tests/test_*.py`、前端测试与全局符号检查）：
 
-# 前端纯逻辑（node vm + DOM 打桩，不起 ComfyUI、不用真浏览器）
-node custom_nodes/ComfyUI-caption-dataset/tests/test_editor_frontend.js
+```bash
+# 在 ComfyUI 根目录；用 ComfyUI 的 venv
+.venv/Scripts/python.exe -I custom_nodes/ComfyUI-caption-dataset/tests/run_all.py
+# 不依赖 torch 的：系统 Python 也能跑（CI 用）
+python custom_nodes/ComfyUI-caption-dataset/tests/run_all.py --fast
 ```
 
-其中 editor / tagdict / history / favorites / recaption / localmt / openai_client
-这 7 套不依赖 torch，系统 Python 加 `pip install pillow httpx` 就能跑，适合在 CI 上用。
-
-`test_editor.py` 覆盖切句、**分隔符保真**、缓存、百度签名、HTTP 错误路径、缓存管理；
-`test_routes.py` 覆盖路径越界防护、字幕读写、`seps` 往返、`.bak` 语义与还原、
-译文管理接口、导出格式、以文搜图、`/reveal` 路径白名单、**版本历史三接口**、
-**收藏夹接口与中文补全**；
-`test_tagdict.py` 覆盖词库加载、前缀搜索、中文搜索、别名解析、中文覆盖率、边界；
-`test_history.py` 覆盖历史写入去重、容量裁剪、stem 越界防护、`.bak` 视图、
-行级/词级 diff、CRLF 归一；
-`test_favorites.py` 覆盖收藏去重、首次文本保留、中文释义（含老数据补全不覆盖已有）、
-使用排序、删除、损坏文件降级；
-`test_nodes.py` 覆盖断点续跑取批、整文件覆写不追加、全部完成时的短路、字幕目录缺省；
-`test_recaption.py` 覆盖提示词覆盖回退、泄露名改写、清洗链与 caption-clean 逐字一致；
-`test_localmt.py` 覆盖模型缺失报错、假 worker 的生命周期协议、空闲/崩溃自愈、
-两引擎共用缓存；
-`test_openai_client.py` 起本地假 HTTP 服务，覆盖 Chat Completions 协议路径、
-各类状态码的可读说明、错误文本不含 Key、超时/连不上、API Key 存取；
-`test_routes.py` / `test_recaption.py` 另有 API 引擎与 API 重新描述后端各一节（全部打桩，不发真实请求）；
-`test_editor_frontend.js` 覆盖词干归一、搜索过滤、状态灯、XSS 回归、`joinSentences`、
-跨句选词清理、收藏列表的中文显示与中文搜索、独立收藏夹面板、
-Tag 切分与拼回（含转义括号）、tag 模式自动识别、tag 重排边界。
-
-前端代码分两个文件，测试按 `index.html` 的同样顺序加载，共享一个沙箱：
-
-| 文件 | 内容 | 特点 |
-|---|---|---|
-| `editor/core.js` | 切句/拼接、词区间、替换、路径压缩、收藏键 | 纯函数：无 DOM、不读 `state`、不异步 |
-| `editor/app.js` | 其余全部前端逻辑 | 状态、渲染、事件、网络 |
-
-Python 各套用假 client，不联网、不消耗百度额度；`test_tagdict.py` 只读本地 CSV。
-
-`test_nodes.py` 现在自己生成测试图片，不再依赖任何本机目录。
+在 ComfyUI 根目录执行。测试清单不维护在这里——`tests/run_all.py` 自动发现；各套覆盖范围看各自文件头部的 docstring（`tests/test_*.py`、`tests/test_editor_frontend.js`）。前端脚本一律走 `tests/script_order.js` 声明的加载顺序，共享一个 `node:vm` 沙箱。详细约定见 [AGENTS.md](AGENTS.md) §4。
 
 ## 目录结构
 
@@ -577,7 +539,7 @@ ComfyUI-caption-dataset/
 ├── editor/              # 编辑器网页（含本地化的 Bootstrap）
 ├── js/                  # 画布扩展（WEB_DIRECTORY）
 ├── data/                # 只读词库 CSV
-├── tests/               # 9 套测试
+├── tests/               # 测试（run_all.py 自动发现）
 ├── runtime/             # 运行时状态，不入库（见下）
 ├── docs/                # 设计与发布文档
 ├── openspec/            # 行为规格
@@ -598,7 +560,7 @@ ComfyUI-caption-dataset/
 这个项目的代码和文档主要由 AI 编程助手生成，我负责提需求、审查、测试和
 最终决策。如实写在这里，因为：
 
-- **每一样都跑过测试。** 9 套测试约 3700 行，覆盖切句、分隔符保真、路径安全、
+- **每一样都跑过测试。** 测试由 `tests/run_all.py` 统一发现，覆盖切句、分隔符保真、路径安全、
   版本历史、前端纯逻辑。`AGENTS.md` 记录了每个踩过的坑和为什么那样修。
 - **边界是写明的。** `AGENTS.md` 第 9 节列了所有还没做的事，没有假装做完了。
 - **有人回应。** 我不能保证一次写对，但能保证 issue 有人看。

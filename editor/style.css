@@ -1178,6 +1178,113 @@ textarea.zh-hit {
 }
 
 /* ================================================================== */
+/* 三栏分隔条（splitter / sash）                                       */
+/*                                                                     */
+/* ≥992px 时用 CSS Grid 替代 Bootstrap 栅格，左右两条分隔条可拖动。     */
+/* 默认列宽沿用原来的 col-lg / col-xl 比例；用户拖过之后由 splitter.js */
+/* 用行内 CSS 变量覆盖，并把比例记进 localStorage。                     */
+/* <992px 保持原来的堆叠布局，分隔条 display:none。                     */
+/* ================================================================== */
+
+.pane-splitter {
+  display: none;
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+  border-radius: 4px;
+  outline: none;
+}
+
+/* 2px 竖线是分隔本体；::after 的短竖条是抓握提示。 */
+.pane-splitter::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 2px;
+  background: var(--ce-border-strong);
+  opacity: .45;
+  transition: background-color .12s ease, opacity .12s ease, width .12s ease;
+}
+
+.pane-splitter::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 6px;
+  height: 40px;
+  transform: translate(-50%, -50%);
+  border-radius: 3px;
+  background: var(--ce-border-strong);
+  opacity: .55;
+  transition: background-color .12s ease, opacity .12s ease;
+}
+
+.pane-splitter:hover::before,
+.pane-splitter:focus-visible::before,
+.pane-splitter.dragging::before {
+  width: 3px;
+  background: #0d6efd;
+  opacity: 1;
+}
+
+.pane-splitter:hover::after,
+.pane-splitter:focus-visible::after,
+.pane-splitter.dragging::after {
+  background: #0d6efd;
+  opacity: 1;
+}
+
+body.ce-pane-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+@media (min-width: 992px) {
+  #mainRow {
+    --ce-left-w: 16.6667%;
+    --ce-image-w: 25%;
+    --ce-splitter-w: 12px;
+    display: grid;
+    grid-template-columns:
+      var(--ce-left-w) var(--ce-splitter-w)
+      var(--ce-image-w) var(--ce-splitter-w)
+      minmax(0, 1fr);
+    column-gap: .25rem;
+    /* 关掉 Bootstrap 的 gutter：间距改由 grid column-gap 提供，
+       否则列的内边距会和分隔条叠在一起。 */
+    --bs-gutter-x: 0;
+    --bs-gutter-y: 0;
+    margin-left: 0;
+    margin-right: 0;
+  }
+
+  #mainRow > .pane-col,
+  #mainRow > .pane-splitter {
+    width: auto;
+    max-width: none;
+    padding-left: 0;
+    padding-right: 0;
+    min-width: 0;
+  }
+
+  #mainRow > .pane-splitter {
+    display: block;
+  }
+}
+
+/* ≥1200px 的默认图片栏比例沿用 col-xl-4。用户拖过后的行内变量优先级更高。 */
+@media (min-width: 1200px) {
+  #mainRow {
+    --ce-image-w: 33.3333%;
+  }
+}
+
+/* ================================================================== */
 /* 响应式                                                              */
 /*                                                                     */
 /* 断点跟随 index.html 的 col-lg / col-xl：                             */

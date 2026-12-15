@@ -45,42 +45,46 @@ ComfyUI-caption-dataset/
 风险是弄坏用户已装好的凭据与缓存。分层用「tests / runtime / docs 三类分出去」
 已经足够，剩下的实现模块留在包根是有意的取舍。
 
-| 文件 | 行数 | 职责 | 改动风险 |
-|---|---|---|---|
-| `nodes.py` | 305 | 三个节点 | 低，但改了要跑 `test_nodes.py`（自己生成测试图，无外部依赖） |
-| `routes.py` | 2240 | 全部 HTTP 接口 + 缩略图缓存清理 | **高**：所有路径安全都在这里 |
-| `recaption.py` | 534 | 子进程：ToriiGate 重新描述单张图 + CaptionClean 清洗链 + 提示词覆盖 | 中：唯一新推理代码，改提示词/清洗要同步测试 |
-| `translate.py` | 425 | 百度翻译 + 切句 + 磁盘缓存 + 本地引擎批处理入口 | 中：切句影响保存 |
-| `localmt.py` | 330 | 本地翻译引擎生命周期：惰性启动、空闲卸载、显存测量 | 中：子进程管理 + Windows PDH |
-| `openai_client.py` | 221 | OpenAI Chat Completions 兼容客户端：`chat()` 是唯一出口（翻译引擎「API」与重新描述后端「API」共用）+ API Key 存取 | 中：**真实计费**，测试必须整段打桩；见 §5.23 |
-| `comfy_client.py` | 660 | 调用本机 ComfyUI 的 API 格式工作流：模板校验/依赖裁剪/槽位解析/上传/提交/轮询/取图 | 中：**不 import 任何 ComfyUI 模块**；见 §5.24 |
-| `localedit.py` | 250 | 局部编辑：区域校验、mask/标记图渲染、prompt 组装、区域外合成 | 中：坐标来自前端，校验与合成必须单测；见 §5.24 ⑮ |
-| `localmt_worker.py` | 250 | 子进程：llama.cpp 加载 GGUF，stdin/stdout 行协议 | 中：**协议通道隔离见 §5.10** |
-| `history.py` | 300 | 版本历史存取 + 跨文件改动总览扫描 | 中：uid 语义见 §5.3；`scan_overview` 只读勿建目录 |
-| `difftext.py` | 225 | 行级 + 词级 diff | 中：只此一份实现 |
-| `tagdict.py` | 182 | Danbooru 词库 | 低 |
-| `semantic.py` | 493 | 语义检索：Ollama 嵌入 + 增量向量索引 + 后台构建 + 混合检索 | 中：可选增强，**语料必须含中文**；见 §5.26 |
-| `favorites.py` | 219 | 跨数据集收藏夹存取（含中文释义） | 低：文本快照，不碰数据集路径 |
-| `datasets.py` | 1074 | 图片增删改名 + `index.tsv` 同步 | **高**：会搬动用户文件；见 §5.19 |
-| `reviewed.py` | 105 | 人工审阅标记存取（`.caption_reviewed.json`） | 低：新文件，不碰字幕与图片；见 §5.22 |
-| `envcheck.py` | 190 | 环境检查：模型文件、模板、配置启用与运行状态的**只读**报告 | 低：只 stat + 读 4 字节 + 解析 JSON + 读运行快照；见 §5.25 |
-| `editor/core.js` | 713 | **纯逻辑**：切句/拼接、tag 切分、词区间、替换、查找匹配、路径压缩、收藏键、设置改动判据、重排纯函数（`moveInArray`/`reorderSentences`/`reorderStemPlan`） | 低：无 DOM、不读 state |
-| `editor/drag-reorder.js` | 193 | **拖拽内核**：pointer 阈值、插入指示、边缘滚动、点击抑制。三处拖拽（tag chip / 整句 / 左栏列表）共用 | 中：见 §5.28 |
-| `editor/app-core.js` | 2456 | 基础设施（`API`/`state`/`toast`/撤销/配置/文件列表/选文件）+ **事件绑定** + **启动** | 高：所有功能都挂在它上面 |
-| `editor/app-editor.js` | 1426 | 逐句编辑：渲染、悬浮放大镜、选词、替换弹窗、原文模式、翻译、保存、查找替换 | 高 |
-| `editor/app-tag.js` | 673 | Tag 审阅模式（tag 分块渲染 / 词库释义 / 权重浮条） | 中 |
-| `editor/app-fav.js` | 449 | 词汇收藏夹（双语释义、两处列表共用渲染） | 低 |
-| `editor/app-history.js` | 474 | 版本历史时间线 + 跨文件改动总览 | 中 |
-| `editor/app-images.js` | 551 | 图片管理（上传/删/改名）、重新描述、资源管理器、目录浏览、定位到列表、审阅标记 | 中 |
-| `editor/app-local-edit.js` | 480 | 局部编辑绘制弹窗：画笔/矩形、区域指令、颜色分配、生成请求 | 中：画布坐标与 mask 语义见 §5.24 ⑮ |
-| `editor/app-env.js` | 191 | 环境检查面板渲染与目录定位（只画，不判定） | 低：状态全由服务端给 |
-| `editor/style.css` | 1795 | 样式 | 中：见 §6 的按钮尺寸陷阱 |
-| `editor/index.html` | 717 | 编辑器结构 | 中：id 被 app-*.js 大量引用 |
-| `editor/manage.js` | 483 | 译文管理页 | 低 |
-| `js/caption_editor_hotkey.js` | — | 画布扩展，**只做导航** | 低 |
-| `tests/run_all.py` | 145 | 跑齐全部测试（自动发现，`--fast` 跳过需要 torch 的） | 低 |
-| `tests/check_globals.js` | 215 | 跨文件全局符号检查（vm 真跑，抓重复声明 / 加载即报错 / html 顺序） | 低 |
-| `tests/script_order.js` | 40 | **加载顺序的单一真相源**（index.html 与两个 js 测试都对齐它） | 低 |
+| 文件 | 职责 | 改动风险 |
+|---|---|---|
+| `nodes.py` | 三个节点 | 低，但改了要跑 `test_nodes.py`（自己生成测试图，无外部依赖） |
+| `routes.py` | 全部 HTTP 接口 + 缩略图缓存清理 | **高**：路由与 HTTP 适配；路径包含委托 `captionstore.contained_path` |
+| `recaption.py` | 子进程：ToriiGate 重新描述单张图 + CaptionClean 清洗链 + 提示词覆盖 | 中：唯一新推理代码，改提示词/清洗要同步测试 |
+| `translate.py` | 百度翻译 + 切句 + 磁盘缓存 + 本地引擎批处理入口 | 中：切句影响保存 |
+| `localmt.py` | 本地翻译引擎生命周期：惰性启动、空闲卸载、显存测量 | 中：子进程管理 + Windows PDH |
+| `openai_client.py` | OpenAI Chat Completions 兼容客户端：`chat()` 是唯一出口（翻译引擎「API」与重新描述后端「API」共用）+ API Key 存取 | 中：**真实计费**，测试必须整段打桩；见 §5.23 |
+| `comfy_client.py` | 调用本机 ComfyUI 的 API 格式工作流：模板校验/依赖裁剪/槽位解析/上传/提交/轮询/取图 | 中：**不 import 任何 ComfyUI 模块**；见 §5.24 |
+| `localedit.py` | 局部编辑：区域校验、mask/标记图渲染、prompt 组装、区域外合成 | 中：坐标来自前端，校验与合成必须单测；见 §5.24 ⑮ |
+| `localmt_worker.py` | 子进程：llama.cpp 加载 GGUF，stdin/stdout 行协议 | 中：**协议通道隔离见 §5.10** |
+| `history.py` | 版本历史存取 + 跨文件改动总览扫描 | 中：uid 语义见 §5.3；`scan_overview` 只读勿建目录 |
+| `captionstore.py` | 单字幕存储：路径包含校验、读取、保存（备份+原子写+历史）、信封（切句+译文） | 中：四条写路径共用，领域异常映射在 routes；见 §5.30 |
+| `difftext.py` | 行级 + 词级 diff | 中：只此一份实现 |
+| `tagdict.py` | Danbooru 词库 | 低 |
+| `semantic.py` | 语义检索：Ollama 嵌入 + 增量向量索引 + 后台构建 + 混合检索 | 中：可选增强，**语料必须含中文**；见 §5.26 |
+| `favorites.py` | 跨数据集收藏夹存取（含中文释义） | 低：文本快照，不碰数据集路径 |
+| `datasets.py` | 图片增删改名 + `index.tsv` 同步 | **高**：会搬动用户文件；见 §5.19 |
+| `reviewed.py` | 人工审阅标记存取（`.caption_reviewed.json`） | 低：新文件，不碰字幕与图片；见 §5.22 |
+| `envcheck.py` | 环境检查：模型文件、模板、配置启用与运行状态的**只读**报告 | 低：只 stat + 读 4 字节 + 解析 JSON + 读运行快照；见 §5.25 |
+| `editor/core.js` | **纯逻辑**：切句/拼接、tag 切分、词区间、替换、查找匹配、路径压缩、收藏键、设置改动判据、重排纯函数（`moveInArray`/`reorderSentences`/`reorderStemPlan`） | 低：无 DOM、不读 state |
+| `editor/drag-reorder.js` | **拖拽内核**：pointer 阈值、插入指示、边缘滚动、点击抑制。三处拖拽（tag chip / 整句 / 左栏列表）共用 | 中：见 §5.28 |
+| `editor/splitter.js` | **三栏分隔条**：拖动 / 键盘调整左右栏宽、双击复位、localStorage 记忆 | 低：只碰 DOM 与 localStorage；见 §5.29 |
+| `editor/app-core.js` | 基础设施（`API`/`state`/`toast`/撤销/配置/文件列表/选文件）+ **事件绑定** + **启动** | 高：所有功能都挂在它上面 |
+| `editor/app-editor.js` | 逐句编辑：渲染、悬浮放大镜、选词、替换弹窗、原文模式、翻译、保存、查找替换 | 高 |
+| `editor/app-tag.js` | Tag 审阅模式（tag 分块渲染 / 词库释义 / 权重浮条） | 中 |
+| `editor/app-fav.js` | 词汇收藏夹（双语释义、两处列表共用渲染） | 低 |
+| `editor/app-history.js` | 版本历史时间线 + 跨文件改动总览 | 中 |
+| `editor/app-images.js` | 图片管理（上传/删/改名）、重新描述、资源管理器、目录浏览、定位到列表、审阅标记 | 中 |
+| `editor/app-local-edit.js` | 局部编辑绘制弹窗：画笔/矩形、区域指令、颜色分配、生成请求 | 中：画布坐标与 mask 语义见 §5.24 ⑮ |
+| `editor/app-env.js` | 环境检查面板渲染与目录定位（只画，不判定） | 低：状态全由服务端给 |
+| `editor/style.css` | 样式 | 中：见 §6 的按钮尺寸陷阱 |
+| `editor/index.html` | 编辑器结构 | 中：id 被 app-*.js 大量引用 |
+| `editor/manage.js` | 译文管理页 | 低 |
+| `js/caption_editor_hotkey.js` | 画布扩展，**只做导航** | 低 |
+| `tests/run_all.py` | 跑齐全部测试（自动发现，`--fast` 跳过需要 torch 的） | 低 |
+| `tests/check_globals.js` | 跨文件全局符号检查（vm 真跑，抓重复声明 / 加载即报错 / html 顺序） | 低 |
+| `tests/script_order.js` | **加载顺序的单一真相源**（index.html 与两个 js 测试都对齐它） | 低 |
+
+行数用 `wc -l` 现查，别在表里维护——这份表已经和实际行数漂移过。
 
 **`core.js` 与其余文件的分界**：`core.js` 只放**不碰 DOM、不读 `state`、不异步**的纯函数。
 给定入参就返回结果，同样入参永远同样返回。`joinSentences` 因为原本有读 `state` 的默认参数，
@@ -88,13 +92,13 @@ ComfyUI-caption-dataset/
 
 **前端为何拆成多个文件**：原来 `app.js` 5176 行，改一处不知道影响范围。2026-11-28
 按功能块拆开（用一次性脚本按行区间原样切，**逐行比对确认 3770 行有效代码一字未改**）。
-现在 10 个文件（2026-12-11 增加 `drag-reorder.js`，2026-12-14 增加 `app-local-edit.js`）。
-单文件最大 `app-core.js` 2456 行——基础设施 + 事件绑定 + 启动确实堆在一处，
+脚本数量以 `tests/script_order.js` 为准。
+单文件最大 `app-core.js`——基础设施 + 事件绑定 + 启动确实堆在一处，
 要再拆应先把「事件绑定」独立出去。
 
 **加载顺序是硬约束**（`tests/script_order.js` 定义，`index.html` 与它由
 `check_globals.js` 核对）：全部是普通 `<script>`，共享全局作用域。
-`core.js` 最前（纯函数），`drag-reorder.js` 紧跟其后（只碰 DOM、不读 state），
+`core.js` 最前（纯函数），`drag-reorder.js`、`splitter.js` 紧跟其后（只碰 DOM、不读 state），
 `app-core.js` 最后（含 `DOMContentLoaded` 启动）。
 
 **跨文件函数调用是隐式的**：函数声明挂在全局对象上，写错名字或漏搬只有运行时才
@@ -102,7 +106,7 @@ ComfyUI-caption-dataset/
 
 ```bash
 node tests/check_globals.js     # 同名重复声明 / 加载即报错 / html 顺序不一致
-node tests/test_editor_frontend.js   # 真加载全部 10 个文件跑交互断言
+node tests/test_editor_frontend.js   # 真加载全部脚本跑交互断言
 ```
 
 新增/移动函数后至少跑这两个。**不要再用 `comm -12` 手工比对同名**——它只看得到
@@ -129,8 +133,7 @@ node tests/test_editor_frontend.js   # 真加载全部 10 个文件跑交互断�
 
 ### 3.1 不能碰的
 
-- **`data/*.csv`**：140,782 行词库，CRLF。`.gitattributes` 里已设 `*.csv binary`，
-  别改成文本模式——会把 3.9MB 的只读数据在每次 checkout 后显示为整体修改。
+- **`data/*.csv`**：只读词库，CRLF。`test_invariants.py` 守 `.gitattributes` 的 `*.csv binary` 与两份 CSV 的 CRLF。
 - **`runtime/` 整个目录**：配置、凭据、翻译缓存、收藏夹、缩略图全在里面，
   整个目录 gitignore（只留 `.gitkeep`）。`baidu_config.json` 含**明文密钥**，
   绝不能提交，也**不要**把文件挪回包根绕过 gitignore。
@@ -141,22 +144,14 @@ node tests/test_editor_frontend.js   # 真加载全部 10 个文件跑交互断�
   - 老安装自动迁移：`routes._migrate_runtime_files()` 在 `register()` 里把包根
     旧状态文件搬进 `runtime/`，幂等、不覆盖。幂等的关键是「目标不存在才搬」。
 - **用户数据集里的文件**：测试时不要留在真实数据集目录里。
-  造了测试文件必须删干净（`.txt` / `.png` / `.txt.bak` / `.caption_history/`）。
+  造了测试文件必须删干净（`.txt` / `.png` / `.txt.bak` / `.caption_history/`）；`run_all.py` 自动清 `tests/` 下临时目录。
 
 ### 3.2 必须遵守的
 
 - **改了 `routes.py` 或任何 `*.py`，必须重启 ComfyUI 才能验证**。
   aiohttp 路由在 import 时注册，改代码不重启不生效。每次改完都提醒用户重启，
   不要假装验证过。ComfyUI Desktop **不会**自己重启后端。
-- **前端改动必须 `node --check` 那个文件**。它们没有模块导出，语法错误不会被
-  任何 Python 测试抓到。改了多个就全 check 一遍：
-
-  ```bash
-  for f in editor/*.js; do node --check "$f" || echo "FAIL $f"; done
-  ```
-- **所有写进 DOM 的磁盘内容必须走 `textContent`**。字幕原文、搜索词、文件名
-  都是不可信数据。`innerHTML` 只在写死字面量时用（`test_editor_frontend.js`
-  第 8 节有 XSS 回归测试）。
+- **所有写进 DOM 的磁盘内容必须走 `textContent`**。`test_invariants.py` 检查所有 `innerHTML` 赋值都是字面量拼接；`test_editor_frontend.js` 第 8 节有 XSS 回归。
 
 ---
 
@@ -190,16 +185,15 @@ node custom_nodes/ComfyUI-caption-dataset/tests/test_editor_frontend.js
 
 - **`-I` 是必须的**：隔离模式，避免 `sys.path` 里混进别的东西。
 - **必须用 ComfyUI 的 `.venv`**，不是系统 Python。`nodes.py` / `routes.py` 依赖 `torch`。
-- **十六套全绿才算改完**（14 套 Python + 1 套前端 + 1 套全局符号检查）。
-  `--fast` 只跳过「`ModuleNotFoundError: No module named 'torch'`」那几套；本机系统
-  Python（MiniConda）恰好装了 torch，所以实测 `--fast` 也是 16 通过 0 跳过。
-  在真·无 torch 的 CI 里是 13 通过 / 3 跳过——`docs/RELEASING.md` 的 CI 示例靠这个。
+- **全部测试全绿才算改完**：以 `run_all.py` 的汇总为准（自动发现，别在文档里维护清单）。
+  `--fast` 只跳过 `ModuleNotFoundError: No module named 'torch'` 那几套；CI 数量以实际输出为准，
+  示例见 `docs/RELEASING.md`。
 - 每个测试里 `HERE` 是 `tests/`（临时文件写这里），`PKG` 是包根（源码在这里）。
   新增测试要照抄这两行，别把源码路径写成 `HERE/xxx.py`。
 - `test_nodes.py` 自己生成测试图片，无外部依赖。
 - `tests/audit_captions.py` **不是测试**（没有断言，是诊断工具），`run_all.py` 不收它。
 
-- 前端那套用 `node vm` + DOM 打桩整体加载全部 10 个脚本，不起浏览器、不发请求。
+- 前端那套用 `node vm` + DOM 打桩整体加载全部脚本（`script_order.js`），不起浏览器、不发请求。
   它守的是「改坏了立刻能发现」，不是覆盖率。
   加载顺序取自 `tests/script_order.js`（与 `index.html` 由 check_globals 核对），
   所以「core.js 里的函数在浏览器里拿不到」这类错误它也能抓到。
@@ -444,12 +438,12 @@ Windows/WDDM 下 `nvidia-smi --query-compute-apps` 的 per-process 是 `[N/A]`�
 **路径知识只在 `history.py` 一处**：`bak_path` / `legacy_bak_path` / `find_bak` /
 `migrate_baks`。`routes.py` 里**不要**再出现 `stem + ".txt.bak"` 这种拼接——
 曾经散在四处（`_pair`、两处保存、`api_restore`、`bak_version`），改一处漏一处的风险极高。
-现在保存路径统一走 `_ensure_bak()`。
+现在保存路径统一走 `captionstore.save_caption()`（内部调 `_ensure_bak`，见 §5.30）。
 
 **读写一律走 `find_bak()`**：新位置优先、回退旧位置。迁移未必已经跑过，
 不回退会让用户看到「没有备份可还原」而以为备份丢了。
 
-**迁移是惰性的**，不扫启动：在 `_ensure_bak()` / `api_restore` 里顺手触发。
+**迁移是惰性的**，不扫启动：在 `captionstore._ensure_bak()` / `api_restore` 里顺手触发。
 不扫启动的理由是用户配置里可能有很多数据集，其中一些可能在外置盘上。
 `migrate_baks()` 幂等、目标存在不覆盖、失败只记日志不抛——清理不能阻断用户真正做的操作。
 
@@ -474,7 +468,7 @@ Windows/WDDM 下 `nvidia-smi --query-compute-apps` 的 per-process 是 `[N/A]`�
   ComfyUI 启动变慢且用户不知道原因。只在设置页手动触发。
 - **`GET /api/thumb/cache` 只读**（规格里写明），要删用 `POST /api/thumb/cache/clean`。
   单文件删除失败要 `failed += 1` 继续——Windows 上文件被杀毒软件/浏览器占用很常见。
-- **改前端 `w=` 时要同步改 `THUMB_WIDTHS_IN_USE`**，否则旧宽度缓存会被当孤儿删掉。
+- **改前端 `w=` 时要同步改 `THUMB_WIDTHS_IN_USE`**（`test_invariants.py` 守）。
 
 ### 5.16 译文条目的三态：`null` / `{text}` / `{error}` 不能混
 
@@ -1240,17 +1234,52 @@ state.undoStack = state.undoStack.filter((s) => s.kind === 'delete');
 同一个容器上（事件委托）。不 `destroy()` 就再建一个，一次拖动会触发多次提交。
 `wireFileListDrag` 用模块级 `fileListDragHandle` 记住上一次的实例。
 
+### 5.29 三栏分隔条：只在宽屏接管栅格，宽度存「比例」不存像素
+
+实现在 `editor/splitter.js` + `style.css` 的「三栏分隔条」一节。`#mainRow`
+在 `≥992px` 从 Bootstrap flex 栅格改成 5 列 CSS Grid：
+`左栏 | 分隔条 | 图片栏 | 分隔条 | minmax(0, 1fr)`；`<992px` 仍走原来的
+`col-12` 堆叠，两条 `.pane-splitter` 由 CSS `display:none`。**不要删列上的
+`col-12 col-lg-*` 类**——窄屏布局还靠它们，Grid 只在宽屏覆盖。
+
+- **宽度存比例，不存像素**：`captionEditor.paneWidths` 是 `{left, image}`
+  两个 0–1 的小数。窗口变宽时三栏同比伸展；存像素会让右栏独自吃掉所有增量。
+- **`PANE_FIXED_WIDTH` 必须与 CSS 对齐**（`test_invariants.py` 守）：改 `--ce-splitter-w` 或 `column-gap` 时同步改 JS。
+- **拖动只改相邻一栏，编辑栏吃剩余空间**：左分隔条固定图片栏，右分隔条固定
+  左栏。两栏同时按 delta 缩放会让鼠标下的分隔条自己跑。
+- **窗口变窄时按比例夹紧，但不要回写 localStorage**：`applyPaneWidths` 只在
+  本次渲染里压缩，用户保存的比例要在宽窗口恢复。
+- **双击 / `Enter` 复位**：移除行内 CSS 变量并删掉存储键，回到 CSS 默认比例
+  （`≥1200px` 是 2/4/6，`992–1199px` 是 2/3/7）。不要写死一套 2/4/6。
+
+### 5.30 字幕存储：一个 `captionstore` 模块统管读、写、备份、历史、信封
+
+实现在 `captionstore.py`。**一个字幕有四条写路径**（正常保存、历史回滚、触发词前置、
+触发词移除）和**五条读路径**（取字幕、搜索、历史时间线、历史 diff、触发词分类），
+它们都要过同一条序列：路径包含校验 → 首次覆盖备份 `.caption_bak/` → tmp+replace
+原子写 → `hist.append` → 切句 + 查译文缓存。所以这一序列只在 module 里有一份。
+
+- **`routes.py` 只做 HTTP 适配**：`cs.CaptionPathError` → 403、`CaptionNotFound` → 404/空、
+  `CaptionError` → 500 或批量循环里的 `failed` 条目。module 不 import aiohttp，
+  测试直接断言领域异常。路径包含只有一份实现（`captionstore.contained_path`，`realpath` 解析符号链接），`_safe_join` 委托它；`_read_caption_or_empty` 只吞「缺失/读不了」，`CaptionPathError` 照常 403。
+- **`save_caption` 内部做备份 + 原子写 + 记历史**，返回 `.txt` 路径；`api_restore`
+  不走它——从 `.bak` 复制回来保持「不产生新备份、不记历史」的既有语义，只调
+  `caption_envelope`。
+- **`caption_envelope(text, cache)` 接受 cache 作参数**，不读 routes 的 `_get_cache()`
+  （`codebase-design` 的「接受依赖，不要创建依赖」）。
+- **只读视图用 `_read_caption_or_empty`**（`routes.py` 的唯一薄封装）：搜图、历史
+  时间线/diff 把「没有/读不了」都当空串；`api_caption_get` 则必须区分 `exists:false`
+  与读取失败 500，走原始的 `cs.read_caption` 异常分支。
+- 旧的 `_caption_stem`（死代码）、`_read_caption`、`_ensure_bak` 都随重构删除；
+  AGENTS §5.14 的路径知识「只在 `history.py`」不变，`captionstore` 调 `hist.bak_path`。
+
 ---
 
 ## 6. 前端陷阱（都实际踩过）
 
 ### 6.1 `WEB_DIRECTORY` 必须是 `./js`
 
-ComfyUI 会把 `WEB_DIRECTORY` 下**每个 `*.js`** 注入前端执行。所以：
-
-- `editor/vendor/bootstrap.min.css` 和 `bootstrap.bundle.min.js` 必须留在 `editor/`
-- `editor/` 由 `routes.py` 用静态路由提供，**不**经过 `WEB_DIRECTORY`
-- 放错位置 → Bootstrap 被注入 ComfyUI 前端，整个画布样式崩
+`test_invariants.py` 守：`__init__.py` 的 `WEB_DIRECTORY == "./js"`、`js/` 无 bootstrap、`editor/vendor/` 有 bootstrap。ComfyUI 会把 `WEB_DIRECTORY` 下每个 `*.js` 注入前端；Bootstrap 放进去会炸整个画布样式。
 
 ### 6.2 `.btn` 是 inline-block
 
@@ -1288,7 +1317,7 @@ ComfyUI 会把 `WEB_DIRECTORY` 下**每个 `*.js`** 注入前端执行。所以�
 - **纯前端状态不要绕服务器**：`state.unsaved` 本来就在浏览器手里，
   渲染时自己合并即可，没必要传上去再传下来
 - **HTTP 接口不能只靠 `TestClient` 验收**，必须用真浏览器跑一遍
-  （`browser-use` skill）。`TestClient` 会放过一些浏览器层面的硬约束。
+  （`ego-browser` skill）。`TestClient` 会放过一些浏览器层面的硬约束。
 
 ### 6.3 `animation-fill-mode: forwards` 优先级高于主题覆盖
 
@@ -1329,7 +1358,7 @@ ComfyUI 会把 `WEB_DIRECTORY` 下**每个 `*.js`** 注入前端执行。所以�
 
 ### 6.7 `aiohttp` 静态路由要 `{name:.+}`
 
-`{name}` 只匹配单段，`vendor/bootstrap.min.css` 会 404。
+`{name}` 只匹配单段，`vendor/bootstrap.min.css` 会 404（`test_routes.py` 守）。
 
 ---
 
@@ -1480,11 +1509,11 @@ curl -s -o /dev/null -w "%{http_code}\n" \
 # 词库规模
 curl -s http://127.0.0.1:8188/caption-editor/api/tags/info
 
-# 当前配置的数据集
-.venv/Scripts/python.exe -I -c "import json;print(json.load(open('custom_nodes/ComfyUI-caption-dataset/editor_config.json'))['root'])"
+# 当前配置的数据集（配置已迁到 runtime/）
+.venv/Scripts/python.exe -I -c "import json;print(json.load(open('custom_nodes/ComfyUI-caption-dataset/runtime/editor_config.json'))['root'])"
 ```
 
-浏览器验证走 `browser-use` skill 的 IAB，不要用 curl 猜 DOM 状态。
+浏览器验证走 `ego-browser` skill，不要用 curl 猜 DOM 状态。
 量尺寸用 `getBoundingClientRect()` + `getComputedStyle()`，别靠截图目测。
 
 ---

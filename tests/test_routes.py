@@ -41,7 +41,7 @@ pkg.__path__ = [PKG]
 sys.modules["cdpack"] = pkg
 
 for name in ("nodes", "translate", "tagdict", "history", "difftext", "favorites",
-             "datasets", "reviewed", "routes"):
+             "datasets", "reviewed", "captionstore", "routes"):
     spec = importlib.util.spec_from_file_location(f"cdpack.{name}",
                                                  os.path.join(PKG, f"{name}.py"))
     mod = importlib.util.module_from_spec(spec)

@@ -462,7 +462,7 @@ print("=" * 68)
 print("11. 路由层：白名单与注册")
 
 # 把 routes 模块载进来（aiohttp 必须可用 —— ComfyUI venv 里有）
-for name in ("translate", "tagdict", "difftext", "favorites", "routes"):
+for name in ("translate", "tagdict", "difftext", "favorites", "captionstore", "routes"):
     spec = importlib.util.spec_from_file_location(f"cdpack.{name}",
                                                  os.path.join(PKG, f"{name}.py"))
     mod = importlib.util.module_from_spec(spec)

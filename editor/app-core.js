@@ -2486,6 +2486,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   bindEvents();
+  // 三栏分隔条：宽度只和 DOM 有关，不依赖配置，尽早恢复上次拖拽的比例
+  initPaneSplitters();
   // 数据集图片管理（上传/删除/改名）的事件绑定
   wireImageManagement();
   // 内联脚本已在首帧定好主题，这里只把按钮图标与其同步

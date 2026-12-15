@@ -14,6 +14,7 @@
 // 分层：
 //   core.js            纯函数，无 DOM、不读 state（可单独测）
 //   drag-reorder.js    pointer 拖拽内核（只碰 DOM、不读 state；三处拖拽共用）
+//   splitter.js        三栏分隔条（只碰 DOM、不读 state）
 //   app-tag.js         Tag 审阅模式
 //   app-editor.js      逐句编辑：渲染 / 放大镜 / 选词 / 弹窗 / 翻译 / 保存 / 查找替换
 //   app-fav.js         词汇收藏夹
@@ -28,6 +29,7 @@
 const SCRIPTS = [
   'core.js',
   'drag-reorder.js',
+  'splitter.js',
   'app-tag.js',
   'app-editor.js',
   'app-fav.js',

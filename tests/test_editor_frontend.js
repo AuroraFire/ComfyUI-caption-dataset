@@ -912,6 +912,32 @@ setImmediate(() => {
   check('顺序重编号：全无数字时全部不变',
     planE.every((p) => p.old_stem === p.new_stem), JSON.stringify(planE));
 
+  console.log('\n16c. 三栏分隔条：宽度夹紧与持久化');
+  const clampPaneWidth = get('clampPaneWidth');
+  check('夹紧：低于下限取最小值', clampPaneWidth(100, 150, 400) === 150,
+    String(clampPaneWidth(100, 150, 400)));
+  check('夹紧：高于上限取最大值', clampPaneWidth(500, 150, 400) === 400,
+    String(clampPaneWidth(500, 150, 400)));
+  check('夹紧：区间内原样返回', clampPaneWidth(250, 150, 400) === 250,
+    String(clampPaneWidth(250, 150, 400)));
+  check('夹紧：上限小于下限时保底取最小值', clampPaneWidth(500, 150, 100) === 150,
+    String(clampPaneWidth(500, 150, 100)));
+
+  get('savePaneWidths')({ left: 0.2, image: 0.33333 });
+  const savedPaneWidths = get('loadPaneWidths')();
+  check('保存后能读回', savedPaneWidths && savedPaneWidths.left === 0.2,
+    JSON.stringify(savedPaneWidths));
+  check('比例保留四位小数', savedPaneWidths && savedPaneWidths.image === 0.3333,
+    JSON.stringify(savedPaneWidths));
+
+  vm.runInContext(`localStorage.setItem('captionEditor.paneWidths', 'not json')`, sandbox);
+  check('坏 JSON 当没存过', get('loadPaneWidths')() === null,
+    String(get('loadPaneWidths')()));
+  vm.runInContext(`localStorage.setItem('captionEditor.paneWidths', '{"left":0,"image":0.3}')`, sandbox);
+  check('越界比例当没存过', get('loadPaneWidths')() === null,
+    String(get('loadPaneWidths')()));
+  vm.runInContext(`localStorage.removeItem('captionEditor.paneWidths')`, sandbox);
+
   console.log('\n17. Tag 词库查询键');
   const tagLookupKeys = get('tagLookupKeys');
   // 词库的键是小写下划线（long_hair），字幕里是空格且可能大写。

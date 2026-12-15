@@ -40,6 +40,7 @@ from . import reviewed as rv
 from . import openai_client as oa
 from . import semantic as sem
 from . import localedit as le
+from . import captionstore as cs
 from .nodes import IMAGE_EXTS
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -375,11 +376,10 @@ def _save_config(cfg: dict) -> None:
 
 def _safe_join(root: str, *parts: str) -> str:
     """Resolve `parts` under `root`, refusing anything that escapes it."""
-    root_abs = os.path.abspath(root)
-    target = os.path.abspath(os.path.join(root_abs, *parts))
-    if target != root_abs and not target.startswith(root_abs + os.sep):
-        raise web.HTTPForbidden(text="路径越界")
-    return target
+    try:
+        return cs.contained_path(root, *parts)
+    except cs.CaptionPathError as e:
+        raise web.HTTPForbidden(text=str(e)) from e
 
 
 def _dataset_root(request) -> str:
@@ -416,10 +416,6 @@ async def _json_body(request) -> dict:
     except Exception:  # noqa: BLE001
         raise web.HTTPBadRequest(text="请求体不是 JSON")
     return body if isinstance(body, dict) else {}
-
-
-def _caption_stem(name: str) -> str:
-    return os.path.splitext(os.path.basename(name))[0]
 
 
 def _pair(root: str) -> list[dict]:
@@ -1133,11 +1129,16 @@ def make_snippet(text: str, start: int, end: int, pad: int = _SNIPPET_PAD) -> st
     return ("…" if lo > 0 else "") + body + ("…" if hi < len(text) else "")
 
 
-def _read_caption(root: str, stem: str) -> str:
+def _read_caption_or_empty(root: str, stem: str) -> str:
+    """Read for views that treat a missing or unreadable caption as empty text.
+
+    A path escape is never «empty»: it stays a 403, matching every other endpoint.
+    """
     try:
-        with open(os.path.join(root, stem + ".txt"), encoding="utf-8") as f:
-            return f.read()
-    except OSError:
+        return cs.read_caption(root, stem)
+    except cs.CaptionPathError as e:
+        raise web.HTTPForbidden(text=str(e)) from e
+    except cs.CaptionError:
         return ""
 
 
@@ -1183,7 +1184,7 @@ async def api_search(request):
         # 编号命中：原来的按编号找图能力必须保留，一个框同时干两件事
         stem_hit = ql in stem.lower()
 
-        text = _read_caption(root, stem)
+        text = _read_caption_or_empty(root, stem)
         en_hits, en_start, en_end = match_english(text, en_query)
 
         zh_hits = 0
@@ -1492,65 +1493,30 @@ async def api_caption_get(request):
     stem = os.path.basename(request.query.get("stem") or "")
     if not stem:
         raise web.HTTPBadRequest(text="缺少 stem")
-    path = _safe_join(root, stem + ".txt")
-    if not os.path.isfile(path):
+    try:
+        path = cs.caption_path(root, stem)
+    except cs.CaptionPathError as e:
+        raise web.HTTPForbidden(text=str(e)) from e
+    try:
+        text = cs.read_caption_at(path, stem)
+    except cs.CaptionNotFound:
         return web.json_response({"stem": stem, "text": "", "exists": False,
                                   "sentences": [], "translations": []})
+    except cs.CaptionError as e:
+        raise web.HTTPInternalServerError(text=str(e)) from e
+
+    # 缓存按句子内容哈希：改了英文就查不到旧中文，这正是期望行为；
+    # 没有这一份，切文件时译文只活在前端内存里，中文全丢。
+    envelope = cs.caption_envelope(text, _get_cache())
     try:
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
-    except OSError as e:
-        raise web.HTTPInternalServerError(text=f"读取失败: {e}") from e
-
-    sentences = tr.split_sentences(text)
-    # 每句后面原本跟的分隔符（空格 / \n / \n\n）。前端保存时按它拼回去，
-    # 否则 " ".join 会把段落间空行压成空格（见 split_sentences_with_seps 的说明）。
-    seps = [sep for _, sep in tr.split_sentences_with_seps(text)]
-
-    # Return the cached translation for each sentence alongside it.
-    # The cache is keyed by the sentence text, so an edited sentence simply misses and
-    # comes back untranslated — which is exactly right: its old Chinese is stale.
-    # Without this, switching files dropped every Chinese line, because the frontend
-    # only ever held translations in memory.
-    cache = _get_cache()
-    translations = []
-    for s in sentences:
-        hit = cache.get(s, "en", "zh")
-        translations.append({"text": hit} if hit is not None else None)
-
+        mtime = int(os.stat(path).st_mtime)
+    except OSError:
+        mtime = 0
     return web.json_response({
         "stem": stem, "text": text, "exists": True,
-        "sentences": sentences,
-        "seps": seps,
-        "translations": translations,
-        "mtime": int(os.stat(path).st_mtime),
+        **envelope,
+        "mtime": mtime,
     })
-
-
-def _ensure_bak(root: str, stem: str, caption_path: str) -> None:
-    """Snapshot the caption into `.caption_bak/` before it gets overwritten.
-
-    Only the first overwrite is captured — that backup is the "what did this say
-    originally" record and must not be refreshed by later saves.
-
-    Lives here rather than inline because there are two save paths (normal save and
-    history rollback); having two copies of this logic is exactly how one of them
-    quietly keeps writing to the old location.
-
-    Also migrates any legacy root-level `.bak` files first: the moment a user touches
-    a backup is the moment the dataset gets tidied.
-    """
-    if not os.path.isfile(caption_path):
-        return
-    hist.migrate_baks(root)
-    bak = hist.bak_path(root, stem)
-    if os.path.isfile(bak):
-        return
-    try:
-        os.makedirs(os.path.dirname(bak), exist_ok=True)
-        shutil.copy2(caption_path, bak)
-    except OSError:
-        pass
 
 
 async def api_caption_save(request):
@@ -1564,25 +1530,12 @@ async def api_caption_save(request):
         raise web.HTTPBadRequest(text="缺少 stem")
     text = str(body.get("text") or "")
 
-    # 用 _safe_join 的返回值，而不是校验完再自己拼一次：
-    # 同一个 stem 拼两遍看似等价，但将来若改了其中一处（比如加后缀）就会分叉。
-    path = _safe_join(root, stem + ".txt")
-
-    if os.path.isfile(path):
-        # 备份进 .caption_bak/，不再躺在数据集根目录（用户要直接拿数据集去训练）
-        _ensure_bak(root, stem, path)
-
-    tmp = path + ".tmp"
     try:
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text.rstrip() + "\n")
-        os.replace(tmp, path)
-    except OSError as e:
-        raise web.HTTPInternalServerError(text=f"写入失败: {e}") from e
-
-    # 记一条历史。内容与上一条相同则不写（history.append 内部判断），
-    # 所以「点保存但没改动」不会在时间线里制造噪声。
-    hist.append(root, stem, text)
+        cs.save_caption(root, stem, text)
+    except cs.CaptionPathError as e:
+        raise web.HTTPForbidden(text=str(e)) from e
+    except cs.CaptionError as e:
+        raise web.HTTPInternalServerError(text=str(e)) from e
 
     return web.json_response({"ok": True, "stem": stem, "bytes": len(text),
                               "mtime": int(time.time())})
@@ -1611,14 +1564,7 @@ async def api_history(request):
             rows[0] = {**rows[0], "kind": "bak"}
 
     # 当前磁盘内容单独给一份，前端要拿它和选中的历史版本对比
-    path = _safe_join(root, stem + ".txt")
-    current = ""
-    if os.path.isfile(path):
-        try:
-            with open(path, encoding="utf-8") as f:
-                current = f.read().strip()
-        except OSError:
-            current = ""
+    current = _read_caption_or_empty(root, stem).strip()
 
     return web.json_response({
         "ok": True,
@@ -1701,14 +1647,7 @@ async def api_history_diff(request):
     if sha not in ("", "current") and target is None:
         raise web.HTTPNotFound(text="找不到这个版本，可能已被历史裁剪")
 
-    path = _safe_join(root, stem + ".txt")
-    current = ""
-    if os.path.isfile(path):
-        try:
-            with open(path, encoding="utf-8") as f:
-                current = f.read().strip()
-        except OSError:
-            current = ""
+    current = _read_caption_or_empty(root, stem).strip()
 
     old_text = current if target is None else target["text"]
     # 目标是历史版本时，对比方向是「历史 → 现在」，
@@ -1760,32 +1699,17 @@ async def api_history_rollback(request):
         raise web.HTTPNotFound(text="找不到这个版本，可能已被历史裁剪")
 
     text = target["text"]
-    path = _safe_join(root, stem + ".txt")
-
-    # 覆盖前同样留备份（首次生成），和其它保存路径保持一致
-    _ensure_bak(root, stem, path)
-
-    tmp = path + ".tmp"
+    # 回滚本身也是一次保存：首次备份 + 原子写 + 记一条新历史，
+    # 与正常保存同一套语义。
     try:
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text.rstrip() + "\n")
-        os.replace(tmp, path)
-    except OSError as e:
-        raise web.HTTPInternalServerError(text=f"写入失败: {e}") from e
-
-    hist.append(root, stem, text)
-
-    sentences = tr.split_sentences(text)
-    seps = [sep for _, sep in tr.split_sentences_with_seps(text)]
-    cache = _get_cache()
-    translations = []
-    for s in sentences:
-        hit = cache.get(s, "en", "zh")
-        translations.append({"text": hit} if hit is not None else None)
+        cs.save_caption(root, stem, text)
+    except cs.CaptionPathError as e:
+        raise web.HTTPForbidden(text=str(e)) from e
+    except cs.CaptionError as e:
+        raise web.HTTPInternalServerError(text=str(e)) from e
 
     return web.json_response({"ok": True, "stem": stem, "text": text,
-                              "sentences": sentences, "seps": seps,
-                              "translations": translations})
+                              **cs.caption_envelope(text, _get_cache())})
 
 
 async def api_restore(request):
@@ -1801,20 +1725,15 @@ async def api_restore(request):
     bak = hist.find_bak(root, stem)
     if bak is None:
         return web.json_response({"ok": False, "error": "没有备份可还原"}, status=404)
-    shutil.copy2(bak, path)
-    with open(path, encoding="utf-8") as f:
-        text = f.read()
-    sentences = tr.split_sentences(text)
-    seps = [sep for _, sep in tr.split_sentences_with_seps(text)]
-    cache = _get_cache()
-    translations = []
-    for s in sentences:
-        hit = cache.get(s, "en", "zh")
-        translations.append({"text": hit} if hit is not None else None)
+    try:
+        shutil.copy2(bak, path)
+        text = cs.read_caption_at(path, stem)
+    except cs.CaptionError as e:
+        raise web.HTTPInternalServerError(text=f"还原失败: {e}") from e
+    except OSError as e:
+        raise web.HTTPInternalServerError(text=f"还原失败: {e}") from e
     return web.json_response({"ok": True, "text": text,
-                              "sentences": sentences,
-                              "seps": seps,
-                              "translations": translations})
+                              **cs.caption_envelope(text, _get_cache())})
 
 
 async def api_translate(request):
@@ -3133,15 +3052,13 @@ def _trigger_classify(root: str, triggers: list) -> dict:
         stem = it["stem"]
         # 注意不能用 _pair 的 has_caption：那是 size>2（列表灯的「待标注」判据），
         # 空字幕会被当成无字幕。这里只看文件存不存在——空字幕前置后就是触发词本身。
-        path = _safe_join(root, stem + ".txt")
-        if not os.path.isfile(path):
+        try:
+            text = cs.read_caption(root, stem)
+        except cs.CaptionNotFound:
             prepend["missing"].append(stem)
             remove["missing"].append(stem)
             continue
-        try:
-            with open(path, encoding="utf-8") as f:
-                text = f.read()
-        except OSError as e:
+        except cs.CaptionError as e:
             detail = str(e) or type(e).__name__
             prepend["errors"].append({"stem": stem, "error": detail})
             remove["errors"].append({"stem": stem, "error": detail})
@@ -3190,18 +3107,11 @@ async def api_trigger_apply(request):
               "skipped": cls["skipped"], "missing": cls["missing"],
               "errors": cls["errors"], "failed": []}
     for stem in cls["modified"]:
-        path = _safe_join(root, stem + ".txt")
         try:
-            with open(path, encoding="utf-8") as f:
-                text = f.read()
+            text = cs.read_caption(root, stem)
             new_text = _trigger_apply(text, triggers)
-            _ensure_bak(root, stem, path)
-            tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-                f.write(new_text.rstrip() + "\n")
-            os.replace(tmp, path)
-            hist.append(root, stem, new_text)
-        except OSError as e:
+            cs.save_caption(root, stem, new_text)
+        except cs.CaptionError as e:
             result["failed"].append({"stem": stem,
                                      "error": str(e) or type(e).__name__})
             continue
@@ -3229,18 +3139,11 @@ async def api_trigger_remove(request):
               "unmatched": cls["unmatched"], "missing": cls["missing"],
               "errors": cls["errors"], "failed": []}
     for stem in cls["matched"]:
-        path = _safe_join(root, stem + ".txt")
         try:
-            with open(path, encoding="utf-8") as f:
-                text = f.read()
+            text = cs.read_caption(root, stem)
             new_text, _ = _trigger_strip(text, triggers)
-            _ensure_bak(root, stem, path)
-            tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-                f.write(new_text.rstrip() + "\n")
-            os.replace(tmp, path)
-            hist.append(root, stem, new_text)
-        except OSError as e:
+            cs.save_caption(root, stem, new_text)
+        except cs.CaptionError as e:
             result["failed"].append({"stem": stem,
                                      "error": str(e) or type(e).__name__})
             continue
