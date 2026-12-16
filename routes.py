@@ -41,6 +41,7 @@ from . import openai_client as oa
 from . import semantic as sem
 from . import localedit as le
 from . import captionstore as cs
+from . import similarity as simi
 from .nodes import IMAGE_EXTS
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -270,6 +271,7 @@ def _recaption_backend(cfg: dict) -> str:
     return val if val in VALID_RECAPTION_BACKENDS else "local"
 
 _localmt: object | None = None
+_similarity: object | None = None
 
 
 def _translate_engine(cfg: dict) -> str:
@@ -355,6 +357,75 @@ def _get_localmt():
                 pass
         _localmt = lm.LocalMT(model, idle_timeout=timeout)
     return _localmt
+
+
+# --------------------------------------------------------------------------- #
+# 图像相似度（WeMM-Embedding-Omni-0.9B，独立 venv + 子进程）
+#
+# 模型要求 transformers==5.11.0，不能和 ComfyUI 共享 venv；推理在
+# similarity_worker.py 子进程里跑，索引缓存只写 runtime/。见 similarity.py 与
+# openspec/changes/add-image-similarity-filter/。
+# --------------------------------------------------------------------------- #
+
+DEFAULT_SIMILARITY_MODEL_NAME = "WeMM-Embedding-Omni-0.9B"
+_COMFY_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DEFAULT_SIMILARITY_MODEL = os.path.join(
+    _COMFY_ROOT, "models", "LLM", DEFAULT_SIMILARITY_MODEL_NAME)
+# 独立 venv 放在 ComfyUI 根目录（和共享的 .venv 并列），**不放插件 runtime/**：
+# 部分 Windows 安装给 custom_nodes 设了 Low 完整性标签，其下任何 exe 会以低完整性
+# 运行并连自己的 pyvenv.cfg 都读不到（实测 venv 启动报 failed to locate pyvenv.cfg）。
+DEFAULT_SIMILARITY_VENV = os.path.join(_COMFY_ROOT, ".venv_similarity")
+SIMILARITY_MODEL_ID = "tencent/" + DEFAULT_SIMILARITY_MODEL_NAME
+DEFAULT_SIMILARITY_IDLE_TIMEOUT = simi.DEFAULT_IDLE_TIMEOUT
+
+
+def _similarity_python(cfg: dict) -> str:
+    raw = str(cfg.get("similarity_python") or "").strip()
+    if raw:
+        return raw
+    if os.name == "nt":
+        return os.path.join(DEFAULT_SIMILARITY_VENV, "Scripts", "python.exe")
+    return os.path.join(DEFAULT_SIMILARITY_VENV, "bin", "python")
+
+
+def _similarity_model(cfg: dict) -> str:
+    return str(cfg.get("similarity_model") or "").strip() or DEFAULT_SIMILARITY_MODEL
+
+
+def _similarity_idle_timeout(cfg: dict) -> float:
+    raw = cfg.get("similarity_idle_timeout", DEFAULT_SIMILARITY_IDLE_TIMEOUT)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_SIMILARITY_IDLE_TIMEOUT
+    return value if value >= 10 else DEFAULT_SIMILARITY_IDLE_TIMEOUT
+
+
+def _similarity_public(cfg: dict) -> dict:
+    return {
+        "similarity_python": _similarity_python(cfg),
+        "similarity_model": _similarity_model(cfg),
+        "similarity_idle_timeout": _similarity_idle_timeout(cfg),
+    }
+
+
+def _get_similarity():
+    """The similarity worker manager, rebuilt when its paths or timeout change."""
+    global _similarity
+    cfg = _load_config()
+    python = _similarity_python(cfg)
+    model = _similarity_model(cfg)
+    timeout = _similarity_idle_timeout(cfg)
+    cur = _similarity
+    if (cur is None or cur.python_path != python or cur.model_dir != model
+            or cur.idle_timeout != timeout):
+        if cur is not None:
+            try:
+                cur.unload()
+            except Exception:  # noqa: BLE001
+                pass
+        _similarity = simi.ImageSimilarity(python, model, idle_timeout=timeout)
+    return _similarity
 
 
 def _load_config() -> dict:
@@ -524,6 +595,7 @@ async def api_config(request):
         **_openai_public(cfg),
         **_comfy_public(cfg),
         **_embedding_public(cfg),
+        **_similarity_public(cfg),
     })
 
 
@@ -537,6 +609,8 @@ def _env_paths(cfg: dict) -> dict:
         "wash_template": _comfy_wash_template_for(cfg) or cc.BUILTIN_TEMPLATE,
         # 语义检索没有单个文件：定位到索引所在目录（runtime/）。
         "semantic": os.path.join(RUNTIME_DIR, sem.INDEX_FILENAME),
+        "similarity_env": _similarity_python(cfg),
+        "similarity_model": _similarity_model(cfg),
     }
 
 
@@ -571,7 +645,24 @@ async def api_env_check(request):
         local_recaption_running=_inference_task == "recaption_local",
         wash_running=_inference_task == "wash",
         semantic_status=_semantic_snapshot(cfg),
+        similarity_status=_similarity_snapshot(cfg),
     ))
+
+
+def _similarity_snapshot(cfg: dict) -> dict:
+    """给环境检查用的相似度快照。**只读**：不启动 worker、不建索引。"""
+    python = _similarity_python(cfg)
+    model = _similarity_model(cfg)
+    cur = _similarity
+    if cur is not None and (cur.python_path != python or cur.model_dir != model):
+        cur = None
+    return {
+        "python": python,
+        "model": model,
+        "worker": cur.quick_status() if cur is not None else None,
+        "build_running": bool(_sim_build.get("running")),
+        "transformers_required": simi.REQUIRED_TRANSFORMERS,
+    }
 
 
 def _semantic_snapshot(cfg: dict) -> dict | None:
@@ -747,6 +838,212 @@ async def api_semantic_rebuild(request):
         return web.json_response({"ok": True, "started": False,
                                   "reason": "already_running"})
     return web.json_response({"ok": True, "started": True})
+
+
+# --------------------------------------------------------------------------- #
+# 图像相似度筛选
+#
+# 索引缓存只在 runtime/；构建在后台任务里做，轮询 status 看进度。构建与重新
+# 描述/工作流加工共用 _recaption_lock，忙则 409；构建前自动卸载本地翻译模型。
+# --------------------------------------------------------------------------- #
+
+_SIM_INDEX_CACHE: dict = {"key": None, "data": None}
+_sim_build: dict = {
+    "running": False, "root": "", "done": 0, "total": 0,
+    "last_error": "", "last_count": 0, "started_at": 0.0,
+}
+_sim_task = None
+
+
+def _sim_model_meta() -> dict:
+    return {"model": SIMILARITY_MODEL_ID, "dim": simi.EMBEDDING_DIM,
+            "preprocess": simi.PREPROCESS_VERSION}
+
+
+def _load_similarity_index_cached(path: str):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (path, st.st_mtime_ns, st.st_size)
+    if _SIM_INDEX_CACHE["key"] == key:
+        return _SIM_INDEX_CACHE["data"]
+    data = simi.load_index(path)
+    _SIM_INDEX_CACHE["key"] = key
+    _SIM_INDEX_CACHE["data"] = data
+    return data
+
+
+def _similarity_index_state(root: str):
+    images = simi.scan_images(root, IMAGE_EXTS)
+    path = simi.index_path(RUNTIME_DIR, root)
+    index = _load_similarity_index_cached(path)
+    st = simi.index_status(index, images, **_sim_model_meta())
+    return images, path, index, st
+
+
+def _sim_build_snapshot(root: str) -> dict:
+    same = bool(_sim_build["root"]) and (
+        os.path.normcase(_sim_build["root"]) == os.path.normcase(root))
+    return {
+        "running": bool(_sim_build["running"] and same),
+        "busy_other": bool(_sim_build["running"] and not same),
+        "done": int(_sim_build["done"]) if same else 0,
+        "total": int(_sim_build["total"]) if same else 0,
+        "last_error": str(_sim_build["last_error"]) if same else "",
+        "root": str(_sim_build["root"] or ""),
+        "started_at": float(_sim_build["started_at"] or 0.0),
+    }
+
+
+async def api_similarity_status(request):
+    """相似度索引与运行环境状态（只读、不启动模型、不触发构建）。"""
+    root = _dataset_root(request)
+    cfg = _load_config()
+    python = _similarity_python(cfg)
+    model = _similarity_model(cfg)
+    _images, _path, _index, st = await asyncio.to_thread(
+        _similarity_index_state, root)
+    return web.json_response({
+        "ok": True,
+        "root": root,
+        "python": python,
+        "python_exists": os.path.isfile(python),
+        "model": model,
+        "model_exists": simi.model_dir_ready(model),
+        "index": st,
+        "build": _sim_build_snapshot(root),
+    })
+
+
+async def _run_similarity_build(root: str, force: bool, cfg: dict):
+    global _inference_task, _sim_task
+    try:
+        path = simi.index_path(RUNTIME_DIR, root)
+        images = await asyncio.to_thread(simi.scan_images, root, IMAGE_EXTS)
+        old = await asyncio.to_thread(simi.load_index, path)
+        meta = _sim_model_meta()
+        _reusable, todo = simi.plan_build(images, old, force=force, **meta)
+        _sim_build["total"] = len(todo)
+        _sim_build["done"] = 0
+        if todo:
+            # 跟重新描述同一先例：只用我们自己的翻译引擎腾显存，不碰画布模型。
+            # 仅剔除已删除行时不必启动模型，也就没必要动翻译引擎。
+            await _release_localmt_for_recaption()
+
+        def embed_one(image_path: str):
+            return _get_similarity().embed_image(image_path)
+
+        def on_progress(done, total, stem):
+            _sim_build["done"] = done
+
+        data = await asyncio.to_thread(
+            simi.build_index, images, old, embed_one,
+            force=force, on_progress=on_progress, **meta)
+        await asyncio.to_thread(simi.save_index, path, data)
+        _SIM_INDEX_CACHE["key"] = None
+        _SIM_INDEX_CACHE["data"] = None
+        _sim_build["last_count"] = len(data["stems"])
+        _sim_build["done"] = len(todo)
+    except Exception as e:  # noqa: BLE001 —— 后台任务：错误留给 status 轮询
+        _sim_build["last_error"] = str(e) or type(e).__name__
+        print(f"[caption-dataset] 相似度索引构建失败: {e}", file=sys.stderr)
+    finally:
+        _sim_build["running"] = False
+        _inference_task = ""
+        _sim_task = None
+        if _recaption_lock.locked():
+            _recaption_lock.release()
+
+
+async def api_similarity_build(request):
+    """触发后台构建/增量更新。立即返回，进度看 status；force=1 整份重建。"""
+    global _inference_task, _sim_task
+    root = _dataset_root(request)
+    force = str(request.query.get("force") or "").strip().lower() in (
+        "1", "true", "yes", "on")
+    cfg = _load_config()
+    python = _similarity_python(cfg)
+    model = _similarity_model(cfg)
+    if not os.path.isfile(python):
+        return web.json_response(
+            {"ok": False, "error": f"相似度运行环境不存在：{python}。"
+             f"请先运行 scripts/setup_similarity_env.ps1 创建独立 venv。"},
+            status=400)
+    if not simi.model_dir_ready(model):
+        return web.json_response(
+            {"ok": False, "error": f"相似度模型不存在或不完整：{model}。"
+             f"请先把 {SIMILARITY_MODEL_ID} 的 BF16 权重下载到该目录。"},
+            status=400)
+    if _sim_build["running"]:
+        return web.json_response({"ok": True, "started": False,
+                                  "reason": "already_running"})
+    if _recaption_lock.locked():
+        return web.json_response(
+            {"ok": False, "error": "已有推理任务在运行，请稍候"}, status=409)
+    await _recaption_lock.acquire()
+    _inference_task = "similarity"
+    _sim_build.update(running=True, root=root, done=0, total=0,
+                      last_error="", started_at=time.time())
+    try:
+        _sim_task = asyncio.create_task(_run_similarity_build(root, force, cfg))
+    except Exception as e:  # noqa: BLE001
+        _sim_build["running"] = False
+        _inference_task = ""
+        if _recaption_lock.locked():
+            _recaption_lock.release()
+        raise web.HTTPInternalServerError(text=f"启动相似度构建失败：{e}") from e
+    return web.json_response({"ok": True, "started": True})
+
+
+async def api_similarity_scores(request):
+    """以参照图为基准，返回全库每张图的余弦相似度（前端按阈值即时过滤）。"""
+    root = _dataset_root(request)
+    stem = str(request.query.get("stem") or "").strip()
+    if not stem:
+        raise web.HTTPBadRequest(text="缺少 stem")
+    _images, _path, index, st = await asyncio.to_thread(
+        _similarity_index_state, root)
+    if index is None or st["state"] == "missing":
+        return web.json_response(
+            {"ok": False, "error": "相似度索引尚未构建", "index": st}, status=409)
+    if st["state"] != "ready":
+        return web.json_response(
+            {"ok": False, "error": "相似度索引已过期，请先重建", "index": st},
+            status=409)
+    if stem not in index["stems"]:
+        return web.json_response(
+            {"ok": False, "error": f"索引里没有这张图片：{stem}"}, status=404)
+    scores = await asyncio.to_thread(simi.scores_for, index, stem)
+    return web.json_response({
+        "ok": True, "reference": stem, "dim": index["dim"],
+        "scores": scores, "count": len(index["stems"]),
+    })
+
+
+async def api_similarity_groups(request):
+    """按阈值做单链接聚类，返回成员 ≥2 的重复组。"""
+    root = _dataset_root(request)
+    raw = request.query.get("threshold")
+    try:
+        threshold = float(raw) if raw not in (None, "") else 0.92
+    except (TypeError, ValueError):
+        raise web.HTTPBadRequest(text="threshold 无效")
+    threshold = max(0.0, min(1.0, threshold))
+    _images, _path, index, st = await asyncio.to_thread(
+        _similarity_index_state, root)
+    if index is None or st["state"] == "missing":
+        return web.json_response(
+            {"ok": False, "error": "相似度索引尚未构建", "index": st}, status=409)
+    if st["state"] != "ready":
+        return web.json_response(
+            {"ok": False, "error": "相似度索引已过期，请先重建", "index": st},
+            status=409)
+    groups = await asyncio.to_thread(simi.find_groups, index, threshold)
+    return web.json_response({
+        "ok": True, "threshold": round(threshold, 4), "groups": groups,
+        "total": len(groups), "count": len(index["stems"]),
+    })
 
 
 # --------------------------------------------------------------------------- #
@@ -1020,6 +1317,23 @@ async def api_save_config(request):
         # -1 = 全部层上 GPU，必须原样保存；夹成 0 会把用户选的 GPU 悄悄改成 CPU。
         cfg["embedding_num_gpu"] = _normalize_num_gpu(body.get("embedding_num_gpu"))
         _save_config(cfg)
+    # 图像相似度：解释器/模型目录留空 = 回默认；空闲秒数沿用 localmt 的 >=10 判据。
+    for field in ("similarity_python", "similarity_model"):
+        if field in body:
+            want = str(body.get(field) or "").strip().strip('"')
+            if want:
+                cfg[field] = os.path.abspath(want)
+            else:
+                cfg.pop(field, None)
+            _save_config(cfg)
+    if "similarity_idle_timeout" in body:
+        try:
+            timeout = float(body.get("similarity_idle_timeout"))
+        except (TypeError, ValueError):
+            timeout = 0
+        if timeout >= 10:
+            cfg["similarity_idle_timeout"] = timeout
+            _save_config(cfg)
     # API Key 与百度凭据同等对待：留空 = 不改，带 '*' 的值一律当没填。
     if "openai_api_key" in body:
         api_key = str(body.get("openai_api_key") or "").strip()
@@ -1059,6 +1373,7 @@ async def api_save_config(request):
         **_openai_public(cfg),
         **_comfy_public(cfg),
         **_embedding_public(cfg),
+        **_similarity_public(cfg),
     }})
 
 
@@ -2100,7 +2415,9 @@ async def api_env_reveal(request):
     if item_id not in paths:
         raise web.HTTPBadRequest(text="未知的环境检查条目")
 
-    target = os.path.dirname(os.path.abspath(paths[item_id]))
+    target = os.path.abspath(paths[item_id])
+    if not os.path.isdir(target):
+        target = os.path.dirname(target)
     if not os.path.isdir(target):
         raise web.HTTPNotFound(text=f"目录不存在: {target}")
 
@@ -3168,6 +3485,11 @@ ROUTES = [
     # 语义索引状态与显式重建（rebuild 立即返回，构建在后台）
     ("GET", "/caption-editor/api/semantic/status", api_semantic_status),
     ("POST", "/caption-editor/api/semantic/rebuild", api_semantic_rebuild),
+    # 图像相似度：索引状态/后台构建/参照分数/重复组
+    ("GET", "/caption-editor/api/similarity/status", api_similarity_status),
+    ("POST", "/caption-editor/api/similarity/build", api_similarity_build),
+    ("GET", "/caption-editor/api/similarity/scores", api_similarity_scores),
+    ("GET", "/caption-editor/api/similarity/groups", api_similarity_groups),
     ("GET", "/caption-editor/api/favorites", api_favorites),
     ("POST", "/caption-editor/api/favorites/add", api_favorite_add),
     ("POST", "/caption-editor/api/favorites/gloss", api_favorite_gloss),

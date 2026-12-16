@@ -57,6 +57,17 @@ const state = {
   // 人工审阅筛选：all | unreviewed | reviewed。只影响左栏可见条目，
   // 不改变后端返回的数据，也不影响当前打开的文件。
   reviewFilter: 'all',
+  // 图像相似度视图：off | similar（锁定参照） | duplicates（全局重复组）。
+  // 模式与参照不持久化（每次打开从关闭开始），阈值/排序跨会话记住。
+  simMode: 'off',
+  simRefStem: null,
+  simThreshold: 0.75,
+  simSort: 'similarity',
+  simScores: null,
+  simGroups: null,
+  simStatus: null,
+  simSeq: 0,
+  simRoot: '',
   // 批量删除的勾选集合。只在内存里；切换数据集 / 搜索词时清空，
   // 避免删掉当前列表里根本看不见的条目。
   selected: new Set(),
@@ -516,6 +527,7 @@ async function loadConfig() {
   applyEngineFields(cfg);
   applyWashFields(cfg);
   applySemanticFields(cfg);
+  applySimilarityFields(cfg);
   refreshLocalmtStatus();
 
   const recentBox = document.getElementById('recentRoots');
@@ -723,6 +735,16 @@ function applySemanticFields(cfg) {
     // 后端只回 0（CPU）或负数（GPU）；下拉只有两项，非 0 一律落到 GPU。
     gpu.value = Number(cfg.embedding_num_gpu) ? '-1' : '0';
   }
+}
+
+/** 图像相似度设置回填（服务器 → 界面）。 */
+function applySimilarityFields(cfg) {
+  const python = document.getElementById('similarityPythonInput');
+  if (python) python.value = cfg.similarity_python || '';
+  const model = document.getElementById('similarityModelInput');
+  if (model) model.value = cfg.similarity_model || '';
+  const idle = document.getElementById('similarityIdleTimeoutInput');
+  if (idle) idle.value = cfg.similarity_idle_timeout || 120;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1108,6 +1130,10 @@ function readSettingsFields() {
     ollamaBaseUrl: val('ollamaBaseUrlInput'),
     embeddingModel: val('embeddingModelInput'),
     embeddingNumGpu: val('embeddingNumGpu'),
+    // 图像相似度：路径与空闲卸载秒数，随「保存设置」落盘。
+    similarityPython: val('similarityPythonInput'),
+    similarityModel: val('similarityModelInput'),
+    similarityIdleTimeout: val('similarityIdleTimeoutInput'),
   };
 }
 
@@ -1177,6 +1203,7 @@ async function syncSettingsAfterClose() {
     applyEngineFields(cfg);
     applyWashFields(cfg);
     applySemanticFields(cfg);
+    applySimilarityFields(cfg);
   } catch {
     // 读失败就保留当前显示；下次打开弹窗会重新拍快照
   }
@@ -1204,6 +1231,11 @@ async function saveSettings() {
     ollama_base_url: document.getElementById('ollamaBaseUrlInput').value.trim(),
     embedding_model: document.getElementById('embeddingModelInput').value.trim(),
     embedding_num_gpu: parseInt(document.getElementById('embeddingNumGpu').value, 10) || 0,
+    // 图像相似度：留空 = 回默认路径；空闲秒数非数字时按 120 提交。
+    similarity_python: document.getElementById('similarityPythonInput').value.trim(),
+    similarity_model: document.getElementById('similarityModelInput').value.trim(),
+    similarity_idle_timeout: parseFloat(
+      document.getElementById('similarityIdleTimeoutInput').value) || 120,
   };
   const stateEl = document.getElementById('settingsState');
 
@@ -1233,6 +1265,7 @@ async function saveSettings() {
     if (out.config) applyEngineFields(out.config);
     if (out.config) applyWashFields(out.config);
     if (out.config) applySemanticFields(out.config);
+    if (out.config) applySimilarityFields(out.config);
     // 配置可能改了语义检索开关 / 模型 / 地址，服务端返回的候选形状随之变化。
     // 不清理的话旧结果会一直命中，表现为「开关切了但搜索没变」。
     invalidateTagSearchCache();
@@ -1538,6 +1571,9 @@ async function unloadLocalmt() {
 
 async function loadList() {
   if (!state.root) return;
+  // 换数据集：上一个目录的相似度模式/参照/数据都不能带过来。
+  if (state.simRoot && state.simRoot !== state.root) resetSimilarityState();
+  state.simRoot = state.root;
   // 换数据集 / 删除后重建列表：旧勾选已经不对应眼前这批文件了。
   clearFileSelection();
   const listEl = document.getElementById('fileList');
@@ -1560,6 +1596,8 @@ async function loadList() {
     renderFileList();
     // 有搜索词的话，列表换完要重新搜一遍（新目录、新正文）
     if (state.fileQuery.trim()) scheduleSearch();
+    // 相似度视图开着时，列表刷新（增删改名）后重新取状态/数据。
+    refreshSimilarityAfterList();
   } catch (e) {
     listEl.innerHTML = '';
     const err = document.createElement('div');
@@ -1627,30 +1665,49 @@ function setReviewFilter(mode) {
 function visibleItems() {
   const items = reviewFilteredItems();
   const q = state.fileQuery.trim().toLowerCase();
-  if (!q) return items;
-  if (state.searchHits) {
-    return items.filter((i) => state.searchHits.has(i.stem));
+  let matched;
+  if (!q) {
+    matched = items;
+  } else if (state.searchHits) {
+    matched = items.filter((i) => state.searchHits.has(i.stem));
+  } else {
+    matched = items.filter((i) => i.stem.toLowerCase().includes(q));
   }
-  return items.filter((i) => i.stem.toLowerCase().includes(q));
+  // 相似度视图最后套：与搜索/审阅是 AND 关系，排序由它接管。
+  return applySimilarityView(matched);
 }
 
 /** 空列表提示。筛选、搜索、真空目录是三种不同原因，不能混成一句话。 */
 function emptyFileListState() {
   const q = state.fileQuery.trim();
   if (!state.items.length) {
-    return { text: '目录里没有图片', clearFilter: false };
+    return { text: '目录里没有图片', clearFilter: false, clearSimilarity: false };
   }
   const mode = normalizeReviewFilter(state.reviewFilter);
+  const simMode = normalizeSimilarityMode(state.simMode);
   if (q) {
     const scope = mode === 'unreviewed' ? '未审' : mode === 'reviewed' ? '已审' : '';
     return {
       text: scope ? `没有匹配「${q}」的${scope}图片` : `没有匹配「${q}」的文件`,
       clearFilter: false,
+      clearSimilarity: false,
     };
   }
-  if (mode === 'unreviewed') return { text: '没有未审的图片', clearFilter: true };
-  if (mode === 'reviewed') return { text: '没有已审的图片', clearFilter: true };
-  return { text: '目录里没有图片', clearFilter: false };
+  if (simMode === 'similar' && state.simScores) {
+    return { text: '没有达到相似度阈值的其他图片', clearFilter: false,
+             clearSimilarity: true };
+  }
+  if (simMode === 'duplicates') {
+    return { text: '没有找到近似重复的图片', clearFilter: false,
+             clearSimilarity: true };
+  }
+  if (mode === 'unreviewed') {
+    return { text: '没有未审的图片', clearFilter: true, clearSimilarity: false };
+  }
+  if (mode === 'reviewed') {
+    return { text: '没有已审的图片', clearFilter: true, clearSimilarity: false };
+  }
+  return { text: '目录里没有图片', clearFilter: false, clearSimilarity: false };
 }
 
 function renderFileList() {
@@ -1677,22 +1734,44 @@ function renderFileList() {
     empty.className = 'p-3 text-muted small';
     const stateText = emptyFileListState();
     empty.textContent = stateText.text;
-    if (stateText.clearFilter) {
+    if (stateText.clearFilter || stateText.clearSimilarity) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn btn-link btn-sm p-0 file-empty-action';
       btn.textContent = '查看全部';
-      btn.onclick = () => setReviewFilter('all');
+      btn.onclick = () => {
+        if (stateText.clearSimilarity) setSimilarityMode('off');
+        if (stateText.clearFilter) setReviewFilter('all');
+      };
       empty.append(document.createElement('br'), btn);
     }
     listEl.append(empty);
     syncSelectionUI();
+    syncSimilarityControls();
     return;
   }
 
-  items.forEach((item) => listEl.append(buildFileRow(item)));
+  const simMode = normalizeSimilarityMode(state.simMode);
+  if (simMode === 'duplicates' && Array.isArray(state.simGroups)) {
+    const byStem = new Map(items.map((it) => [it.stem, it]));
+    state.simGroups.forEach((group) => {
+      const stems = (group && group.stems) || [];
+      const members = stems.filter((stem) => byStem.has(stem));
+      if (!members.length) return;
+      const head = document.createElement('div');
+      head.className = 'sim-group-head';
+      head.textContent =
+        `重复组 ${group.size || stems.length} 张 · 代表 ${group.representative}`;
+      head.title = `阈值 ${similarityPercent(state.simThreshold)} 下的单链接重复组`;
+      listEl.append(head);
+      members.forEach((stem) => listEl.append(buildFileRow(byStem.get(stem))));
+    });
+  } else {
+    items.forEach((item) => listEl.append(buildFileRow(item)));
+  }
   wireFileListDrag();
   syncSelectionUI();
+  syncSimilarityControls();
 }
 
 /**
@@ -1727,6 +1806,7 @@ function wireFileListDrag() {
     orientation: () => (state.thumbMode ? 'flow' : 'vertical'),
     canDrag: () => !state.fileQuery.trim()
       && normalizeReviewFilter(state.reviewFilter) === 'all'
+      && normalizeSimilarityMode(state.simMode) === 'off'
       && state.selected.size === 0,
     onCommit: ({ from, to }) => {
       const stems = visibleItems().map((i) => i.stem);
@@ -1847,6 +1927,7 @@ function buildFileRow(item) {
 
   // 命中片段只从服务端结果里取。本地按编号过滤时没有正文，自然也没有片段。
   const hit = state.searchByStem ? state.searchByStem.get(item.stem) : null;
+  const simBadge = similarityRowBadge(item.stem);
 
   if (state.thumbMode) {
     // 缩略图视图：图占满宽，编号和灯压在图上
@@ -1886,6 +1967,13 @@ function buildFileRow(item) {
     review.textContent = item.reviewed ? '已审' : '未审';
     review.title = item.reviewed ? '已审阅' : '未审阅';
     bar.append(review);
+    if (simBadge) {
+      const tag = document.createElement('span');
+      tag.className = 'sim-score thumb' + (simBadge.ref ? ' ref' : '');
+      tag.textContent = simBadge.text;
+      tag.title = simBadge.title;
+      bar.append(tag);
+    }
     wrap.append(bar);
 
     // 缩略图格子窄，角标叠在右上角；勾选框在左上角，两边不打架。
@@ -1931,6 +2019,14 @@ function buildFileRow(item) {
     review.className = 'review-tag ' + (item.reviewed ? 'reviewed' : 'unreviewed');
     review.textContent = item.reviewed ? '已审阅' : '未审阅';
     el.append(review);
+
+    if (simBadge) {
+      const tag = document.createElement('span');
+      tag.className = 'sim-score' + (simBadge.ref ? ' ref' : '');
+      tag.textContent = simBadge.text;
+      tag.title = simBadge.title;
+      el.append(tag);
+    }
 
     if (hit && hit.snippet) {
       // 过滤后只剩编号会让人不明白为什么命中，把命中的那句带出来。
@@ -2208,6 +2304,9 @@ function bindEvents() {
   reviewSelect.value = normalizeReviewFilter(state.reviewFilter);
   reviewSelect.onchange = () => setReviewFilter(reviewSelect.value);
 
+  // 相似度控件（左栏工具条 + 图卡片「找相似」+ 每组留首张）
+  wireSimilarityControls();
+
   document.getElementById('btnThumbToggle').onclick = (ev) => {
     state.thumbMode = !state.thumbMode;
     ev.currentTarget.classList.toggle('active', state.thumbMode);
@@ -2477,6 +2576,16 @@ document.addEventListener('DOMContentLoaded', async () => {
       localStorage.getItem('captionEditor.reviewFilter'));
   } catch {
     state.reviewFilter = 'all';
+  }
+  // 相似度阈值/排序跨会话记住；模式与锁定参照不恢复（旧参照可能已失效）。
+  try {
+    state.simThreshold = normalizeSimilarityThreshold(
+      localStorage.getItem('captionEditor.simThreshold'));
+    state.simSort = normalizeSimilaritySort(
+      localStorage.getItem('captionEditor.simSort'));
+  } catch {
+    state.simThreshold = SIMILARITY_PRESETS.similar;
+    state.simSort = 'similarity';
   }
   // 放大镜开关同理：bindEvents 里读 state.magOn 定按钮初始态
   try {

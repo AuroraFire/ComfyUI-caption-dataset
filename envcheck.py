@@ -30,6 +30,7 @@ MIN_BYTES = {
     "localmt": 1 << 30,        # 1 GiB。Hy-MT3-7B 最薄的量化也在 4 GiB 量级
     "torii": 256 << 20,        # 256 MiB。ToriiGate-0.5 的 Q5_K_L 约 3.6 GiB
     "mmproj": 64 << 20,        # 64 MiB。BF16 mmproj 约 644 MiB
+    "similarity_model": 512 << 20,  # 512 MiB。WeMM 0.9B BF16 约 1.9 GB
 }
 
 
@@ -130,16 +131,139 @@ def _run_one(builder, *, item_id: str, name: str, group: str, path: str = "",
                      runtime=kwargs.get("runtime"))
 
 
+def _site_packages_for(python_path: str) -> str | None:
+    """从 venv 的 python 路径推出 site-packages；找不到返回 None。"""
+    if not python_path:
+        return None
+    venv = os.path.dirname(os.path.dirname(os.path.abspath(python_path)))
+    direct = os.path.join(venv, "Lib", "site-packages")
+    if os.path.isdir(direct):
+        return direct
+    lib = os.path.join(venv, "lib")
+    try:
+        for name in sorted(os.listdir(lib)):
+            sp = os.path.join(lib, name, "site-packages")
+            if os.path.isdir(sp):
+                return sp
+    except OSError:
+        pass
+    return None
+
+
+def _dist_version(site_packages: str, pkg: str) -> str | None:
+    """读 *.dist-info 目录名里的版本号，不导入包（保持只读、不花时间）。"""
+    prefix = pkg.replace("-", "_") + "-"
+    try:
+        names = os.listdir(site_packages)
+    except OSError:
+        return None
+    for name in names:
+        if not name.endswith(".dist-info"):
+            continue
+        if name.lower().startswith(prefix.lower()):
+            return name[len(prefix):-len(".dist-info")]
+    return None
+
+
+def _check_similarity_env(item_id: str, name: str, group: str, path: str,
+                          *, enabled: bool, runtime: dict,
+                          required: str = "5.11.0") -> dict:
+    """相似度独立 venv：解释器存在 + site-packages 里依赖版本元数据。"""
+    fix = "运行 scripts/setup_similarity_env.ps1 创建独立 venv（默认 ComfyUI 根目录 .venv_similarity）。"
+    if not path:
+        return _item(item_id, name, group, STATUS_FAIL, "未配置解释器路径",
+                     path, fix, enabled=enabled, runtime=runtime)
+    if not os.path.isfile(path):
+        return _item(item_id, name, group, STATUS_FAIL, "解释器不存在", path,
+                     fix, enabled=enabled, runtime=runtime)
+    sp = _site_packages_for(path)
+    if sp is None:
+        return _item(item_id, name, group, STATUS_WARN,
+                     "解释器已找到，但未找到 venv 的 site-packages，无法确认依赖版本",
+                     path, fix, enabled=enabled, runtime=runtime)
+    tf = _dist_version(sp, "transformers")
+    torch_v = _dist_version(sp, "torch")
+    if not tf or tf != required:
+        return _item(item_id, name, group, STATUS_FAIL,
+                     f"transformers 版本 {tf or '未安装'}，需要 {required}",
+                     path, fix, enabled=enabled, runtime=runtime)
+    if not torch_v:
+        return _item(item_id, name, group, STATUS_FAIL, "未安装 torch", path,
+                     fix, enabled=enabled, runtime=runtime)
+    return _item(item_id, name, group, STATUS_OK,
+                 f"已找到 · transformers {tf} · torch {torch_v}", path,
+                 enabled=enabled, runtime=runtime)
+
+
+def _check_similarity_model(item_id: str, name: str, group: str, path: str,
+                            *, enabled: bool, runtime: dict,
+                            min_bytes: int, fix_hint: str) -> dict:
+    """模型目录：config.json + 至少一个 .safetensors 权重。"""
+    if not path:
+        return _item(item_id, name, group, STATUS_FAIL, "未配置模型目录", path,
+                     fix_hint if enabled else "", enabled=enabled, runtime=runtime)
+    if not os.path.isdir(path):
+        return _item(item_id, name, group, STATUS_FAIL, "目录不存在", path,
+                     fix_hint if enabled else "", enabled=enabled, runtime=runtime)
+    cfg = os.path.join(path, "config.json")
+    if not os.path.isfile(cfg):
+        return _item(item_id, name, group, STATUS_FAIL, "缺少 config.json",
+                     path, fix_hint if enabled else "", enabled=enabled,
+                     runtime=runtime)
+    total = 0
+    files = 0
+    try:
+        for name_ in os.listdir(path):
+            if not name_.endswith(".safetensors"):
+                continue
+            try:
+                size = os.path.getsize(os.path.join(path, name_))
+            except OSError:
+                continue
+            if size > 0:
+                total += size
+                files += 1
+    except OSError as e:
+        return _item(item_id, name, group, STATUS_FAIL,
+                     f"无法读取（{type(e).__name__}）", path,
+                     fix_hint if enabled else "", enabled=enabled, runtime=runtime)
+    if files == 0:
+        return _item(item_id, name, group, STATUS_FAIL,
+                     "没有 .safetensors 权重文件", path,
+                     fix_hint if enabled else "", enabled=enabled, runtime=runtime)
+    if total < min_bytes:
+        return _item(item_id, name, group, STATUS_WARN,
+                     f"权重只有 {_human_size(total)}（{files} 个文件），可能没下载完整",
+                     path, "确认下载是否中断，必要时重新下载。", enabled=enabled,
+                     runtime=runtime)
+    return _item(item_id, name, group, STATUS_OK,
+                 f"已找到 · {files} 个权重文件 · {_human_size(total)}", path,
+                 enabled=enabled, runtime=runtime)
+
+
+def _similarity_runtime(st: dict) -> dict:
+    qs = st.get("worker") or {}
+    if st.get("build_running"):
+        return {"state": "running", "label": "构建索引中"}
+    if qs.get("busy"):
+        return {"state": "running", "label": "运行中"}
+    if qs.get("loaded"):
+        remaining = qs.get("unload_in_seconds")
+        label = (f"已加载，{remaining:.0f} 秒后卸载" if remaining is not None
+                 else "已加载")
+        return {"state": "loaded", "label": label}
+    return {"state": "on_demand", "label": "按需运行"}
+
+
 def run_check(*, localmt_model: str, template_path: str,
               localmt_enabled: bool, local_recaption_enabled: bool,
               localmt_status: dict | None, local_recaption_running: bool,
-              wash_running: bool, semantic_status: dict | None = None) -> dict:
+              wash_running: bool, semantic_status: dict | None = None,
+              similarity_status: dict | None = None) -> dict:
     """跑一遍全部检查，返回可直接渲染的结构；从不抛异常。
 
-    semantic_status 由 routes 组装（能力启用时才真的探测一次 Ollama）。
+    semantic_status / similarity_status 由 routes 组装（只读快照）。
     本模块不认识服务地址、不发网络请求——这是检查「只读」边界的一部分。
-    结构：{"enabled": bool, "reachable": bool, "models": [...],
-           "model": str, "index": {state, count}, "base_url": str}
     """
     model, mmproj = rc.model_paths()
 
@@ -189,6 +313,29 @@ def run_check(*, localmt_model: str, template_path: str,
         {"id": "models", "name": "模型文件", "items": models},
         {"id": "workflows", "name": "工作流模板", "items": workflows},
     ]
+
+    # 图像相似度：环境 + 模型目录。快照缺失（老调用方）时不显示。
+    if similarity_status is not None:
+        st = similarity_status
+        sim_runtime = _similarity_runtime(st)
+        required = str(st.get("transformers_required") or "5.11.0")
+        sim_items = [
+            _run_one(_check_similarity_env, item_id="similarity_env",
+                     name="相似度运行环境（独立 venv）", group="similarity",
+                     path=str(st.get("python") or ""), enabled=True,
+                     runtime=sim_runtime, required=required),
+            _run_one(_check_similarity_model, item_id="similarity_model",
+                     name="图像相似度模型（WeMM-Embedding-Omni-0.9B）",
+                     group="similarity", path=str(st.get("model") or ""),
+                     min_bytes=MIN_BYTES["similarity_model"], enabled=True,
+                     runtime=sim_runtime,
+                     fix_hint="把 WeMM-Embedding-Omni-0.9B 的 BF16 权重"
+                              "（config.json + *.safetensors）放进 "
+                              "models/LLM/WeMM-Embedding-Omni-0.9B/，"
+                              "或在设置 › 图像相似度里改模型目录。"),
+        ]
+        groups.append({"id": "similarity", "name": "图像相似度",
+                       "items": sim_items})
 
     # 语义检索依赖：能力启用时才出现并计入汇总；停用时如实报告但不算问题。
     semantic_item = _check_semantic(semantic_status)

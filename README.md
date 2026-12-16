@@ -365,6 +365,54 @@ GET /caption-editor/api/search?root=<dir>&q=tongue
 → {stem, snippet, field: en|zh|name, hits, en_query, en_source, stems: [...]}
 ```
 
+## 图像相似度筛选
+
+左栏工具栏的「相似度筛选」用本地多模态嵌入模型把每张图编码成 1024 维向量，支持两种视图：
+
+- **与当前图相似**：把当前图设为锁定参照（控件行显示「参照：stem ×」），列表只保留相似度
+  ≥ 阈值的图，参照图置顶标「100%」；默认按相似度降序，可切「按编号」。阈值滑块
+  0.50–0.99，预设「相似 75%」「近乎重复 92%」（默认值需按自己的图库实测校准）。
+  图卡片底部也有「找相似」按钮；点列表里别的图只切换当前图，不改变参照。
+- **重复组**：按当前阈值对全库做单链接聚类，只显示成员 ≥2 的组（按规模降序），组内
+  编号最小者为代表；批量删除栏多出「每组留首张」，一键勾选每组除代表外的图，
+  可手动调整后再删。
+
+相似度视图与搜索、审阅筛选按 AND 组合；切换模式 / 阈值 / 排序会清空批量勾选，
+筛选生效时禁用左栏拖拽；「定位到列表」会同时清掉相似度筛选。
+
+### 安装（一次性，手动）
+
+模型是 `tencent/WeMM-Embedding-Omni-0.9B`（BF16，约 1.9 GB，Apache-2.0）。它要求精确的
+`transformers==5.11.0`，所以跑在**独立 venv** 里，不会改动 ComfyUI 的共享环境。
+程序不自动联网安装依赖或下载模型：
+
+```powershell
+# 1) 创建 <ComfyUI>/.venv_similarity 并安装 torch/torchvision/torchaudio(cu130) + transformers 5.11.0 等
+#    （放在 ComfyUI 根目录与 .venv 并列：部分 Windows 安装的 custom_nodes 带 Low
+#     完整性标签，其下 exe 以低完整性运行会读不到自己的 pyvenv.cfg）
+pwsh -File scripts/setup_similarity_env.ps1
+# CUDA 版本不匹配时换索引：
+# pwsh -File scripts/setup_similarity_env.ps1 -TorchIndexUrl https://download.pytorch.org/whl/cu128
+
+# 2) 下载模型权重到 models/LLM/<模型目录>
+$env:HF_ENDPOINT = "https://hf-mirror.com"
+hf download tencent/WeMM-Embedding-Omni-0.9B --local-dir "<ComfyUI>\models\LLM\WeMM-Embedding-Omni-0.9B"
+# 或 ModelScope：modelscope download --model WeChat-Vision/WeMM-Embedding-Omni-0.9B --local_dir <同上>
+```
+
+路径可在「设置 › 图像相似度」里改（解释器 / 模型目录 / 空闲卸载秒数），
+「环境检查」会只读报告解释器、依赖版本、模型权重与运行状态。
+
+### 运行行为
+
+- 嵌入在 `similarity_worker.py` 子进程里跑（独立 venv 的 Python），惰性加载、
+  空闲 120 秒（可调）自退出释放显存；构建前自动卸载本地翻译模型，
+  与重新描述 / 工作流加工共用一把推理锁（忙则 409）；**不会**动 ComfyUI 画布模型。
+- 索引缓存在 `runtime/image_embeddings/<数据集哈希>.npz`，只对新增 / 改动的图
+  （`mtime_ns + size` 指纹）重新嵌入，删除自动剔除；仅删除不触发模型加载。
+  首次开启时后台构建并显示进度，可手动「重建索引」。不往数据集目录写文件。
+- 本次只做图像↔图像相似度；不接文本→图像检索，也不做感知哈希兜底。
+
 ## 打开资源管理器（`/api/reveal`）
 
 设置弹窗里数据集目录旁的 📂 打开整个目录；图片卡片表头的 📂 在资源管理器里
@@ -535,6 +583,9 @@ ComfyUI-caption-dataset/
 ├── openai_client.py     # OpenAI 兼容接口客户端（翻译引擎「API」+ 重新描述后端「API」）
 ├── localmt.py           # 本地翻译引擎生命周期
 ├── localmt_worker.py    # 子进程：加载 GGUF
+├── similarity.py        # 图像相似度：嵌入索引缓存 + 子进程生命周期
+├── similarity_worker.py # 子进程：WeMM-Embedding-Omni-0.9B 图像嵌入（跑在独立 venv）
+├── scripts/             # 一次性安装脚本（setup_similarity_env.ps1）
 ├── history.py  difftext.py  tagdict.py  favorites.py
 ├── editor/              # 编辑器网页（含本地化的 Bootstrap）
 ├── js/                  # 画布扩展（WEB_DIRECTORY）

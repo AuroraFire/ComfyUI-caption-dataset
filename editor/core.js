@@ -513,6 +513,158 @@ function reviewMatches(item, mode) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 图像相似度筛选（纯逻辑）                                             */
+/* ------------------------------------------------------------------ */
+
+const SIMILARITY_MODES = ['off', 'similar', 'duplicates'];
+const SIMILARITY_SORTS = ['similarity', 'stem'];
+// 预设阈值：两个起点，实际默认值上线前按真实数据集样本校准。
+const SIMILARITY_PRESETS = { similar: 0.75, duplicate: 0.92 };
+const SIMILARITY_MIN = 0.50;
+const SIMILARITY_MAX = 0.99;
+
+function normalizeSimilarityMode(mode) {
+  return SIMILARITY_MODES.indexOf(mode) >= 0 ? mode : 'off';
+}
+
+function normalizeSimilaritySort(sort) {
+  return SIMILARITY_SORTS.indexOf(sort) >= 0 ? sort : 'similarity';
+}
+
+/** 阈值归一：空值/脏值回退「相似」预设，超界夹到 0.50–0.99。 */
+function normalizeSimilarityThreshold(value) {
+  if (value === null || value === undefined || value === '') {
+    return SIMILARITY_PRESETS.similar;
+  }
+  const n = Number(value);
+  if (!Number.isFinite(n)) return SIMILARITY_PRESETS.similar;
+  return Math.min(SIMILARITY_MAX, Math.max(SIMILARITY_MIN, n));
+}
+
+/** 余弦相似度 -> 界面百分比（负值按 0 显示）。 */
+function similarityPercent(score) {
+  const n = Number(score);
+  if (!Number.isFinite(n)) return '';
+  return Math.round(Math.min(1, Math.max(0, n)) * 100) + '%';
+}
+
+/** 取某张图的分数；兼容 Map（跨 realm 也认）与普通对象。没有该图返回 null。 */
+function similarityScoreOf(scores, stem) {
+  if (!scores) return null;
+  if (typeof scores.get === 'function') {
+    const v = scores.get(stem);
+    return typeof v === 'number' ? v : null;
+  }
+  const v = scores[stem];
+  return typeof v === 'number' ? v : null;
+}
+
+/**
+ * 「与当前图相似」模式的过滤 + 排序。
+ *
+ * 参照图始终保留并置顶（它自己永远是 100%）；其余按 score >= threshold 过滤。
+ * sort=stem 时保持传入顺序（即编号顺序）；默认按相似度降序。
+ */
+function similarityFilterAndSort(items, { refStem, scores, threshold, sort } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  if (!scores) return list.slice();
+  const th = normalizeSimilarityThreshold(threshold);
+  const kept = list.filter((it) => {
+    if (!it) return false;
+    if (it.stem === refStem) return true;
+    const s = similarityScoreOf(scores, it.stem);
+    return s !== null && s >= th;
+  });
+  if (normalizeSimilaritySort(sort) === 'stem') return kept;
+  const score = (stem) => {
+    const s = similarityScoreOf(scores, stem);
+    return s === null ? -Infinity : s;
+  };
+  return kept.slice().sort((a, b) => {
+    if (a.stem === refStem) return -1;
+    if (b.stem === refStem) return 1;
+    return score(b.stem) - score(a.stem);
+  });
+}
+
+/** 重复组模式：按组顺序平铺仍要显示的条目（已过审阅/搜索过滤）。 */
+function duplicateOrderedItems(items, groups) {
+  const list = Array.isArray(items) ? items : [];
+  if (!Array.isArray(groups) || !groups.length) return [];
+  const byStem = new Map(list.map((it) => [it.stem, it]));
+  const out = [];
+  groups.forEach((g) => {
+    ((g && g.stems) || []).forEach((stem) => {
+      const it = byStem.get(stem);
+      if (it) out.push(it);
+    });
+  });
+  return out;
+}
+
+/** 每组留首张：返回应勾选的 stem（每组除代表外的可见成员）。 */
+function duplicateKeepPlan(groups, visibleStems) {
+  const visible = (visibleStems && typeof visibleStems.has === 'function')
+    ? visibleStems : new Set(visibleStems || []);
+  const out = [];
+  (groups || []).forEach((g) => {
+    const rep = g && g.representative;
+    const stems = (g && g.stems) || [];
+    stems.forEach((stem) => {
+      if (stem !== rep && visible.has(stem)) out.push(stem);
+    });
+  });
+  return out;
+}
+
+/** 相似度状态行的文案（纯函数，与后端 /similarity/status 字段对应）。 */
+function similarityStatusText(st) {
+  if (!st) return { text: '状态未知', tone: 'muted' };
+  if (st.python_exists === false) {
+    return { text: '运行环境未安装：先运行 scripts/setup_similarity_env.ps1',
+             tone: 'warn' };
+  }
+  if (st.model_exists === false) {
+    return { text: '相似度模型未就绪：请把模型权重下载到模型目录', tone: 'warn' };
+  }
+  const idx = st.index || {};
+  const build = st.build || {};
+  const count = Number(idx.count) || 0;
+  if (build.running) {
+    const total = Number(build.total) || 0;
+    const done = Number(build.done) || 0;
+    return { text: total ? `构建索引中… ${done}/${total}` : '构建索引中…',
+             tone: 'busy' };
+  }
+  if (build.busy_other) {
+    return { text: '另一个数据集正在构建索引…', tone: 'busy' };
+  }
+  if (build.last_error) {
+    return { text: `上次构建失败：${build.last_error}`, tone: 'warn' };
+  }
+  switch (idx.state) {
+    case 'ready':
+      return { text: `索引就绪 · ${count} 张`, tone: 'ok' };
+    case 'missing':
+      return { text: '索引尚未构建', tone: 'warn' };
+    case 'stale': {
+      const parts = [];
+      if (idx.missing) parts.push(`新增 ${idx.missing}`);
+      if (idx.changed) parts.push(`改动 ${idx.changed}`);
+      if (idx.removed) parts.push(`删除 ${idx.removed}`);
+      if (idx.reason === 'model_changed') parts.push('模型已更换');
+      else if (idx.reason === 'preprocess_changed') parts.push('预处理已变化');
+      return {
+        text: `索引需要更新${parts.length ? `（${parts.join('，')}）` : ''}`,
+        tone: 'warn',
+      };
+    }
+    default:
+      return { text: '状态未知', tone: 'muted' };
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* 设置弹窗的未保存改动                                                  */
 /* ------------------------------------------------------------------ */
 
@@ -620,6 +772,13 @@ function settingsDirtyFields(current, saved) {
   if (noSlash(cur.ollamaBaseUrl) !== noSlash(old.ollamaBaseUrl)) pending.push('Ollama 地址');
   if (text(cur.embeddingModel) !== text(old.embeddingModel)) pending.push('嵌入模型名');
   if (text(cur.embeddingNumGpu) !== text(old.embeddingNumGpu)) pending.push('语义检索设备');
+  // 图像相似度：路径归一化后比较，空闲秒数按文本比（与后端 >=10 的校验无关，
+  // 这里只判断“界面上的值变没变”）。
+  if (path(cur.similarityPython) !== path(old.similarityPython)) pending.push('相似度运行环境');
+  if (path(cur.similarityModel) !== path(old.similarityModel)) pending.push('相似度模型目录');
+  if (text(cur.similarityIdleTimeout) !== text(old.similarityIdleTimeout)) {
+    pending.push('相似度空闲卸载时间');
+  }
 
   const applied = [];
   if (text(cur.translate_engine) && text(cur.translate_engine) !== text(old.translate_engine)) {

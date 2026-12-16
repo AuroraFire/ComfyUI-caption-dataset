@@ -2885,9 +2885,16 @@ try:
     cfg_backup_env = routes.CONFIG_FILE
     routes.CONFIG_FILE = os.path.join(tmp, "env_config.json")
     try:
+        gone_sim_py = os.path.join(tmp, "no_sim_venv", "Scripts", "python.exe")
+        gone_sim_model = os.path.join(tmp, "no_sim_model")
+
         def save_cfg(d):
+            # 相似度路径固定指向不存在的位置，避免依赖本机是否装了 venv/模型。
+            base = {"similarity_python": gone_sim_py,
+                    "similarity_model": gone_sim_model}
+            base.update(d)
             with open(routes.CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump(d, f)
+                json.dump(base, f)
 
         save_cfg({"translate_engine": "baidu", "recaption_backend": "api",
                   "localmt_model": gone_model})
@@ -2896,15 +2903,15 @@ try:
         check("响应只有 groups 与 summary",
               set(body or {}) == {"groups", "summary"}, str(sorted(body or {})))
         summary = (body or {}).get("summary") or {}
-        check("三条模型文件不可用但配置停用 -> 不计问题、零 fail",
-              summary.get("disabled") == 3 and summary.get("fail") == 0,
+        check("三条模型文件不可用但配置停用 -> 不计问题，相似度 2 项启用失败",
+              summary.get("disabled") == 3 and summary.get("fail") == 2,
               str(summary))
+        disabled_items = [(it["id"], it["status"]) for g in (body or {}).get("groups", [])
+                          for it in g["items"] if not it["enabled"]]
         check("停用项仍如实报告文件失败",
-              all(it["status"] == "fail" and it["enabled"] is False
-                  for g in (body or {}).get("groups", [])
-                  for it in g["items"] if it["id"] != "wash_template"),
-              str([(it["id"], it["status"], it["enabled"])
-                   for g in (body or {}).get("groups", []) for it in g["items"]]))
+              len(disabled_items) == 3
+              and all(status == "fail" for _, status in disabled_items),
+              str(disabled_items))
         check("模板项通过（内置）", summary.get("ok") == 1, str(summary))
 
         print("   请求参数被忽略")
@@ -2920,8 +2927,8 @@ try:
                   "localmt_model": gone_model})
         st, body, err = call(routes.api_env_check, FakeRequest({}))
         summary = (body or {}).get("summary") or {}
-        check("切到本地后三条模型都失败",
-              summary.get("fail") == 3 and summary.get("disabled") == 0,
+        check("切到本地后三条模型 + 相似度 2 项都失败",
+              summary.get("fail") == 5 and summary.get("disabled") == 0,
               str(summary))
         check("失败项带修复指引",
               all(it["fix"] for g in (body or {}).get("groups", [])
@@ -3080,7 +3087,8 @@ try:
             it, summ = sem_item({"translate_engine": "baidu",
                                  "recaption_backend": "api"})
             check("能力停用时不显示语义分组", it is None, str(it))
-            check("停用不改变汇总（3 模型 + 1 模板）", summ.get("total") == 4, str(summ))
+            check("停用不改变汇总（3 模型 + 1 模板 + 2 相似度）",
+                  summ.get("total") == 6, str(summ))
 
             # 启用 + 服务不可达 → fail
             stub_sem(reachable=False, models=[], index_state="missing")
@@ -3089,8 +3097,8 @@ try:
                                  "embedding_enabled": True})
             check("服务不可达 -> fail", it["status"] == "fail", str(it))
             check("失败带修复指引", bool(it["fix"]), str(it))
-            check("计入汇总 fail（3 个停用模型不算，语义 1 个 fail）",
-                  summ.get("fail") == 1, str(summ))
+            check("计入汇总 fail（语义 1 + 相似度 2）",
+                  summ.get("fail") == 3, str(summ))
 
             # 服务可达但缺模型 → fail
             stub_sem(reachable=True, models=["other:1b"], index_state="missing")
@@ -3107,7 +3115,7 @@ try:
                                  "embedding_model": "qwen3-embedding:0.6b"})
             check("索引缺失 -> warn", it["status"] == "warn", str(it))
             check("warn 仍计入 warn 但不 fail", summ.get("warn") == 1
-                  and summ.get("fail") == 0, str(summ))
+                  and summ.get("fail") == 2, str(summ))
 
             # 全就绪 → ok 且带条目数
             stub_sem(reachable=True, models=["qwen3-embedding:0.6b"],
@@ -3238,6 +3246,251 @@ try:
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+
+    print("\n26. 图像相似度接口")
+    sim_backup_runtime = routes.RUNTIME_DIR
+    sim_backup_cfg = routes.CONFIG_FILE
+    sim_backup_lock = routes._recaption_lock
+    sim_backup_open = routes._open_path
+    sim_runtime = os.path.join(tmp, "sim_runtime")
+    sim_root = os.path.join(tmp, "sim_dataset")
+    os.makedirs(sim_runtime)
+    os.makedirs(sim_root)
+    routes.RUNTIME_DIR = sim_runtime
+    routes.CONFIG_FILE = os.path.join(tmp, "sim_config.json")
+    try:
+        from PIL import Image as SimImage
+        import numpy as np
+
+        for stem in ("a", "b", "c"):
+            SimImage.new("RGB", (8, 8), "red").save(
+                os.path.join(sim_root, f"{stem}.png"))
+        stats = routes.simi.scan_images(sim_root, routes.IMAGE_EXTS)
+        vectors = np.zeros((3, routes.simi.EMBEDDING_DIM), dtype=np.float32)
+        vectors[0, 0] = 1.0
+        vectors[1, 0] = 0.95
+        vectors[1, 1] = float(np.sqrt(1 - 0.95 ** 2))
+        vectors[2, 2] = 1.0
+        idx_path = routes.simi.index_path(sim_runtime, sim_root)
+        routes.simi.save_index(idx_path, {
+            "stems": list(stats), "vectors": vectors,
+            "mtimes": [stats[s]["mtime_ns"] for s in stats],
+            "sizes": [stats[s]["size"] for s in stats],
+            "model": routes.SIMILARITY_MODEL_ID,
+            "dim": routes.simi.EMBEDDING_DIM,
+            "preprocess": routes.simi.PREPROCESS_VERSION,
+        })
+        routes._SIM_INDEX_CACHE["key"] = None
+        routes._SIM_INDEX_CACHE["data"] = None
+
+        sim_py = os.path.join(tmp, "sim_venv", "Scripts", "python.exe")
+        os.makedirs(os.path.dirname(sim_py))
+        with open(sim_py, "wb") as f:
+            f.write(b"")
+        sim_model = os.path.join(tmp, "sim_model")
+        os.makedirs(sim_model)
+        with open(os.path.join(sim_model, "config.json"), "w") as f:
+            f.write("{}")
+        with open(os.path.join(sim_model, "model.safetensors"), "wb") as f:
+            f.write(b"w")
+
+        print("   配置字段")
+        st, body, err = call(routes.api_save_config, FakeRequest({}, {
+            "similarity_python": sim_py,
+            "similarity_model": sim_model,
+            "similarity_idle_timeout": 90,
+        }))
+        check("保存相似度配置 200", st == 200, f"{st} {err}")
+        st, body, err = call(routes.api_config, FakeRequest({}))
+        check("config 回显相似度路径与超时",
+              body.get("similarity_python") == os.path.abspath(sim_py)
+              and body.get("similarity_model") == os.path.abspath(sim_model)
+              and body.get("similarity_idle_timeout") == 90, str(body))
+        call(routes.api_save_config,
+             FakeRequest({}, {"similarity_idle_timeout": 45}))
+        st, body, err = call(routes.api_config, FakeRequest({}))
+        check("单字段保存不碰其它相似度字段",
+              body.get("similarity_python") == os.path.abspath(sim_py)
+              and body.get("similarity_idle_timeout") == 45, str(body))
+        call(routes.api_save_config,
+             FakeRequest({}, {"similarity_idle_timeout": 3}))
+        st, body, err = call(routes.api_config, FakeRequest({}))
+        check("空闲秒数 <10 不落盘", body.get("similarity_idle_timeout") == 45,
+              str(body.get("similarity_idle_timeout")))
+        call(routes.api_save_config, FakeRequest({}, {"similarity_python": ""}))
+        st, body, err = call(routes.api_config, FakeRequest({}))
+        check("空串清空解释器路径回默认",
+              body.get("similarity_python", "").endswith(
+                  os.path.join(".venv_similarity", "Scripts", "python.exe")
+                  if os.name == "nt" else os.path.join(".venv_similarity", "bin", "python")),
+              str(body.get("similarity_python")))
+        call(routes.api_save_config, FakeRequest({}, {
+            "similarity_python": sim_py, "similarity_model": sim_model}))
+
+        print("   状态、分数与分组")
+        st, body, err = call(routes.api_similarity_status,
+                             FakeRequest({"root": sim_root}))
+        check("status 200", st == 200, f"{st} {err}")
+        check("status 报告索引 ready 与计数",
+              body["index"]["state"] == "ready" and body["index"]["count"] == 3,
+              str(body.get("index")))
+        check("status 报告运行环境与模型存在",
+              body.get("python_exists") is True and body.get("model_exists") is True,
+              str(body))
+
+        st, body, err = call(routes.api_similarity_scores,
+                             FakeRequest({"root": sim_root, "stem": "a"}))
+        check("scores 200", st == 200, f"{st} {err}")
+        check("scores 参照图 1.0 与 0.95",
+              body["scores"]["a"] == 1.0 and abs(body["scores"]["b"] - 0.95) < 1e-3,
+              str(body.get("scores")))
+        st, body, err = call(routes.api_similarity_scores,
+                             FakeRequest({"root": sim_root, "stem": "zzz"}))
+        check("scores 未知 stem -> 404", st == 404, f"{st} {err}")
+        st, body, err = call(routes.api_similarity_scores,
+                             FakeRequest({"root": sim_root}))
+        check("scores 缺 stem -> 400", st == 400, f"{st} {err}")
+
+        st, body, err = call(routes.api_similarity_groups,
+                             FakeRequest({"root": sim_root, "threshold": "0.9"}))
+        check("groups 200", st == 200, f"{st} {err}")
+        check("groups 找到 [a,b] 且代表 a",
+              len(body["groups"]) == 1
+              and body["groups"][0]["stems"] == ["a", "b"]
+              and body["groups"][0]["representative"] == "a", str(body))
+        st, body, err = call(routes.api_similarity_groups,
+                             FakeRequest({"root": sim_root, "threshold": "0.99"}))
+        check("阈值提高后无重复组", body.get("groups") == [], str(body))
+        st, body, err = call(routes.api_similarity_groups,
+                             FakeRequest({"root": sim_root, "threshold": "abc"}))
+        check("非法阈值 -> 400", st == 400, f"{st} {err}")
+
+        print("   构建校验与锁")
+
+        class FakeLock:
+            def __init__(self):
+                self._locked = False
+
+            def locked(self):
+                return self._locked
+
+            async def acquire(self):
+                self._locked = True
+
+            def release(self):
+                self._locked = False
+
+        class BusyLock:
+            def locked(self):
+                return True
+
+        fake_lock = FakeLock()
+        routes._recaption_lock = fake_lock
+        real_build = routes._run_similarity_build
+
+        async def fake_build(root, force, cfg):
+            # 后台任务内容由 similarity 单测覆盖；这里只验证接口提交了任务。
+            routes._sim_build["running"] = False
+            if routes._recaption_lock.locked():
+                routes._recaption_lock.release()
+
+        routes._run_similarity_build = fake_build
+        try:
+            st, body, err = call(routes.api_similarity_build,
+                                 FakeRequest({"root": sim_root}))
+            check("构建 200 且 started=true",
+                  st == 200 and body.get("started") is True, f"{st} {body} {err}")
+        finally:
+            routes._run_similarity_build = real_build
+            routes._recaption_lock = sim_backup_lock
+            routes._sim_build.update(running=False, root="", done=0, total=0,
+                                     last_error="", started_at=0.0)
+            routes._inference_task = ""
+            routes._sim_task = None
+
+        routes._recaption_lock = BusyLock()
+        try:
+            st, body, err = call(routes.api_similarity_build,
+                                 FakeRequest({"root": sim_root}))
+            check("锁忙 -> 409", st == 409, f"{st} {body} {err}")
+        finally:
+            routes._recaption_lock = sim_backup_lock
+
+        # 缺解释器 / 缺模型：路径未通过校验，提前 400
+        routes._save_config({"similarity_python": os.path.join(tmp, "nope.exe"),
+                             "similarity_model": sim_model})
+        st, body, err = call(routes.api_similarity_build,
+                             FakeRequest({"root": sim_root}))
+        check("解释器缺失 -> 400 且指引 setup 脚本",
+              st == 400 and "setup_similarity_env.ps1" in (body or {}).get("error", ""),
+              f"{st} {body} {err}")
+        routes._save_config({"similarity_python": sim_py,
+                             "similarity_model": os.path.join(tmp, "nope_model")})
+        st, body, err = call(routes.api_similarity_build,
+                             FakeRequest({"root": sim_root}))
+        check("模型缺失 -> 400",
+              st == 400 and "模型" in (body or {}).get("error", ""),
+              f"{st} {body} {err}")
+        routes._save_config({"similarity_python": sim_py,
+                             "similarity_model": sim_model})
+
+        print("   索引缺失 / 过期")
+        routes._SIM_INDEX_CACHE["key"] = None
+        os.remove(idx_path)
+        st, body, err = call(routes.api_similarity_scores,
+                             FakeRequest({"root": sim_root, "stem": "a"}))
+        check("索引缺失时 scores -> 409", st == 409, f"{st} {body} {err}")
+        st, body, err = call(routes.api_similarity_status,
+                             FakeRequest({"root": sim_root}))
+        check("索引缺失时 status=missing",
+              body["index"]["state"] == "missing", str(body.get("index")))
+        routes.simi.save_index(idx_path, {
+            "stems": list(stats), "vectors": vectors,
+            "mtimes": [stats[s]["mtime_ns"] for s in stats],
+            "sizes": [stats[s]["size"] for s in stats],
+            "model": routes.SIMILARITY_MODEL_ID,
+            "dim": routes.simi.EMBEDDING_DIM,
+            "preprocess": routes.simi.PREPROCESS_VERSION,
+        })
+        routes._SIM_INDEX_CACHE["key"] = None
+        # 改动一张图片 → 索引过期
+        with open(os.path.join(sim_root, "b.png"), "ab") as f:
+            f.write(b"changed")
+        st, body, err = call(routes.api_similarity_scores,
+                             FakeRequest({"root": sim_root, "stem": "a"}))
+        check("索引过期时 scores -> 409", st == 409, f"{st} {body} {err}")
+        st, body, err = call(routes.api_similarity_groups,
+                             FakeRequest({"root": sim_root}))
+        check("索引过期时 groups -> 409", st == 409, f"{st} {body} {err}")
+
+        print("   环境检查与目录定位")
+        st, body, err = call(routes.api_env_check, FakeRequest({}))
+        sim_items = {it["id"]: it for g in (body or {}).get("groups", [])
+                     if g.get("id") == "similarity"
+                     for it in g.get("items", [])}
+        check("环境检查含相似度分组两项",
+              set(sim_items) == {"similarity_env", "similarity_model"},
+              str(list(sim_items)))
+        check("非 venv 解释器报 warn",
+              sim_items.get("similarity_env", {}).get("status") == "warn",
+              str(sim_items.get("similarity_env")))
+        check("权重过小报 warn",
+              sim_items.get("similarity_model", {}).get("status") == "warn",
+              str(sim_items.get("similarity_model")))
+        opened = []
+        routes._open_path = lambda path, select=False: opened.append(path)
+        st, body, err = call(routes.api_env_reveal,
+                             FakeRequest({}, {"id": "similarity_model"}))
+        check("reveal 相似度模型目录打开目录本身",
+              st == 200 and opened == [os.path.abspath(sim_model)],
+              f"{st} {opened} {err}")
+    finally:
+        routes.RUNTIME_DIR = sim_backup_runtime
+        routes.CONFIG_FILE = sim_backup_cfg
+        routes._recaption_lock = sim_backup_lock
+        routes._open_path = sim_backup_open
+        routes._SIM_INDEX_CACHE["key"] = None
+        routes._SIM_INDEX_CACHE["data"] = None
 
 finally:
     routes.CONFIG_FILE = cfg_backup_global

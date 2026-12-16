@@ -61,6 +61,8 @@ ComfyUI-caption-dataset/
 | `difftext.py` | 行级 + 词级 diff | 中：只此一份实现 |
 | `tagdict.py` | Danbooru 词库 | 低 |
 | `semantic.py` | 语义检索：Ollama 嵌入 + 增量向量索引 + 后台构建 + 混合检索 | 中：可选增强，**语料必须含中文**；见 §5.26 |
+| `similarity.py` | 图像相似度：嵌入索引缓存、余弦分数、单链接重复组、模型子进程生命周期 | 中：**venv 不能放 custom_nodes 下**；见 §5.31 |
+| `similarity_worker.py` | 子进程：加载 `WeMM-Embedding-Omni-0.9B`（transformers 5.11.0），行 JSON 协议 | 中：协议通道隔离同 §5.10；空闲自退出同 §5.11 |
 | `favorites.py` | 跨数据集收藏夹存取（含中文释义） | 低：文本快照，不碰数据集路径 |
 | `datasets.py` | 图片增删改名 + `index.tsv` 同步 | **高**：会搬动用户文件；见 §5.19 |
 | `reviewed.py` | 人工审阅标记存取（`.caption_reviewed.json`） | 低：新文件，不碰字幕与图片；见 §5.22 |
@@ -74,6 +76,7 @@ ComfyUI-caption-dataset/
 | `editor/app-fav.js` | 词汇收藏夹（双语释义、两处列表共用渲染） | 低 |
 | `editor/app-history.js` | 版本历史时间线 + 跨文件改动总览 | 中 |
 | `editor/app-images.js` | 图片管理（上传/删/改名）、重新描述、资源管理器、目录浏览、定位到列表、审阅标记 | 中 |
+| `editor/app-similarity.js` | 图像相似度筛选：控件绑定、状态轮询、构建触发、分数/分组拉取 | 中：见 §5.31 |
 | `editor/app-local-edit.js` | 局部编辑绘制弹窗：画笔/矩形、区域指令、颜色分配、生成请求 | 中：画布坐标与 mask 语义见 §5.24 ⑮ |
 | `editor/app-env.js` | 环境检查面板渲染与目录定位（只画，不判定） | 低：状态全由服务端给 |
 | `editor/style.css` | 样式 | 中：见 §6 的按钮尺寸陷阱 |
@@ -1272,6 +1275,43 @@ state.undoStack = state.undoStack.filter((s) => s.kind === 'delete');
 - 旧的 `_caption_stem`（死代码）、`_read_caption`、`_ensure_bak` 都随重构删除；
   AGENTS §5.14 的路径知识「只在 `history.py`」不变，`captionstore` 调 `hist.bak_path`。
 
+### 5.31 图像相似度：独立 venv 不能放 custom_nodes 下，索引只写 runtime/
+
+实现在 `similarity.py` / `similarity_worker.py` / `editor/app-similarity.js`，规格见
+`openspec/changes/add-image-similarity-filter/`。
+
+**① 独立 venv 默认在 `<ComfyUI>/.venv_similarity`，不在插件 `runtime/` 下。**
+模型要求精确 `transformers==5.11.0`，不能动 ComfyUI 共享 `.venv`。实测本机
+`custom_nodes` 目录带 `Low Mandatory Level` 标签（还带一条 `DENY DELETE_CHILD`），
+**从其中启动的任何 exe 都会以低完整性运行，且读不了自己旁边的 `pyvenv.cfg`**
+（venv 启动直接报 `failed to locate pyvenv.cfg`，拷贝到普通目录也会带着 Low 标签继续失败，
+只有放到 `custom_nodes` 外的正常目录里才以 Medium 完整性运行）。所以脚本与
+`routes._similarity_python` 的默认值都指向 ComfyUI 根目录与 `.venv` 并列；
+配置 `similarity_python` 可覆盖。模型默认 `<ComfyUI>/models/LLM/<模型名>`，
+同样不可放 `custom_nodes` 下。
+
+**② 推理只在子进程里做。** `similarity_worker.py` 沿用 §5.10 的协议通道隔离与
+§5.11 的空闲看门狗（`os._exit(0)`）。`routes` 用 `_recaption_lock` +
+`_inference_task="similarity"` 串行化；构建真正要嵌入前先
+`_release_localmt_for_recaption()` 腾显存（仅 todo 非空时，仅删图不启动模型/不卸载）。
+**不调用 ComfyUI `/free`**，不碰画布模型；API 不自动装依赖、不自动下载模型。
+
+**③ 索引文件名与增量判据。** `runtime/image_embeddings/<sha1(normcase(abspath(root)))>.npz`，
+内嵌 `model/dim/preprocess` 与每张图的 `(mtime_ns, size)`；嵌前 L2 归一化、存 float32。
+按指纹增量复用，删除自动剔除；不能只凭条数或行号判断新鲜度。索引过期时 scores/groups
+一律 409，不做静默重算。写索引走临时文件 + `os.replace`；失败保留旧索引。
+**绝不往数据集目录写任何相似度文件。**
+
+**④ 相似度视图只改变 `visibleItems()` 的结果。** 「与当前图相似」的参照在进入模式时锁定，
+点别的图只换当前图、不改参照；参照始终置顶 100%。「重复组」是单链接聚类（链式传递），
+只显示 ≥2 的组，组内按 stem 顺序、编号最小者为代表；「每组留首张」只勾选当前可见的
+非代表成员。模式/阈值/排序变化清空批量勾选，相似度筛选生效时禁用左栏拖拽。
+阈值和排序存 localStorage（`captionEditor.simThreshold/simSort`），模式与参照不持久化。
+「定位到列表」也会先退出相似度筛选。
+
+**⑤ 空列表文案要区分原因，且不自动跳走。** 当前图被筛选隐藏时只 toast 提示、不换图；
+`emptyFileListState` 返回 `{text, clearFilter, clearSimilarity}`，空态按钮按原因给
+「查看全部」。显示用 `textContent`（沿用 §3.2）。
 ---
 
 ## 6. 前端陷阱（都实际踩过）

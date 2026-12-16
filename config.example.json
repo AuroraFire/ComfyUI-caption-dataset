@@ -17,5 +17,9 @@
   "embedding_num_gpu": 0,
   "comfy_base_url": "",
   "comfy_wash_workflow": "wash",
-  "_comfy_comment": "工作流加工：comfy_wash_workflow = wash（去水印）| whitebg（换白底）| localedit（局部编辑）| custom。comfy_base_url 留空 = 127.0.0.1:8188。选 custom 时必须另有 comfy_wash_template 指向 Export (API) 导出的 json；localedit 固定用内置模板。"
+  "_comfy_comment": "工作流加工：comfy_wash_workflow = wash（去水印）| whitebg（换白底）| localedit（局部编辑）| custom。comfy_base_url 留空 = 127.0.0.1:8188。选 custom 时必须另有 comfy_wash_template 指向 Export (API) 导出的 json；localedit 固定用内置模板。",
+  "similarity_python": "",
+  "similarity_model": "",
+  "similarity_idle_timeout": 120,
+  "_similarity_comment": "图像相似度：WeMM-Embedding-Omni-0.9B 跑在独立 venv（scripts/setup_similarity_env.ps1 创建，默认 ComfyUI 根目录 .venv_similarity），模型目录默认 models/LLM/WeMM-Embedding-Omni-0.9B。两者留空 = 用默认路径；嵌入索引缓存在 runtime/image_embeddings/，不写数据集目录。"
 }

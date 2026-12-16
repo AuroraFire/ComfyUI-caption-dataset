@@ -394,6 +394,7 @@ function syncImageActionButtons() {
   // 「定位到列表」复用同一判据，避免出现三个按钮亮着一个灰着的不一致。
   document.getElementById('btnLocateCurrent').disabled = !has;
   syncReviewButton();
+  syncFindSimilarButton();
 }
 
 /** 审阅按钮两态：未审 → 「✓ 标记已审」描边；已审 → 「✓ 已审」实心。 */
@@ -448,6 +449,10 @@ async function toggleReview() {
  */
 function locateCurrentInList() {
   if (!state.currentStem) return;
+
+  // 相似度筛选也可能把当前图藏起来（重复组模式里当前图可能不在任何组）。
+  // 先关掉，否则下面遍历 DOM 时那一行根本不存在。
+  if (normalizeSimilarityMode(state.simMode) !== 'off') setSimilarityMode('off');
 
   // 审阅筛选也可能把当前图藏起来。先恢复「全部」，否则下面遍历 DOM 时
   // 那一行根本不存在——和搜索过滤是同一类问题。

@@ -86,6 +86,40 @@
             <span class="review-progress" id="reviewProgress"
                   title="已审数量 / 总数"></span>
           </div>
+          <!-- 图像相似度筛选：与当前图相似（锁定参照）/ 全局重复组。
+               和搜索、审阅筛选按 AND 组合；纯视图，不改数据。 -->
+          <div class="similarity-row" id="similarityRow">
+            <select class="form-select form-select-sm" id="similarityMode"
+                    title="按图像相似度筛选文件列表" aria-label="相似度筛选">
+              <option value="off">相似度筛选：关</option>
+              <option value="similar">与当前图相似</option>
+              <option value="duplicates">重复组</option>
+            </select>
+            <div class="similarity-controls" id="similarityControls" hidden>
+              <button type="button" class="btn btn-sm btn-outline-secondary"
+                      id="btnSimilarPreset" title="阈值 75%：找相近 / 同主题">相似</button>
+              <button type="button" class="btn btn-sm btn-outline-secondary"
+                      id="btnDuplicatePreset" title="阈值 92%：找近乎重复">近乎重复</button>
+              <input type="range" id="similarityThreshold" min="0.50" max="0.99"
+                     step="0.01" value="0.75" aria-label="相似度阈值"
+                     title="相似度阈值">
+              <span class="similarity-threshold-text" id="similarityThresholdText">75%</span>
+              <select class="form-select form-select-sm" id="similaritySort"
+                      title="结果排序" aria-label="相似度结果排序">
+                <option value="similarity">按相似度</option>
+                <option value="stem">按编号</option>
+              </select>
+              <span class="similarity-ref-chip" id="similarityRefChip" hidden>
+                参照：<span id="similarityRefName"></span>
+                <button type="button" class="btn-close btn-close-sm" id="btnClearSimilarityRef"
+                        title="关闭相似度筛选" aria-label="关闭相似度筛选"></button>
+              </span>
+              <button type="button" class="btn btn-sm btn-outline-secondary"
+                      id="btnSimilarityRebuild"
+                      title="清空当前数据集的索引并重新编码">重建索引</button>
+            </div>
+            <div class="similarity-status" id="similarityStatus"></div>
+          </div>
           <!-- 数据集图片管理入口：上传 + 批量改名。都是写操作，只对配置里的目录生效。
                「自动编号」是常驻控件而不是上传时临时问一句：会上传的多半是
                ComfyUI 生成的 ComfyUI_temp_* 临时名，那些名字本来就不该进数据集，
@@ -112,6 +146,9 @@
               <label class="form-check-label" for="checkAllFiles"
                      title="只勾选当前搜索/筛选后可见的条目">全选可见</label>
             </div>
+            <button class="btn btn-sm btn-outline-primary" id="btnKeepOnePerGroup"
+                    title="自动勾选每组除代表（编号最小）外的图片，可再手动调整"
+                    hidden>每组留首张</button>
             <button class="btn btn-sm btn-outline-danger" id="btnBatchDelete"
                     title="把勾选的图片连同字幕、备份、历史一起移入回收站"
                     disabled>批量删除</button>
@@ -178,6 +215,10 @@
             <span id="imageActionsFile"></span>
             <span id="imageActionsDim"></span>
           </div>
+          <button class="btn btn-sm btn-outline-secondary" id="btnFindSimilar"
+                  title="以当前图为参照，筛出相似的图" disabled>
+            找相似
+          </button>
           <button class="btn btn-sm btn-outline-secondary" id="btnLocateCurrent"
                   title="定位到左侧列表中的当前位置（Ctrl+L）" disabled>
             ⌖ 定位到列表
@@ -361,6 +402,16 @@
               <circle cx="12" cy="7" r="2"/><circle cx="16" cy="17" r="2"/>
             </svg>
             工作流加工
+          </button>
+          <!-- 图像相似度：独立 venv + 本地模型，路径与空闲卸载按需可改。 -->
+          <button type="button" class="settings-nav-item" role="tab"
+                  aria-selected="false" data-tab="similarity">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="5" width="18" height="14" rx="2"/>
+              <circle cx="9" cy="10" r="2"/><path d="M4 17l5-4 4 3 3-2 4 3"/>
+            </svg>
+            图像相似度
           </button>
 
           <div class="settings-nav-label">存储</div>
@@ -619,6 +670,53 @@
               <div class="settings-row-ctl">
                 <button type="button" class="btn btn-sm btn-outline-secondary"
                         id="btnSemanticRebuild">重建索引</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 图像相似度：独立 venv + 本地模型，程序不自动联网安装/下载。 -->
+          <div class="settings-panel" role="tabpanel" data-panel="similarity" hidden>
+            <div class="settings-group-head">
+              <h6>图像相似度</h6>
+              <p>用 WeMM-Embedding-Omni-0.9B（BF16，GPU）编码图片。模型需要独立 venv
+                 （固定 <code>transformers==5.11.0</code>），不会改动 ComfyUI 的共享环境；
+                 程序不自动安装依赖、不自动下载模型。</p>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">运行环境解释器</p>
+                <p class="settings-row-desc">留空 = ComfyUI 根目录 <code>.venv_similarity</code> 里的 Python。
+                  先运行 <code>scripts/setup_similarity_env.ps1</code> 创建。</p>
+                <div class="settings-cred-ctl">
+                  <input type="text" class="form-control form-control-sm mono" id="similarityPythonInput"
+                         placeholder="留空 = .venv_similarity"
+                         autocomplete="off" spellcheck="false">
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">模型目录</p>
+                <p class="settings-row-desc">包含 <code>config.json</code> 与 <code>.safetensors</code> 权重。
+                  留空 = <code>models/LLM/WeMM-Embedding-Omni-0.9B</code>；下载命令见 README。</p>
+                <div class="settings-cred-ctl">
+                  <input type="text" class="form-control form-control-sm mono" id="similarityModelInput"
+                         placeholder="留空 = models/LLM/WeMM-Embedding-Omni-0.9B"
+                         autocomplete="off" spellcheck="false">
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">空闲卸载秒数</p>
+                <p class="settings-row-desc">子进程空闲超过这个秒数后自己退出释放显存（最少 10 秒）。</p>
+              </div>
+              <div class="settings-row-ctl">
+                <input type="number" class="form-control form-control-sm" id="similarityIdleTimeoutInput"
+                       min="10" step="10" value="120">
               </div>
             </div>
           </div>
@@ -1336,6 +1434,7 @@
 <script src="/caption-editor/web/app-history.js"></script>
 <script src="/caption-editor/web/app-images.js"></script>
 <script src="/caption-editor/web/app-local-edit.js"></script>
+<script src="/caption-editor/web/app-similarity.js"></script>
 <script src="/caption-editor/web/app-env.js"></script>
 <script src="/caption-editor/web/app-core.js"></script>
 </body>

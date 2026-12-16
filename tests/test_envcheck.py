@@ -243,6 +243,137 @@ try:
     check("GB 档", ec._human_size(4 * (1 << 30)) == "4.0 GB")
     check("MB 档", ec._human_size(600 << 20) == "600 MB")
 
+    print("\n10. 图像相似度环境与模型")
+    ec.MIN_BYTES["similarity_model"] = 100
+    sim_venv = os.path.join(tmp, "sim_venv")
+    sim_py = os.path.join(sim_venv, "Scripts", "python.exe")
+    sim_site = os.path.join(sim_venv, "Lib", "site-packages")
+    os.makedirs(sim_site)
+    os.makedirs(os.path.dirname(sim_py), exist_ok=True)
+    with open(sim_py, "wb") as f:
+        f.write(b"")
+    os.makedirs(os.path.join(sim_site, "transformers-5.11.0.dist-info"))
+    os.makedirs(os.path.join(sim_site, "torch-2.10.0.dist-info"))
+    sim_model = os.path.join(tmp, "sim_model")
+    os.makedirs(sim_model)
+    with open(os.path.join(sim_model, "config.json"), "w") as f:
+        f.write("{}")
+    with open(os.path.join(sim_model, "model.safetensors"), "wb") as f:
+        f.write(b"x" * 500)
+
+    def sim_snap(py=sim_py, model=sim_model, worker=None, build_running=False):
+        return {"python": py, "model": model, "worker": worker,
+                "build_running": build_running,
+                "transformers_required": "5.11.0"}
+
+    def run_sim(snap, mt=False, recap=False):
+        return ec.run_check(
+            localmt_model=ok_file, template_path="",
+            localmt_enabled=mt, local_recaption_enabled=recap,
+            localmt_status=None, local_recaption_running=False,
+            wash_running=False, similarity_status=snap)
+
+    rep = run_sim(sim_snap())
+    check("相似度分组出现", any(g.get("id") == "similarity" for g in rep["groups"]))
+    env_item = by_id(rep, "similarity_env")
+    model_item = by_id(rep, "similarity_model")
+    check("运行环境 ok 且报版本", env_item["status"] == "ok"
+          and "5.11.0" in env_item["detail"], str(env_item))
+    check("模型 ok 且报权重文件数", model_item["status"] == "ok"
+          and "1 个权重文件" in model_item["detail"], str(model_item))
+    check("相似度两项计入汇总", rep["summary"]["total"] == 6
+          and rep["summary"]["enabled"] == 3 and rep["summary"]["disabled"] == 3,
+          str(rep["summary"]))
+    check("全绿 healthy", rep["summary"]["healthy"] is True)
+
+    rep = run_sim(sim_snap(py=os.path.join(tmp, "no_sim_python.exe")))
+    it = by_id(rep, "similarity_env")
+    check("解释器缺失 -> fail", it["status"] == "fail", str(it))
+    check("解释器缺失 fix 指向安装脚本",
+          "setup_similarity_env.ps1" in it["fix"], it["fix"])
+    check("解释器缺失带路径", it["path"] == os.path.join(tmp, "no_sim_python.exe"))
+
+    # transformers 版本不对
+    bad_site = os.path.join(tmp, "sim_venv_bad", "Scripts", "python.exe")
+    bad_sp = os.path.join(tmp, "sim_venv_bad", "Lib", "site-packages")
+    os.makedirs(bad_sp)
+    os.makedirs(os.path.dirname(bad_site), exist_ok=True)
+    with open(bad_site, "wb") as f:
+        f.write(b"")
+    os.makedirs(os.path.join(bad_sp, "transformers-5.3.0.dist-info"))
+    os.makedirs(os.path.join(bad_sp, "torch-2.10.0.dist-info"))
+    rep = run_sim(sim_snap(py=bad_site))
+    it = by_id(rep, "similarity_env")
+    check("transformers 版本不符 -> fail", it["status"] == "fail"
+          and "5.11.0" in it["detail"] and "5.3.0" in it["detail"], str(it))
+
+    # 缺 torch
+    no_torch_site = os.path.join(tmp, "sim_venv_notorch", "Scripts", "python.exe")
+    no_torch_sp = os.path.join(tmp, "sim_venv_notorch", "Lib", "site-packages")
+    os.makedirs(no_torch_sp)
+    os.makedirs(os.path.dirname(no_torch_site), exist_ok=True)
+    with open(no_torch_site, "wb") as f:
+        f.write(b"")
+    os.makedirs(os.path.join(no_torch_sp, "transformers-5.11.0.dist-info"))
+    rep = run_sim(sim_snap(py=no_torch_site))
+    it = by_id(rep, "similarity_env")
+    check("缺 torch -> fail", it["status"] == "fail" and "torch" in it["detail"], str(it))
+
+    # 非 venv 解释器（没有 site-packages）→ warn
+    bare_py = os.path.join(tmp, "bare", "python.exe")
+    os.makedirs(os.path.dirname(bare_py))
+    with open(bare_py, "wb") as f:
+        f.write(b"")
+    rep = run_sim(sim_snap(py=bare_py))
+    it = by_id(rep, "similarity_env")
+    check("非 venv 解释器 -> warn", it["status"] == "warn", str(it))
+
+    # 模型目录四态
+    rep = run_sim(sim_snap(model=os.path.join(tmp, "no_sim_model")))
+    it = by_id(rep, "similarity_model")
+    check("模型目录缺失 -> fail", it["status"] == "fail", str(it))
+    no_cfg = os.path.join(tmp, "sim_model_nocfg")
+    os.makedirs(no_cfg)
+    with open(os.path.join(no_cfg, "model.safetensors"), "wb") as f:
+        f.write(b"x" * 500)
+    it = by_id(run_sim(sim_snap(model=no_cfg)), "similarity_model")
+    check("缺 config.json -> fail", it["status"] == "fail"
+          and "config.json" in it["detail"], str(it))
+    no_w = os.path.join(tmp, "sim_model_now")
+    os.makedirs(no_w)
+    with open(os.path.join(no_w, "config.json"), "w") as f:
+        f.write("{}")
+    it = by_id(run_sim(sim_snap(model=no_w)), "similarity_model")
+    check("没有 safetensors -> fail", it["status"] == "fail", str(it))
+    tiny_dir = os.path.join(tmp, "sim_model_tiny")
+    os.makedirs(tiny_dir)
+    with open(os.path.join(tiny_dir, "config.json"), "w") as f:
+        f.write("{}")
+    with open(os.path.join(tiny_dir, "model.safetensors"), "wb") as f:
+        f.write(b"x" * 10)
+    it = by_id(run_sim(sim_snap(model=tiny_dir)), "similarity_model")
+    check("权重过小 -> warn", it["status"] == "warn", str(it))
+
+    # 运行状态快照：已加载倒计时 / 构建中
+    rep = run_sim(sim_snap(worker={"loaded": True, "unload_in_seconds": 42.0}))
+    it = by_id(rep, "similarity_model")
+    check("worker 已加载状态", it["runtime"]["state"] == "loaded"
+          and "42 秒后卸载" in it["runtime"]["label"], str(it["runtime"]))
+    rep = run_sim(sim_snap(worker={"loaded": False}, build_running=True))
+    it = by_id(rep, "similarity_model")
+    check("构建中状态", it["runtime"]["state"] == "running"
+          and "构建" in it["runtime"]["label"], str(it["runtime"]))
+    check("运行状态不影响汇总", rep["summary"]["healthy"] is True)
+
+    print("\n11. 相似度检查只读")
+    before = {p: (os.path.getsize(p), os.stat(p).st_mtime_ns)
+              for p in (sim_py, os.path.join(sim_model, "config.json"),
+                        os.path.join(sim_model, "model.safetensors"))}
+    for _ in range(3):
+        run_sim(sim_snap(worker={"loaded": True, "unload_in_seconds": 10}))
+    after = {p: (os.path.getsize(p), os.stat(p).st_mtime_ns) for p in before}
+    check("反复检查不改解释器与模型文件", before == after, str(before))
+
 finally:
     for k, v in env_backup.items():
         if v is None:

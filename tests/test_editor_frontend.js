@@ -2882,6 +2882,298 @@ vm.runInContext(`api = globalThis.__origApi2;`, sandbox);
 
 }
 
+/* ------------------------------------------------------------------ */
+console.log('\n32. 图像相似度筛选（纯逻辑 + 渲染 + 设置字段）');
+{
+  const normMode = get('normalizeSimilarityMode');
+  const normSort = get('normalizeSimilaritySort');
+  const normTh = get('normalizeSimilarityThreshold');
+  const pct = get('similarityPercent');
+  const filterSort = get('similarityFilterAndSort');
+  const dupOrder = get('duplicateOrderedItems');
+  const keepPlan = get('duplicateKeepPlan');
+  const statusText = get('similarityStatusText');
+
+  check('模式：合法值保留', normMode('similar') === 'similar'
+    && normMode('duplicates') === 'duplicates' && normMode('off') === 'off');
+  check('模式：非法值回退 off', normMode('bogus') === 'off' && normMode(undefined) === 'off');
+  check('排序：默认 similarity', normSort(undefined) === 'similarity');
+  check('排序：stem 保留，非法回退', normSort('stem') === 'stem'
+    && normSort('x') === 'similarity');
+  check('阈值：空值回退 0.75', normTh(null) === 0.75 && normTh('') === 0.75
+    && normTh(undefined) === 0.75);
+  check('阈值：脏值回退 0.75', normTh('abc') === 0.75 && normTh(NaN) === 0.75);
+  check('阈值：夹到 0.50–0.99', normTh(0.2) === 0.5 && normTh(1.5) === 0.99
+    && normTh('0.92') === 0.92);
+  check('百分比：四舍五入', pct(0.873) === '87%' && pct(1) === '100%');
+  check('百分比：负数按 0，非法返回空串',
+    pct(-0.3) === '0%' && pct('abc') === '' && pct(undefined) === '');
+
+  const simItems = [{ stem: 'c' }, { stem: 'a' }, { stem: 'b' }, { stem: 'd' }];
+  const simScores = new Map([['a', 1], ['b', 0.9], ['c', 0.8], ['d', 0.5]]);
+  const sorted = filterSort(simItems, {
+    refStem: 'a', scores: simScores, threshold: 0.75, sort: 'similarity' });
+  check('相似过滤：参照置顶 + 按分数降序',
+    sorted.map((i) => i.stem).join(',') === 'a,b,c',
+    sorted.map((i) => i.stem).join(','));
+  const byStemOrder = filterSort(simItems, {
+    refStem: 'a', scores: simScores, threshold: 0.75, sort: 'stem' });
+  check('相似过滤：按编号保留输入顺序',
+    byStemOrder.map((i) => i.stem).join(',') === 'c,a,b',
+    byStemOrder.map((i) => i.stem).join(','));
+  const noRefScore = filterSort([{ stem: 'a' }, { stem: 'z' }], {
+    refStem: 'a', scores: new Map([['a', 1]]), threshold: 0.9, sort: 'similarity' });
+  check('相似过滤：参照图无分数也保留，缺分数其他图丢弃',
+    noRefScore.map((i) => i.stem).join(',') === 'a',
+    noRefScore.map((i) => i.stem).join(','));
+  const plainObjScores = filterSort([{ stem: 'a' }, { stem: 'b' }], {
+    refStem: 'a', scores: { a: 1, b: 0.95 }, threshold: 0.9, sort: 'similarity' });
+  check('相似过滤：兼容普通对象分数', plainObjScores.length === 2,
+    String(plainObjScores.length));
+
+  const dupItems = [{ stem: 'a' }, { stem: 'b' }, { stem: 'c' }, { stem: 'd' }];
+  const ordered = dupOrder(dupItems, [
+    { representative: 'c', stems: ['c', 'a'] },
+    { representative: 'b', stems: ['b', 'ghost'] },
+  ]);
+  check('重复组排序：按组顺序平铺且跳过已隐藏条目',
+    ordered.map((i) => i.stem).join(',') === 'c,a,b',
+    ordered.map((i) => i.stem).join(','));
+  check('重复组排序：空组返回空数组',
+    dupOrder(dupItems, []).length === 0 && dupOrder(dupItems, null).length === 0);
+
+  const plan = keepPlan([
+    { representative: 'a', stems: ['a', 'b', 'c'] },
+    { representative: 'd', stems: ['d', 'e'] },
+  ], new Set(['a', 'b', 'e']));
+  check('每组留首张：只选可见的非代表', plan.join(',') === 'b,e', plan.join(','));
+  check('每组留首张：空组返回空数组', keepPlan(null, new Set(['a'])).length === 0);
+
+  check('状态：解释器缺失 warn',
+    statusText({ python_exists: false }).tone === 'warn');
+  check('状态：模型缺失 warn',
+    statusText({ python_exists: true, model_exists: false }).text.includes('模型'));
+  check('状态：构建中显示进度',
+    statusText({ python_exists: true, model_exists: true, index: { state: 'missing' },
+                 build: { running: true, done: 3, total: 10 } }).text.includes('3/10'));
+  check('状态：另一数据集构建中 busy',
+    statusText({ python_exists: true, model_exists: true, index: { state: 'missing' },
+                 build: { running: false, busy_other: true } }).tone === 'busy');
+  check('状态：构建失败显示错误',
+    statusText({ python_exists: true, model_exists: true, index: { state: 'stale' },
+                 build: { last_error: 'boom' } }).text.includes('boom'));
+  check('状态：就绪带张数',
+    statusText({ python_exists: true, model_exists: true,
+                 index: { state: 'ready', count: 95 }, build: {} }).text.includes('95'));
+  check('状态：过期带差异明细',
+    statusText({ python_exists: true, model_exists: true,
+                 index: { state: 'stale', missing: 2, changed: 1, removed: 3 },
+                 build: {} }).text.includes('新增 2'));
+  check('状态：模型更换原因',
+    statusText({ python_exists: true, model_exists: true,
+                 index: { state: 'stale', reason: 'model_changed' },
+                 build: {} }).text.includes('模型已更换'));
+
+  // visibleItems：审阅筛选 → 搜索 → 相似度视图（AND）。
+  vm.runInContext(`
+    state.items = [
+      { stem: 'a', image: 'a.png', reviewed: false },
+      { stem: 'b', image: 'b.png', reviewed: true },
+      { stem: 'c', image: 'c.png', reviewed: false },
+      { stem: 'd', image: 'd.png', reviewed: false },
+    ];
+    state.reviewFilter = 'all';
+    state.fileQuery = '';
+    state.searchHits = null;
+    state.simMode = 'similar';
+    state.simRefStem = 'a';
+    state.simThreshold = 0.75;
+    state.simSort = 'similarity';
+    state.simScores = new Map([['a', 1], ['b', 0.9], ['c', 0.8], ['d', 0.5]]);
+  `, sandbox);
+  check('visibleItems 套用相似度排序',
+    get('visibleItems()').map((i) => i.stem).join(',') === 'a,b,c',
+    get('visibleItems()').map((i) => i.stem).join(','));
+  vm.runInContext(`state.reviewFilter = 'unreviewed';`, sandbox);
+  check('相似度筛选与审阅筛选 AND',
+    get('visibleItems()').map((i) => i.stem).join(',') === 'a,c',
+    get('visibleItems()').map((i) => i.stem).join(','));
+  vm.runInContext(`
+    state.reviewFilter = 'all';
+    state.fileQuery = 'b';
+    state.searchHits = new Set(['b', 'd']);
+  `, sandbox);
+  check('相似度筛选与搜索 AND',
+    get('visibleItems()').map((i) => i.stem).join(',') === 'b',
+    get('visibleItems()').map((i) => i.stem).join(','));
+  vm.runInContext(`
+    state.fileQuery = '';
+    state.searchHits = null;
+    state.simMode = 'duplicates';
+    state.simGroups = [{ representative: 'b', stems: ['c', 'b'], size: 2,
+                         scores: { b: 0.98, c: 0.93 } }];
+  `, sandbox);
+  check('visibleItems 重复组按组顺序',
+    get('visibleItems()').map((i) => i.stem).join(',') === 'c,b',
+    get('visibleItems()').map((i) => i.stem).join(','));
+
+  // 渲染：重复组组头 + 分数徽标 + 列表行。
+  vm.runInContext(`
+    state.items = [
+      { stem: 'a', image: 'a.png', reviewed: false },
+      { stem: 'b', image: 'b.png', reviewed: false },
+      { stem: 'c', image: 'c.png', reviewed: false },
+    ];
+    state.thumbMode = false;
+    state.reviewFilter = 'all';
+    state.fileQuery = '';
+    state.searchHits = null;
+    state.simMode = 'duplicates';
+    state.simGroups = [{ representative: 'a', stems: ['b', 'a'], size: 2,
+                         scores: { a: 0.98, b: 0.95 } }];
+    renderFileList();
+  `, sandbox);
+  const simChildren = fileListEl.children;
+  check('重复组渲染组头在前', simChildren.length === 3
+    && simChildren[0].className.includes('sim-group-head')
+    && simChildren[0].textContent.includes('重复组 2 张')
+    && simChildren[0].textContent.includes('代表 a'),
+    JSON.stringify(simChildren.map((c) => c.className)));
+  const rowB = simChildren[1];
+  const rowA = simChildren[2];
+  const badgeB = (rowB.children || []).find((c) => c.className.includes('sim-score'));
+  const badgeA = (rowA.children || []).find((c) => c.className.includes('sim-score'));
+  check('重复组行带相似度百分比', badgeB && badgeB.textContent === '95%',
+    badgeB && badgeB.textContent);
+  check('重复组代表分数显示', badgeA && badgeA.textContent === '98%',
+    badgeA && badgeA.textContent);
+
+  vm.runInContext(`
+    state.simMode = 'similar';
+    state.simRefStem = 'a';
+    state.simThreshold = 0.75;
+    state.simSort = 'similarity';
+    state.simScores = new Map([['a', 1], ['b', 0.9], ['c', 0.8]]);
+    renderFileList();
+  `, sandbox);
+  const simModeChildren = fileListEl.children;
+  check('相似列表行数受阈值约束', simModeChildren.length === 3,
+    String(simModeChildren.length));
+  const refBadge = (simModeChildren[0].children || [])
+    .find((c) => c.className.includes('sim-score'));
+  check('参照图置顶并标「参照」',
+    simModeChildren[0].dataset.stem === 'a' && refBadge
+    && refBadge.textContent === '参照' && refBadge.className.includes('ref'),
+    refBadge && refBadge.textContent);
+
+  // 阈值变化：写 localStorage、清空勾选、本地即时过滤。
+  vm.runInContext(`
+    state.selected = new Set(['b']);
+    setSimilarityThreshold(0.85);
+  `, sandbox);
+  check('阈值变化清空勾选', get('state').selected.size === 0,
+    String(get('state').selected.size));
+  check('阈值变化持久化',
+    sandbox.localStorage.getItem('captionEditor.simThreshold') === '0.85',
+    sandbox.localStorage.getItem('captionEditor.simThreshold'));
+  check('阈值变化后可见集合即时收窄',
+    get('visibleItems()').map((i) => i.stem).join(',') === 'a,b',
+    get('visibleItems()').map((i) => i.stem).join(','));
+
+  // 每组留首张：勾选当前可见的非代表项。
+  vm.runInContext(`
+    state.simMode = 'duplicates';
+    state.simGroups = [
+      { representative: 'a', stems: ['a', 'b', 'c'], size: 3,
+        scores: { a: 0.99, b: 0.97, c: 0.96 } },
+    ];
+    state.selected = new Set();
+    keepOnePerDuplicateGroup();
+  `, sandbox);
+  check('每组留首张勾选 b、c',
+    Array.from(get('state').selected).sort().join(',') === 'b,c',
+    JSON.stringify(Array.from(get('state').selected)));
+
+  // 空列表提示：相似度筛选用尽可一键清除。
+  vm.runInContext(`
+    state.items = [{ stem: 'a', image: 'a.png', reviewed: false }];
+    state.currentStem = 'a';
+    state.simMode = 'duplicates';
+    state.simGroups = [];
+    state.reviewFilter = 'all';
+    state.fileQuery = '';
+    state.searchHits = null;
+    renderFileList();
+  `, sandbox);
+  const simEmpty = fileListEl.children[0];
+  check('重复组为空时的空态文案',
+    simEmpty.textContent.includes('没有找到近似重复的图片'),
+    simEmpty.textContent);
+  check('空态提供查看全部按钮', (simEmpty.children || [])
+    .some((c) => c.tagName === 'BUTTON' && c.textContent === '查看全部'));
+
+  // 复位，避免影响后面的异步检查。
+  vm.runInContext(`
+    state.simMode = 'off';
+    state.simRefStem = null;
+    state.simScores = null;
+    state.simGroups = null;
+    state.simThreshold = 0.75;
+    state.simSort = 'similarity';
+    state.simStatus = null;
+    state.selected = new Set();
+    state.currentStem = null;
+    state.root = '';
+    state.thumbMode = true;
+    state.reviewFilter = 'all';
+    localStorage.removeItem('captionEditor.simThreshold');
+    localStorage.removeItem('captionEditor.simSort');
+  `, sandbox);
+}
+
+// 索引 HTML 里控件齐全（id 是 app-*.js 的隐式契约）。
+check('index.html 有相似度模式下拉', editorHtml.includes('id="similarityMode"'));
+check('index.html 有阈值滑块与预设',
+  editorHtml.includes('id="similarityThreshold"')
+  && editorHtml.includes('id="btnSimilarPreset"')
+  && editorHtml.includes('id="btnDuplicatePreset"'));
+check('index.html 有参照 chip 与排序',
+  editorHtml.includes('id="similarityRefChip"')
+  && editorHtml.includes('id="similaritySort"'));
+check('index.html 有图卡找相似按钮', editorHtml.includes('id="btnFindSimilar"'));
+check('index.html 有每组留首张按钮', editorHtml.includes('id="btnKeepOnePerGroup"'));
+check('index.html 有相似度设置字段',
+  editorHtml.includes('id="similarityPythonInput"')
+  && editorHtml.includes('id="similarityModelInput"')
+  && editorHtml.includes('id="similarityIdleTimeoutInput"'));
+check('script_order 含 app-similarity.js',
+  require('./script_order').SCRIPTS.includes('app-similarity.js'));
+
+// 设置未保存改动：相似度字段变化计入 pending。
+const simDirtyBase = {
+  similarityPython: 'D:/venv/Scripts/python.exe',
+  similarityModel: 'D:/models/weMM',
+  similarityIdleTimeout: '120',
+};
+const simDirtySame = get('settingsDirtyFields')(
+  { ...simDirtyBase }, { ...simDirtyBase });
+check('相似度字段未改不报脏',
+  simDirtySame.pending.length === 0, JSON.stringify(simDirtySame));
+const simDirtyChanged = get('settingsDirtyFields')(
+  { ...simDirtyBase, similarityModel: 'E:/models/weMM',
+    similarityPython: 'D:\\venv\\Scripts\\python.exe' },
+  { ...simDirtyBase });
+check('相似度路径分隔符差异不算脏（python 未变）',
+  !simDirtyChanged.pending.includes('相似度运行环境'),
+  JSON.stringify(simDirtyChanged));
+check('相似度模型目录变化计入 pending',
+  simDirtyChanged.pending.includes('相似度模型目录'),
+  JSON.stringify(simDirtyChanged));
+const simDirtyIdle = get('settingsDirtyFields')(
+  { ...simDirtyBase, similarityIdleTimeout: '60' }, { ...simDirtyBase });
+check('相似度空闲卸载变化计入 pending',
+  simDirtyIdle.pending.includes('相似度空闲卸载时间'), JSON.stringify(simDirtyIdle));
+
 // 汇总由最后一节（异步）收尾后调用，见 28.8。
 function finish() {
   console.log('\n' + '='.repeat(68));
