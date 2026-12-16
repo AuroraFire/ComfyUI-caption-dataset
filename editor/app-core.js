@@ -68,8 +68,8 @@ const state = {
   simStatus: null,
   simSeq: 0,
   simRoot: '',
-  // 批量删除的勾选集合。只在内存里；切换数据集 / 搜索词时清空，
-  // 避免删掉当前列表里根本看不见的条目。
+  // 批量操作（删除 / 格式转换）的勾选集合。只在内存里；切换数据集 / 搜索词时
+  // 清空，避免对当前列表里根本看不见的条目执行批量操作。
   selected: new Set(),
   // 以文搜图的结果。null = 还没查（此时退回本地按编号过滤），
   // Map 的键是 stem，值是含命中片段的那条记录。
@@ -1644,7 +1644,7 @@ function setReviewFilter(mode) {
   const select = document.getElementById('reviewFilter');
   if (select) select.value = state.reviewFilter;
   // 审阅筛选一变，可见集合就变了；上一轮的勾选不能留着，
-  // 否则用户会以为「看不见的条目也还会被删」。
+  // 否则用户会以为「看不见的条目也会被批量操作带走」。
   clearFileSelection();
   try {
     localStorage.setItem('captionEditor.reviewFilter', state.reviewFilter);
@@ -1782,7 +1782,7 @@ function renderFileList() {
  * 1. **有搜索/审阅筛选时不允许拖**。可见集合只是所有条目的一部分，
  *    而换号是对整个数据集做的——拖动一个被过滤后的子集再重排，用户看到的
  *    顺序和实际写入的编号会完全对不上。宁可禁用，也不做「只对可见的换号」。
- * 2. **批量勾选中不允许拖**。选中的那些是「准备删除」的对象，
+ * 2. **批量勾选中不允许拖**。选中的那些是「准备批量操作」的对象，
  *    拖动会顺手改变下标，勾选状态与用户意图脱节。
  * 3. **拖动只重排 state.items**，落位后立刻走 rename 预览；
  *    取消时 loadList() 整体刷新，顺序自然回到服务器顺序。
@@ -1846,7 +1846,7 @@ function filterHintText(matched) {
 }
 
 /** 改搜索词：先把勾选清干净——搜索一变，可见集合就变了，
- *  留着上一轮的勾选等于给了「删除看不见的条目」一条路。
+ *  留着上一轮的勾选等于给了「批量操作看不见的条目」一条路。
  *  `schedule=false` 供「清空过滤」这类同步流程用，避免额外触发一次
  *  renderEditor（搜索框里敲字才需要它跟着刷高亮）。 */
 function setFileQuery(value, { schedule = true } = {}) {
@@ -2136,7 +2136,11 @@ function renderImage(item) {
   if (!item) return;
 
   const img = document.createElement('img');
-  img.src = `${API}/image?root=${encodeURIComponent(state.root)}&name=${encodeURIComponent(item.image)}`;
+  // 同扩展名重压后 URL 必须变；优先用后端随条目返回的图片版本签名。
+  const version = item.image_mtime_ns
+    ? `${item.image_mtime_ns}-${item.image_size || 0}` : String(Date.now());
+  img.src = `${API}/image?root=${encodeURIComponent(state.root)}`
+    + `&name=${encodeURIComponent(item.image)}&v=${encodeURIComponent(version)}`;
   img.alt = item.image;
   img.onload = () => {
     // 分辨率只显示一处：下方操作区、文件名旁边（表头那处已移除）。

@@ -476,23 +476,36 @@ def rename_stem(root: str, old: str, new: str) -> dict:
     return {"ok": True, "old": old, "new": new, "moved": moved}
 
 
-def _resolve_image_path(root: str, stem: str, *, allow_hidden: bool = False) -> str | None:
-    """从目录枚举中按 stem 找真实文件（与 routes._resolve_image 同一防线的本模块版）。
+def image_paths_for_stem(root: str, stem: str, *,
+                         allow_hidden: bool = False) -> list[str]:
+    """返回目录里与 stem 完全匹配的全部图片路径（排序后，供歧义检测）。
 
-    `allow_hidden` 供两步改名的第二阶段用：临时名以点开头（有意躲开所有清单），
-    那时必须能把它找回来；对外部请求仍然拒绝隐藏文件。
+    stem 只用于和目录枚举结果比较，不参与路径拼接。`allow_hidden` 供两步改名
+    的第二阶段使用；对外部请求仍拒绝点开头文件。
     """
-    for name in os.listdir(root):
+    from .nodes import IMAGE_EXTS
+
+    out = []
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return out
+    for name in names:
         full = os.path.join(root, name)
         if not os.path.isfile(full):
             continue
         if not allow_hidden and name.startswith("."):
             continue
-        if os.path.splitext(name)[0] == stem:
-            from .nodes import IMAGE_EXTS
-            if os.path.splitext(name)[1].lower() in IMAGE_EXTS:
-                return full
-    return None
+        base, ext = os.path.splitext(name)
+        if base == stem and ext.lower() in IMAGE_EXTS:
+            out.append(full)
+    return out
+
+
+def _resolve_image_path(root: str, stem: str, *, allow_hidden: bool = False) -> str | None:
+    """从目录枚举中按 stem 找真实文件（与 routes._resolve_image 同一防线的本模块版）。"""
+    paths = image_paths_for_stem(root, stem, allow_hidden=allow_hidden)
+    return paths[0] if paths else None
 
 
 def _cleanup_renamings(root: str) -> int:
@@ -671,7 +684,8 @@ def _rewrite_index_row(root: str, old_md5: str, new_md5: str, new_ext: str) -> d
 
 
 def replace_image(root: str, stem: str, data: bytes, *,
-                  new_ext: str | None = None) -> dict:
+                  new_ext: str | None = None,
+                  expected_old_md5: str | None = None) -> dict:
     """把某张图的文件内容换成 `data`，stem 不变，原图归档到 original/。
 
     顺序是刻意的：
@@ -692,10 +706,17 @@ def replace_image(root: str, stem: str, data: bytes, *,
     old_ext = os.path.splitext(img)[1].lstrip(".").lower()
     ext = (new_ext or _detect_ext(data, fallback=old_ext or "png")).lower()
     old_md5 = image_md5(img)
+    if expected_old_md5 and old_md5.lower() != str(expected_old_md5).lower():
+        raise DatasetError("图片在预览后已变化，请重新生成预览")
     new_md5 = hashlib.md5(data).hexdigest()
 
-    archived = _archive_one(root, img, stem)
     target = os.path.join(root, f"{stem}.{ext}")
+    same_target = os.path.normcase(os.path.abspath(target)) == os.path.normcase(
+        os.path.abspath(img))
+    if not same_target and os.path.exists(target):
+        raise DatasetError(f"目标文件已存在: {stem}.{ext}")
+
+    archived = _archive_one(root, img, stem)
     tmp = target + ".tmp"
     try:
         with open(tmp, "wb") as f:

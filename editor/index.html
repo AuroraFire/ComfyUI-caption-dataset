@@ -129,6 +129,8 @@
                     title="向当前数据集上传图片">⬆ 上传</button>
             <button class="btn btn-outline-secondary" id="btnRenameBatch"
                     title="批量重命名（前缀/重新编号，先预览后应用）">✏ 重命名…</button>
+            <button class="btn btn-outline-secondary" id="btnConvertBatch"
+                    title="批量转换图片格式（先预览计划，再逐张执行）">⇄ 转换…</button>
           </div>
           <div class="form-check form-check-inline upload-autoname">
             <input class="form-check-input" type="checkbox" id="uploadAutoName">
@@ -222,6 +224,10 @@
           <button class="btn btn-sm btn-outline-secondary" id="btnLocateCurrent"
                   title="定位到左侧列表中的当前位置（Ctrl+L）" disabled>
             ⌖ 定位到列表
+          </button>
+          <button class="btn btn-sm btn-outline-secondary" id="btnConvertOne"
+                  title="转换这张图片的格式（先预览再替换）" disabled>
+            ⇄ 转换格式
           </button>
         </div>
       </div>
@@ -1369,6 +1375,113 @@
   </div>
 </div>
 
+<!-- 图片格式转换：单张先编码预览；批量先生成只读计划，再逐张执行。 -->
+<div class="modal fade" id="convertModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered modal-xl convert-dialog">
+    <div class="modal-content">
+      <div class="modal-header py-2">
+        <h6 class="modal-title" id="convertModalTitle">图片格式转换</h6>
+        <small class="text-muted ms-2" id="convertScopeHint"></small>
+        <button type="button" class="btn-close ms-auto" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div class="convert-settings">
+          <div class="convert-field">
+            <label class="form-label small mb-1" for="convertTarget">目标格式</label>
+            <select class="form-select form-select-sm" id="convertTarget">
+              <option value="">请选择目标格式…</option>
+              <option value="png">PNG（无损）</option>
+              <option value="jpg">JPEG（有损）</option>
+              <option value="webp">WebP</option>
+            </select>
+          </div>
+          <div class="convert-field" id="convertQualityRow" hidden>
+            <label class="form-label small mb-1" for="convertQuality">
+              质量 <span id="convertQualityVal">90</span>
+            </label>
+            <input type="range" class="form-range" id="convertQuality"
+                   min="1" max="100" value="90">
+          </div>
+          <div class="convert-field" id="convertLosslessRow" hidden>
+            <div class="form-check mb-1">
+              <input class="form-check-input" type="checkbox" id="convertLossless">
+              <label class="form-check-label small" for="convertLossless">无损 WebP</label>
+            </div>
+          </div>
+          <div class="convert-field" id="convertBgRow" hidden>
+            <label class="form-label small mb-1" for="convertBg">透明背景色</label>
+            <input type="color" class="form-control form-control-color form-control-sm"
+                   id="convertBg" value="#ffffff" title="JPEG 不支持透明，透明区域铺到这个颜色">
+          </div>
+          <div class="convert-field convert-first-frame">
+            <div class="form-check mb-1">
+              <input class="form-check-input" type="checkbox" id="convertFirstFrame">
+              <label class="form-check-label small" for="convertFirstFrame"
+                     title="GIF、动态 WebP、多页 TIFF/APNG 默认跳过；勾选后只转换第一帧">
+                仅转换第一帧（动图 / 多页图）
+              </label>
+            </div>
+          </div>
+          <button type="button" class="btn btn-sm btn-outline-primary" id="btnConvertPreview"
+                  disabled>生成预览</button>
+        </div>
+        <div class="convert-scope-row" id="convertBatchScopeRow" hidden>
+          <label class="small text-muted" for="convertScope">批量范围</label>
+          <select class="form-select form-select-sm" id="convertScope">
+            <option value="selected">已勾选项</option>
+            <option value="filtered">当前筛选结果</option>
+            <option value="all">全部图片</option>
+          </select>
+          <span class="small text-muted">「全部图片」需手动选择，避免误转整库</span>
+        </div>
+        <div class="small mt-1" id="convertHint"></div>
+
+        <div id="convertSingleBox" class="mt-2" hidden>
+          <div class="wash-compare" id="convertCompare">
+            <div class="wash-cmp">
+              <div class="wash-cmp-title">
+                <span>原图</span>
+                <span class="wash-dim" id="convertOrigDim"></span>
+              </div>
+              <div class="wash-cmp-body">
+                <img id="convertOrigImg" alt="原图">
+              </div>
+            </div>
+            <div class="wash-cmp">
+              <div class="wash-cmp-title">
+                <span>转换结果</span>
+                <span class="wash-dim" id="convertNewDim"></span>
+              </div>
+              <div class="wash-cmp-body">
+                <img id="convertNewImg" alt="转换结果">
+              </div>
+            </div>
+          </div>
+          <div class="small mt-2" id="convertSingleInfo"></div>
+          <div class="small text-warning-emphasis mt-1" id="convertSingleWarnings"></div>
+        </div>
+
+        <div id="convertBatchBox" class="mt-2" hidden>
+          <div class="small mb-2" id="convertBatchSummary"></div>
+          <div class="small text-warning-emphasis mb-2" id="convertBatchWarnings"></div>
+          <ul class="small ps-3 mb-2 convert-issue-list" id="convertBatchIssueList"></ul>
+          <div class="small text-muted mb-1" id="convertBatchProgress"></div>
+          <div class="convert-result small" id="convertBatchResult" hidden></div>
+        </div>
+      </div>
+      <div class="modal-footer py-1">
+        <span class="small text-muted me-auto" id="convertFooterNote"></span>
+        <button type="button" class="btn btn-sm btn-outline-warning" id="btnConvertCancelRun"
+                hidden>取消剩余</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary"
+                data-bs-dismiss="modal">关闭</button>
+        <button type="button" class="btn btn-sm btn-primary" id="btnConvertApply"
+                hidden disabled>替换原图</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- 局部编辑：在大图上用画笔/矩形标区域，每个区域一句指令。
      结果仍走 washModal 预览；这里不碰磁盘、不保存标记图。 -->
 <div class="modal fade" id="localEditModal" tabindex="-1">
@@ -1433,6 +1546,7 @@
 <script src="/caption-editor/web/app-fav.js"></script>
 <script src="/caption-editor/web/app-history.js"></script>
 <script src="/caption-editor/web/app-images.js"></script>
+<script src="/caption-editor/web/app-convert.js"></script>
 <script src="/caption-editor/web/app-local-edit.js"></script>
 <script src="/caption-editor/web/app-similarity.js"></script>
 <script src="/caption-editor/web/app-env.js"></script>

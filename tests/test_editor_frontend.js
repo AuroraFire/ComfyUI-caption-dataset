@@ -2613,6 +2613,353 @@ const envAsyncChecks = (async () => {
     sandbox.fetch = realFetch3;
   }
 
+  /* 32. 图片格式转换：单张预览/应用/放弃，批量计划/逐条执行/取消 */
+  {
+    const realFetchConv = sandbox.fetch;
+    const calls = [];
+    const applyBodies = [];
+    let previewResponse = null;
+    let planResponse = null;
+    let applyHandler = null;
+    let listItems = [];
+    const textOf = (node) => {
+      if (!node) return '';
+      const own = String(node.textContent || '');
+      const kids = (node.children || []).map(textOf).join('\n');
+      return kids ? `${own}\n${kids}` : own;
+    };
+
+    const reply = (payload) => ({
+      ok: true, status: 200, text: async () => JSON.stringify(payload) });
+    sandbox.fetch = async (url, opts) => {
+      const u = String(url);
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      calls.push({ url: u, body });
+      if (u.includes('/image/convert/preview') && opts && opts.method === 'POST') {
+        return reply(previewResponse);
+      }
+      if (u.includes('/image/convert/apply')) {
+        return reply({ ok: true, ext: 'jpg', index: { updated: 1 },
+          reviewed_cleared: true });
+      }
+      if (u.includes('/image/convert/discard')) return reply({ ok: true });
+      if (u.includes('/images/convert-plan')) return reply(planResponse);
+      if (u.includes('/images/convert-apply')) {
+        applyBodies.push(body);
+        return reply(applyHandler(body));
+      }
+      if (u.includes('/list?')) {
+        return reply({ root: 'D:/data', items: listItems,
+          stats: { total: listItems.length, captioned: 0 } });
+      }
+      return reply({ ok: true });
+    };
+
+    const ro = get('convertReadOptionsFrom')(
+      'webp', '80', true, '#ffffff', false);
+    check('32.1 读取 WebP 无损参数',
+      ro.options && ro.options.target === 'webp' && ro.options.lossless === true,
+      JSON.stringify(ro));
+    const roBad = get('convertReadOptionsFrom')(
+      '', '90', false, '#ffffff', false);
+    check('32.2 未选目标返回错误', !!roBad.error, JSON.stringify(roBad));
+    const roQ = get('convertReadOptionsFrom')(
+      'jpg', '101', false, '#ffffff', false);
+    check('32.3 非法质量返回错误', !!roQ.error, JSON.stringify(roQ));
+    check('32.4 范围选 stem 去重保序',
+      JSON.stringify(get('convertScopeStems')(
+        'filtered', [{ stem: 'a' }], [{ stem: 'b' }, { stem: 'b' }],
+        [{ stem: 'a' }, { stem: 'b' }])) === '["b"]',
+      JSON.stringify(get('convertScopeStems')(
+        'filtered', [{ stem: 'a' }], [{ stem: 'b' }, { stem: 'b' }],
+        [{ stem: 'a' }, { stem: 'b' }])));
+
+    vm.runInContext(`
+      state.root = 'D:/data';
+      state.items = [{ stem: 's1', image: 's1.png', image_mtime_ns: 123,
+                       image_size: 456, has_caption: true, reviewed: true }];
+      state.currentStem = 's1';
+      state.selected = new Set();
+      state.fileQuery = '';
+      state.reviewFilter = 'all';
+      state.searchHits = null;
+      state.searchByStem = null;
+      state.thumbMode = false;
+      state.sentences = ['draft caption'];
+      state.seps = [''];
+      state.dirty = true;
+    `, sandbox);
+    listItems = [{ stem: 's1', image: 's1.jpg', image_mtime_ns: 999,
+                   image_size: 600, has_caption: true, reviewed: false }];
+    get('wireImageConversion')();
+    get('syncImageActionButtons')();
+    check('32.5 当前图存在时单张转换按钮可用',
+      el('btnConvertOne').disabled === false, String(el('btnConvertOne').disabled));
+
+    el('convertTarget').value = 'png';
+    el('btnConvertOne').onclick();
+    check('32.6 打开单张转换不预选目标',
+      el('convertTarget').value === '' && el('btnConvertPreview').disabled === true,
+      `${el('convertTarget').value} ${el('btnConvertPreview').disabled}`);
+    check('32.7 单张弹窗标题含 stem',
+      el('convertModalTitle').textContent.includes('s1'),
+      el('convertModalTitle').textContent);
+
+    el('convertTarget').value = 'jpg';
+    el('convertQuality').value = '85';
+    el('convertBg').value = '#00ff00';
+    el('convertFirstFrame').checked = false;
+    get('convertSyncControls')();
+    previewResponse = {
+      ok: true, blocked: false, token: 'b'.repeat(32),
+      preview_url: '/caption-editor/api/image/convert/preview?token=' + 'b'.repeat(32),
+      target: 'jpg',
+      options: { target: 'jpg', quality: 85, lossless: false,
+        background: '#00ff00', allow_first_frame: false },
+      source: { width: 10, height: 8, size: 1000 },
+      result: { width: 10, height: 8, size: 600 },
+      source_image: 's1.png', new_image: 's1.jpg',
+      no_change: false, allow_apply: true, reviewed: true,
+      warnings: [{ code: 'alpha_flattened', message: '透明区域将铺到背景色 #00ff00' }],
+    };
+    await el('btnConvertPreview').onclick();
+    const singlePreviewCall = calls.find((c) => c.url.includes('/image/convert/preview')
+      && c.body);
+    check('32.8 单张预览请求携带选项',
+      singlePreviewCall && singlePreviewCall.body.stem === 's1'
+      && singlePreviewCall.body.target === 'jpg'
+      && singlePreviewCall.body.quality === 85
+      && singlePreviewCall.body.background === '#00ff00',
+      JSON.stringify(singlePreviewCall && singlePreviewCall.body));
+    check('32.9 单张预览展示原图与结果',
+      el('convertOrigImg').src.includes('name=s1.png')
+      && el('convertOrigImg').src.includes('v=123-456')
+      && el('convertNewImg').src.includes('/image/convert/preview?token='),
+      `${el('convertOrigImg').src} | ${el('convertNewImg').src}`);
+    check('32.10 单张预览显示警告与页脚提示',
+      textOf(el('convertSingleWarnings')).includes('透明区域')
+      && textOf(el('convertSingleWarnings')).includes('审阅标记')
+      && el('convertFooterNote').textContent.includes('original/'),
+      textOf(el('convertSingleWarnings')));
+    check('32.11 可应用时按钮为替换原图',
+      el('btnConvertApply').hidden === false
+      && el('btnConvertApply').disabled === false
+      && el('btnConvertApply').textContent === '替换原图',
+      el('btnConvertApply').textContent);
+
+    await el('btnConvertApply').onclick();
+    const singleApplyCall = calls.find((c) => c.url.includes('/image/convert/apply'));
+    check('32.12 单张应用提交 token', !!singleApplyCall
+      && singleApplyCall.body.token === 'b'.repeat(32)
+      && singleApplyCall.body.stem === 's1',
+      JSON.stringify(singleApplyCall && singleApplyCall.body));
+    check('32.13 单张应用后刷新列表与当前图',
+      get('state').items[0].image === 's1.jpg'
+      && el('imageActionsFile').textContent === 's1.jpg',
+      `${get('state').items[0].image} / ${el('imageActionsFile').textContent}`);
+    const refreshedImg = ((el('imagePane').children[0] || {}).children || [])[0];
+    check('32.13b 主图 URL 使用后端版本签名',
+      !!refreshedImg && String(refreshedImg.src || '').includes('v=999-600'),
+      refreshedImg && refreshedImg.src);
+    check('32.14 转换不丢编辑区字幕草稿',
+      JSON.stringify(get('state').sentences) === '["draft caption"]',
+      JSON.stringify(get('state').sentences));
+
+    // 放弃/关闭清理暂存
+    el('convertTarget').value = 'png';
+    el('btnConvertOne').onclick();
+    el('convertTarget').value = 'png';
+    previewResponse = {
+      ...previewResponse, token: 'c'.repeat(32),
+      preview_url: '/caption-editor/api/image/convert/preview?token=' + 'c'.repeat(32),
+      target: 'png', new_image: 's1.png',
+      warnings: [], allow_apply: true, no_change: false,
+    };
+    await el('btnConvertPreview').onclick();
+    get('convertCleanupOnClose')();
+    check('32.15 关闭弹窗放弃单张暂存',
+      calls.some((c) => c.url.includes('/image/convert/discard')
+        && c.body && c.body.token === 'c'.repeat(32)),
+      JSON.stringify(calls.filter((c) => c.url.includes('discard'))));
+
+    // 无变化与动图拦截
+    el('convertTarget').value = 'png';
+    el('btnConvertOne').onclick();
+    el('convertTarget').value = 'png';
+    previewResponse = {
+      ...previewResponse, token: 'd'.repeat(32), no_change: true,
+      allow_apply: false, warnings: [],
+    };
+    await el('btnConvertPreview').onclick();
+    check('32.16 无变化禁用应用',
+      el('btnConvertApply').disabled === true
+      && el('btnConvertApply').textContent === '无需转换',
+      el('btnConvertApply').textContent);
+    get('convertCleanupOnClose')();
+
+    el('convertTarget').value = 'png';
+    el('btnConvertOne').onclick();
+    el('convertTarget').value = 'png';
+    previewResponse = {
+      ok: true, blocked: true, code: 'animated',
+      message: '检测到动图或多页图片；请勾选「仅转换第一帧」后再试',
+      target: 'png',
+      options: { target: 'png', quality: 90, lossless: false,
+        background: '#ffffff', allow_first_frame: false },
+      source: { width: 10, height: 6 }, warnings: [{ code: 'first_frame_only',
+        message: '仅转换第一帧（原图共 2 帧/页）' }],
+    };
+    await el('btnConvertPreview').onclick();
+    check('32.17 动图拦截不显示应用按钮',
+      el('btnConvertApply').hidden === true
+      && textOf(el('convertSingleWarnings')).includes('仅转换第一帧'),
+      textOf(el('convertSingleWarnings')));
+    get('convertCleanupOnClose')();
+
+    // 批量：默认范围、计划、逐条执行与失败隔离
+    vm.runInContext(`
+      state.items = [
+        { stem: 'n1', image: 'n1.png', image_mtime_ns: 11, image_size: 111,
+          has_caption: true, reviewed: true },
+        { stem: 'n2', image: 'n2.png', image_mtime_ns: 22, image_size: 222,
+          has_caption: true, reviewed: false },
+        { stem: 'n3', image: 'n3.gif', image_mtime_ns: 33, image_size: 333,
+          has_caption: false, reviewed: false },
+      ];
+      state.currentStem = 'n1';
+      state.selected = new Set(['n2']);
+      state.changed = true;
+    `, sandbox);
+    el('btnConvertBatch').onclick();
+    check('32.18 有勾选时批量默认已勾选项',
+      el('convertScope').value === 'selected'
+      && el('convertScopeHint').textContent.includes('已勾选项')
+      && el('convertScopeHint').textContent.includes('1 张'),
+      `${el('convertScope').value} / ${el('convertScopeHint').textContent}`);
+    el('convertScope').value = 'filtered';
+    get('convertUpdateScopeHint')();
+    check('32.19 切换范围显示实际数量',
+      el('convertScopeHint').textContent.includes('当前筛选结果')
+      && el('convertScopeHint').textContent.includes('3 张'),
+      el('convertScopeHint').textContent);
+    el('convertTarget').value = 'webp';
+    el('convertQuality').value = '80';
+    el('convertLossless').checked = false;
+    get('convertSyncControls')();
+    planResponse = {
+      ok: true, target: 'webp',
+      options: { target: 'webp', quality: 80, lossless: false,
+        background: '#ffffff', allow_first_frame: false },
+      items: [
+        { stem: 'n1', image: 'n1.png', status: 'ready', size: 111,
+          mtime_ns: 11, reviewed: true, transparent: true,
+          warnings: [{ code: 'same_format_lossy', message: '代际损失' }] },
+        { stem: 'n2', image: 'n2.png', status: 'ready', size: 222,
+          mtime_ns: 22, reviewed: false, warnings: [] },
+        { stem: 'n3', image: 'n3.gif', status: 'blocked',
+          reason_code: 'animated', reason: '检测到动图或多页图片', warnings: [] },
+      ],
+      counts: { total: 3, ready: 2, blocked: 1, conflict: 0, missing: 0,
+        error: 0, reviewed_ready: 1, transparent: 1, same_format_lossy: 1,
+        bit_depth: 0, animated: 1 },
+    };
+    await el('btnConvertPreview').onclick();
+    const planCall = calls.filter((c) => c.url.includes('/images/convert-plan')).pop();
+    check('32.20 批量计划请求携带范围 stems 与选项',
+      planCall && JSON.stringify(planCall.body.stems) === '["n1","n2","n3"]'
+      && planCall.body.target === 'webp' && planCall.body.quality === 80,
+      JSON.stringify(planCall && planCall.body));
+    check('32.21 批量计划展示数量与警告',
+      el('convertBatchSummary').textContent.includes('2/3')
+      && textOf(el('convertBatchWarnings')).includes('清除 1 张')
+      && textOf(el('convertBatchWarnings')).includes('代际损失')
+      && textOf(el('convertBatchWarnings')).includes('动图'),
+      `${el('convertBatchSummary').textContent} | ${textOf(el('convertBatchWarnings'))}`);
+    check('32.22 批量计划列出问题条目',
+      textOf(el('convertBatchIssueList')).includes('n3')
+      && el('btnConvertApply').textContent === '开始转换 (2)'
+      && el('btnConvertApply').disabled === false,
+      `${textOf(el('convertBatchIssueList'))} / ${el('btnConvertApply').textContent}`);
+
+    applyBodies.length = 0;
+    applyHandler = (body) => {
+      const stem = body.items[0].stem;
+      if (stem === 'n1') {
+        return { ok: true, converted: ['n1'], failed: [], skipped: [],
+          results: [{ stem: 'n1', state: 'converted', old_size: 111,
+            new_size: 80 }] };
+      }
+      return { ok: true, converted: [], failed: ['n2'], skipped: [],
+        results: [{ stem: 'n2', state: 'failed', error: 'boom' }] };
+    };
+    await el('btnConvertApply').onclick();
+    check('32.23 批量逐条发请求且每请求一条',
+      applyBodies.length === 2
+      && applyBodies.every((b) => b.items.length === 1
+        && b.target === 'webp' && b.quality === 80)
+      && JSON.stringify(applyBodies.map((b) => b.items[0].stem)) === '["n1","n2"]',
+      JSON.stringify(applyBodies));
+    check('32.24 批量结果汇总成功/失败/跳过',
+      textOf(el('convertBatchResult')).includes('成功 1')
+      && textOf(el('convertBatchResult')).includes('失败 1')
+      && textOf(el('convertBatchResult')).includes('跳过 1')
+      && textOf(el('convertBatchResult')).includes('n2')
+      && textOf(el('convertBatchResult')).includes('boom'),
+      textOf(el('convertBatchResult')));
+    check('32.25 批量转换不丢字幕草稿与编辑区',
+      JSON.stringify(get('state').sentences) === '["draft caption"]'
+      && get('state').dirty === true,
+      JSON.stringify(get('state').sentences));
+
+    // 取消：第一张写完后停止，后续不再发请求
+    vm.runInContext(`
+      state.items = [
+        { stem: 'n1', image: 'n1.png', image_mtime_ns: 11, image_size: 111,
+          has_caption: true, reviewed: false },
+        { stem: 'n2', image: 'n2.png', image_mtime_ns: 22, image_size: 222,
+          has_caption: true, reviewed: false },
+        { stem: 'n3', image: 'n3.gif', image_mtime_ns: 33, image_size: 333,
+          has_caption: false, reviewed: false },
+      ];
+      state.selected = new Set();
+      state.currentStem = 'n1';
+    `, sandbox);
+    listItems = get('state').items.slice();
+    el('convertTarget').value = 'webp';
+    el('btnConvertBatch').onclick();
+    el('convertScope').value = 'filtered';
+    el('convertTarget').value = 'webp';
+    el('convertQuality').value = '80';
+    planResponse = {
+      ...planResponse,
+      counts: { ...planResponse.counts, blocked: 0, ready: 3, total: 3 },
+      items: [
+        { stem: 'n1', image: 'n1.png', status: 'ready', size: 111,
+          mtime_ns: 11, reviewed: false, warnings: [] },
+        { stem: 'n2', image: 'n2.png', status: 'ready', size: 222,
+          mtime_ns: 22, reviewed: false, warnings: [] },
+        { stem: 'n3', image: 'n3.gif', status: 'ready', size: 333,
+          mtime_ns: 33, reviewed: false, warnings: [] },
+      ],
+    };
+    await el('btnConvertPreview').onclick();
+    applyBodies.length = 0;
+    applyHandler = (body) => {
+      get('convertRequestCancel')();
+      return { ok: true, converted: [body.items[0].stem], failed: [], skipped: [],
+        results: [{ stem: body.items[0].stem, state: 'converted',
+          old_size: 100, new_size: 90 }] };
+    };
+    await el('btnConvertApply').onclick();
+    check('32.26 取消后只处理当前图片',
+      applyBodies.length === 1
+      && textOf(el('convertBatchResult')).includes('已取消')
+      && textOf(el('convertBatchResult')).includes('剩余 2 张未处理'),
+      `${applyBodies.length} / ${textOf(el('convertBatchResult'))}`);
+
+    sandbox.fetch = realFetchConv;
+  }
+
   await semanticRenderChecks();
 })().catch((e) => {
   check('28.8 未抛异常', false, String(e));

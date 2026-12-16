@@ -589,6 +589,38 @@ check("找不到图片时报错", why is None, why or "")
 why = expect_error(lambda: ds.replace_image(R4, "0009", b""), "为空")
 check("空内容被拒", why is None, why or "")
 
+R5 = new_root("replace_expected_md5")
+put_image(R5, "0010", ".png", b"ORIGINAL")
+put_txt(R5, "0010", "keep me")
+wrong_md5 = "0" * 32
+why = expect_error(
+    lambda: ds.replace_image(R5, "0010", PNG_MAGIC + b"NEW",
+                             expected_old_md5=wrong_md5),
+    "预览后已变化")
+check("替换前 md5 不一致被拒", why is None, why or "")
+check("md5 不一致时原图保留",
+      open(os.path.join(R5, "0010.png"), "rb").read() == b"ORIGINAL" + b"0010")
+check("md5 不一致时不创建 original/",
+      not os.path.exists(os.path.join(R5, "original")))
+
+put_image(R5, "0011", ".jpg", b"OLD")
+put_image(R5, "0011", ".png", PNG_MAGIC + b"EXISTING")
+why = expect_error(
+    lambda: ds.replace_image(R5, "0011", PNG_MAGIC + b"NEW"),
+    "目标文件已存在")
+check("跨扩展名撞上已有文件被拒", why is None, why or "")
+check("撞名时旧图仍在",
+      open(os.path.join(R5, "0011.jpg"), "rb").read().startswith(b"OLD"))
+check("撞名时不归档", not os.path.exists(os.path.join(R5, "original")))
+
+dup_paths = ds.image_paths_for_stem(R5, "0011")
+check("image_paths_for_stem 找出同 stem 双图",
+      sorted(os.path.basename(p) for p in dup_paths)
+      == ["0011.jpg", "0011.png"], str(dup_paths))
+check("单图 stem 只返回一个路径",
+      len(ds.image_paths_for_stem(R5, "0010")) == 1,
+      str(ds.image_paths_for_stem(R5, "0010")))
+
 # ------------------------------------------------------------------ #
 print("\n批量删除的可撤销快照")
 

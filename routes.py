@@ -41,6 +41,7 @@ from . import openai_client as oa
 from . import semantic as sem
 from . import localedit as le
 from . import captionstore as cs
+from . import imageconvert as ic
 from . import similarity as simi
 from .nodes import IMAGE_EXTS
 
@@ -503,12 +504,18 @@ def _pair(root: str) -> list[dict]:
             continue
         stem, ext = os.path.splitext(name)
         if ext.lower() in IMAGE_EXTS:
-            images[stem] = name
+            try:
+                ist = os.stat(full)
+                image_mtime_ns, image_size = int(ist.st_mtime_ns), int(ist.st_size)
+            except OSError:
+                image_mtime_ns, image_size = 0, 0
+            images[stem] = (name, image_mtime_ns, image_size)
 
     items = []
     # 审阅状态整个目录只读一次：循环里 load() 会把同一个几 KB 文件读 N 遍。
     reviewed_map = rv.load(root)
     for stem in sorted(images, key=lambda s: (len(s), s)):
+        image_name, image_mtime_ns, image_size = images[stem]
         txt_path = os.path.join(root, stem + ".txt")
         stat = None
         try:
@@ -517,7 +524,9 @@ def _pair(root: str) -> list[dict]:
             pass
         items.append({
             "stem": stem,
-            "image": images[stem],
+            "image": image_name,
+            "image_mtime_ns": image_mtime_ns,
+            "image_size": image_size,
             "has_caption": stat is not None and stat.st_size > 2,
             "caption_mtime": int(stat.st_mtime) if stat else 0,
             "caption_size": stat.st_size if stat else 0,
@@ -2993,6 +3002,26 @@ def _writable_root_of(root: str) -> str:
     return root
 
 
+def _writable_body_root(body: dict) -> str:
+    raw_root = str(body.get("root") or "").strip()
+    if not raw_root:
+        raise web.HTTPBadRequest(text="缺少 root")
+    root = os.path.abspath(raw_root)
+    if not os.path.isdir(root):
+        raise web.HTTPBadRequest(text="目录无效")
+    _writable_root_of(root)
+    return root
+
+
+def _validate_stem_value(value) -> str:
+    if not isinstance(value, str):
+        raise web.HTTPBadRequest(text="stem 必须是字符串")
+    if (not value or value in (".", "..") or "/" in value or "\\" in value
+            or os.path.isabs(value) or os.path.basename(value) != value):
+        raise web.HTTPBadRequest(text=f"非法 stem: {value!r}")
+    return value
+
+
 async def api_image_rename(request):
     body = await _json_body(request)
     root = os.path.abspath(str(body.get("root") or ""))
@@ -3104,11 +3133,7 @@ def _delete_request(body: dict) -> tuple[str, list[str]]:
         raise web.HTTPBadRequest(text="stems 最多 1000 条")
     stems, seen = [], set()
     for value in raw:
-        if not isinstance(value, str):
-            raise web.HTTPBadRequest(text="stem 必须是字符串")
-        if (not value or value in (".", "..") or "/" in value or "\\" in value
-                or os.path.isabs(value) or os.path.basename(value) != value):
-            raise web.HTTPBadRequest(text=f"非法 stem: {value!r}")
+        value = _validate_stem_value(value)
         if value not in seen:
             seen.add(value)
             stems.append(value)
@@ -3246,6 +3271,609 @@ async def api_delete_undo(request):
     if review_error:
         payload["review_error"] = review_error
     return web.json_response(payload)
+
+
+# --------------------------------------------------------------------------- #
+# 图片格式转换
+#
+# 单张：先编码到 runtime/convert_staging，预览确认后才调用 replace_image。
+# 批量：计划只读；执行按条重新校验文件签名，单条失败不阻断其余条目。
+# 所有路径知识仍走 datasets/reviewed，路由只负责校验、暂存和结果编排。
+# --------------------------------------------------------------------------- #
+
+CONVERT_TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _convert_staging_dir(create: bool = False) -> str:
+    d = os.path.join(RUNTIME_DIR, "convert_staging")
+    if create:
+        os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _convert_token(token) -> str:
+    value = str(token or "")
+    if not CONVERT_TOKEN_RE.fullmatch(value):
+        raise web.HTTPBadRequest(text="token 无效")
+    return value
+
+
+def _purge_convert_token(token: str) -> int:
+    token = _convert_token(token)
+    d = _convert_staging_dir()
+    if not os.path.isdir(d):
+        return 0
+    removed = 0
+    for name in os.listdir(d):
+        if name == token + ".json" or name.startswith(token + "."):
+            try:
+                os.remove(os.path.join(d, name))
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
+def _clear_old_convert_staging(max_age: int = 86400) -> int:
+    d = _convert_staging_dir()
+    if not os.path.isdir(d):
+        return 0
+    cutoff = time.time() - max_age
+    removed = 0
+    for name in os.listdir(d):
+        full = os.path.join(d, name)
+        if not os.path.isfile(full):
+            continue
+        try:
+            if os.path.getmtime(full) < cutoff:
+                os.remove(full)
+                removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def _read_convert_meta(token: str) -> dict | None:
+    path = os.path.join(_convert_staging_dir(), token + ".json")
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _write_convert_staging(token: str, blob: bytes, ext: str, meta: dict) -> None:
+    if ext not in ic.TARGETS:
+        raise OSError("非法目标扩展名")
+    d = _convert_staging_dir(create=True)
+    _clear_old_convert_staging()
+    image_path = os.path.join(d, f"{token}.{ext}")
+    meta_path = os.path.join(d, f"{token}.json")
+    image_tmp = image_path + ".tmp"
+    meta_tmp = meta_path + ".tmp"
+    try:
+        with open(image_tmp, "wb") as f:
+            f.write(blob)
+        os.replace(image_tmp, image_path)
+        with open(meta_tmp, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=1)
+        os.replace(meta_tmp, meta_path)
+    except OSError:
+        for path in (image_tmp, image_path, meta_tmp, meta_path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        raise
+
+
+def _convert_options_from_body(body: dict) -> dict:
+    source = body.get("options") if isinstance(body.get("options"), dict) else body
+    try:
+        return ic.normalize_options(source)
+    except ic.ImageConvertError as e:
+        raise web.HTTPBadRequest(text=e.message) from e
+
+
+def _invalidate_thumbs_for_stem(stem: str) -> int:
+    d = os.path.join(RUNTIME_DIR, "thumb_cache")
+    if not os.path.isdir(d):
+        return 0
+    prefix = _safe_stem_name(stem) + "-"
+    removed = 0
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return 0
+    for name in names:
+        if not name.startswith(prefix):
+            continue
+        try:
+            os.remove(os.path.join(d, name))
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def _build_convert_plan(root: str, stems: list[str], opts: dict) -> list[dict]:
+    reviewed_map = rv.load(root)
+    items = []
+    for stem in stems:
+        paths = ds.image_paths_for_stem(root, stem)
+        names = [os.path.basename(p) for p in paths]
+        if not paths:
+            items.append({
+                "stem": stem, "image": None, "images": [], "exists": False,
+                "reviewed": False, "size": 0, "mtime_ns": 0,
+                "status": "missing", "reason_code": "missing",
+                "reason": "图片不存在", "warnings": [],
+            })
+            continue
+        if len(paths) > 1:
+            items.append({
+                "stem": stem, "image": names[0], "images": names, "exists": True,
+                "reviewed": stem in reviewed_map, "size": 0, "mtime_ns": 0,
+                "status": "conflict", "reason_code": "duplicate_ext",
+                "reason": "同一 stem 存在多张图片：" + "、".join(names),
+                "warnings": [],
+            })
+            continue
+        path = paths[0]
+        try:
+            plan = ic.plan_image(path, opts)
+            items.append({
+                **plan,
+                "stem": stem,
+                "image": names[0],
+                "images": names,
+                "exists": True,
+                "reviewed": stem in reviewed_map,
+            })
+        except ic.ImageConvertError as e:
+            try:
+                st = os.stat(path)
+                size, mtime_ns = int(st.st_size), int(st.st_mtime_ns)
+            except OSError:
+                size, mtime_ns = 0, 0
+            items.append({
+                "stem": stem, "image": names[0], "images": names, "exists": True,
+                "reviewed": stem in reviewed_map, "size": size, "mtime_ns": mtime_ns,
+                "status": "error", "reason_code": e.code, "reason": e.message,
+                "warnings": [],
+            })
+    return items
+
+
+def _plan_counts(items: list[dict]) -> dict:
+    counts = {
+        "total": len(items), "ready": 0, "blocked": 0, "conflict": 0,
+        "missing": 0, "error": 0, "reviewed_ready": 0, "transparent": 0,
+        "animated": 0, "same_format_lossy": 0, "bit_depth": 0,
+    }
+    for item in items:
+        status = item.get("status")
+        if status in counts:
+            counts[status] += 1
+        if status == "ready":
+            if item.get("reviewed"):
+                counts["reviewed_ready"] += 1
+            if item.get("transparent"):
+                counts["transparent"] += 1
+        if item.get("animated"):
+            counts["animated"] += 1
+        codes = {w.get("code") for w in (item.get("warnings") or [])}
+        if "same_format_lossy" in codes:
+            counts["same_format_lossy"] += 1
+        if "bit_depth_reduced" in codes:
+            counts["bit_depth"] += 1
+    return counts
+
+
+def _convert_apply_items(root: str, opts: dict, items: list[dict]) -> dict:
+    reviewed_map = rv.load(root)
+    results = []
+    converted, unchanged, failed, blocked_list, skipped = [], [], [], [], []
+
+    for item in items:
+        stem = item["stem"]
+        paths = ds.image_paths_for_stem(root, stem)
+        names = [os.path.basename(p) for p in paths]
+        if not paths:
+            results.append({"stem": stem, "state": "missing", "reason": "图片不存在"})
+            skipped.append(stem)
+            continue
+        if len(paths) > 1:
+            results.append({
+                "stem": stem, "state": "conflict", "images": names,
+                "reason": "同一 stem 存在多张图片：" + "、".join(names),
+            })
+            skipped.append(stem)
+            continue
+
+        path = paths[0]
+        try:
+            st = os.stat(path)
+        except OSError as e:
+            results.append({"stem": stem, "state": "missing", "reason": str(e)})
+            skipped.append(stem)
+            continue
+        signature_ok = (
+            os.path.basename(path) == item.get("image")
+            and int(st.st_size) == int(item.get("size"))
+            and int(st.st_mtime_ns) == int(item.get("mtime_ns"))
+        )
+        if not signature_ok:
+            results.append({
+                "stem": stem, "state": "changed", "image": names[0],
+                "reason": "预览后图片已变化，跳过",
+            })
+            skipped.append(stem)
+            continue
+
+        try:
+            conv = ic.convert_path(path, opts)
+        except ic.ImageConvertError as e:
+            state = "blocked" if e.code == "animated" else "failed"
+            results.append({
+                "stem": stem, "state": state, "image": names[0],
+                "reason_code": e.code, "error": e.message,
+            })
+            (blocked_list if state == "blocked" else failed).append(stem)
+            continue
+        except Exception as e:  # noqa: BLE001 - 单张失败不能断掉整批
+            results.append({
+                "stem": stem, "state": "failed", "image": names[0],
+                "error": str(e),
+            })
+            failed.append(stem)
+            continue
+
+        base = {
+            "stem": stem, "image": conv["source_image"],
+            "old_size": conv["source_size"], "new_size": conv["size"],
+            "ext": conv["ext"], "warnings": conv.get("warnings") or [],
+        }
+        if conv.get("no_change"):
+            unchanged.append(stem)
+            results.append({
+                **base, "state": "unchanged", "no_change": True,
+                "reviewed_cleared": False,
+            })
+            continue
+
+        try:
+            replaced = ds.replace_image(
+                root, stem, conv["bytes"], new_ext=conv["ext"],
+                expected_old_md5=conv["source_md5"])
+        except ds.DatasetError as e:
+            state = "changed" if "预览后已变化" in str(e) else "failed"
+            results.append({
+                **base, "state": state, "error": str(e),
+            })
+            (skipped if state == "changed" else failed).append(stem)
+            continue
+        except Exception as e:  # noqa: BLE001
+            results.append({**base, "state": "failed", "error": str(e)})
+            failed.append(stem)
+            continue
+
+        _invalidate_thumbs_for_stem(stem)
+        converted.append(stem)
+        results.append({
+            **base, "state": "converted",
+            "old_image": conv["source_image"],
+            "new_image": f"{stem}.{replaced['ext']}",
+            "archived": replaced["archived"], "index": replaced["index"],
+            "reviewed": stem in reviewed_map,
+            "reviewed_cleared": stem in reviewed_map,
+        })
+
+    review_error = ""
+    if converted:
+        try:
+            rv.remove_many(root, converted)
+        except OSError as e:
+            review_error = str(e)
+            for result in results:
+                if result.get("state") == "converted":
+                    result["reviewed_cleared"] = False
+
+    converted_results = [r for r in results if r.get("state") == "converted"]
+    payload = {
+        "results": results,
+        "converted": converted,
+        "unchanged": unchanged,
+        "failed": failed,
+        "blocked": blocked_list,
+        "skipped": skipped,
+        "counts": {
+            "total": len(results),
+            "converted": len(converted),
+            "unchanged": len(unchanged),
+            "failed": len(failed),
+            "blocked": len(blocked_list),
+            "skipped": len(skipped),
+        },
+        "old_bytes": sum(int(r.get("old_size") or 0) for r in converted_results),
+        "new_bytes": sum(int(r.get("new_size") or 0) for r in converted_results),
+    }
+    if review_error:
+        payload["review_error"] = review_error
+    return payload
+
+
+async def api_image_convert_preview(request):
+    """Encode one image into staging and return a real before/after preview."""
+    body = await _json_body(request)
+    root = _writable_body_root(body)
+    raw_stem = str(body.get("stem") or "").strip()
+    if not raw_stem:
+        raise web.HTTPBadRequest(text="缺少 stem")
+    stem = _validate_stem_value(raw_stem)
+    opts = _convert_options_from_body(body)
+
+    paths = ds.image_paths_for_stem(root, stem)
+    if not paths:
+        return web.json_response({"ok": False, "error": "图片不存在"}, status=404)
+    if len(paths) > 1:
+        names = [os.path.basename(p) for p in paths]
+        return web.json_response({
+            "ok": False,
+            "error": "同一 stem 存在多张图片：" + "、".join(names),
+            "code": "duplicate_ext",
+        }, status=409)
+
+    path = paths[0]
+    try:
+        result = await asyncio.to_thread(ic.convert_path, path, opts)
+    except ic.ImageConvertError as e:
+        if e.code == "animated" and e.info:
+            _, warnings = ic.plan_warnings(e.info, opts)
+            return web.json_response({
+                "ok": True,
+                "blocked": True,
+                "code": "animated",
+                "message": e.message,
+                "target": opts["target"],
+                "options": opts,
+                "source": e.info,
+                "source_image": os.path.basename(path),
+                "warnings": warnings,
+                "allow_apply": False,
+            })
+        status = 400 if e.code in ("unreadable", "empty") else 500
+        return web.json_response({"ok": False, "error": e.message,
+                                  "code": e.code}, status=status)
+
+    token = secrets.token_hex(16)
+    meta = {
+        "token": token,
+        "root": root,
+        "stem": stem,
+        "source_image": result["source_image"],
+        "source_md5": result["source_md5"],
+        "source_size": result["source_size"],
+        "source_mtime_ns": result["source_mtime_ns"],
+        "target": opts["target"],
+        "ext": result["ext"],
+        "no_change": bool(result["no_change"]),
+        "warnings": result.get("warnings") or [],
+        "created": int(time.time()),
+    }
+    try:
+        _write_convert_staging(token, result["bytes"], result["ext"], meta)
+    except OSError as e:
+        return web.json_response({"ok": False, "error": f"写入预览暂存失败: {e}"},
+                                 status=500)
+
+    return web.json_response({
+        "ok": True,
+        "blocked": False,
+        "token": token,
+        "preview_url": f"{ROUTE_PREFIX}/api/image/convert/preview?token={token}",
+        "target": opts["target"],
+        "options": opts,
+        "source": result["source"],
+        "source_image": result["source_image"],
+        "source_md5": result["source_md5"],
+        "source_mtime_ns": result["source_mtime_ns"],
+        "new_image": f"{stem}.{result['ext']}",
+        "result": {
+            "ext": result["ext"], "format": result["format"],
+            "mime": result["mime"], "size": result["size"],
+            "width": result["width"], "height": result["height"],
+            "mode": result["mode"],
+        },
+        "no_change": bool(result["no_change"]),
+        "allow_apply": not bool(result["no_change"]),
+        "warnings": result.get("warnings") or [],
+        "reviewed": stem in rv.load(root),
+    })
+
+
+async def api_image_convert_preview_image(request):
+    """Serve a staged conversion preview by unguessable token only."""
+    token = _convert_token(request.query.get("token"))
+    meta = _read_convert_meta(token)
+    if not meta:
+        return web.json_response({"ok": False, "error": "预览已失效"},
+                                 status=404)
+    ext = str(meta.get("ext") or "")
+    if ext not in ic.TARGETS:
+        return web.json_response({"ok": False, "error": "预览已失效"},
+                                 status=404)
+    path = os.path.join(_convert_staging_dir(), f"{token}.{ext}")
+    if not os.path.isfile(path):
+        return web.json_response({"ok": False, "error": "预览已失效"},
+                                 status=404)
+    return web.FileResponse(path, headers={"Cache-Control": "no-store"})
+
+
+async def api_image_convert_apply(request):
+    """Apply a staged single-image conversion after rechecking the source."""
+    body = await _json_body(request)
+    root = _writable_body_root(body)
+    raw_stem = str(body.get("stem") or "").strip()
+    if not raw_stem:
+        raise web.HTTPBadRequest(text="缺少 stem")
+    stem = _validate_stem_value(raw_stem)
+    token = _convert_token(body.get("token"))
+    meta = _read_convert_meta(token)
+    if (not meta
+            or os.path.normcase(os.path.abspath(str(meta.get("root") or "")))
+            != os.path.normcase(root)
+            or meta.get("stem") != stem):
+        return web.json_response({"ok": False, "error": "预览已失效，请重新生成"},
+                                 status=404)
+    if meta.get("no_change"):
+        return web.json_response({
+            "ok": False, "no_change": True,
+            "error": "转换结果与原文件相同，无需替换",
+        }, status=400)
+    ext = str(meta.get("ext") or "")
+    if ext not in ic.TARGETS:
+        return web.json_response({"ok": False, "error": "预览已失效，请重新生成"},
+                                 status=404)
+
+    paths = ds.image_paths_for_stem(root, stem)
+    if not paths:
+        return web.json_response({"ok": False, "error": "图片不存在"}, status=404)
+    if len(paths) > 1:
+        names = [os.path.basename(p) for p in paths]
+        return web.json_response({
+            "ok": False,
+            "error": "同一 stem 存在多张图片：" + "、".join(names),
+            "code": "duplicate_ext",
+        }, status=409)
+
+    path = paths[0]
+    try:
+        current_md5 = ds.image_md5(path)
+    except OSError as e:
+        return web.json_response({"ok": False, "error": f"读取原图失败: {e}"},
+                                 status=400)
+    if current_md5.lower() != str(meta.get("source_md5") or "").lower():
+        return web.json_response({
+            "ok": False,
+            "error": "原图在预览后已变化，请重新生成预览",
+        }, status=409)
+
+    staged_path = os.path.join(_convert_staging_dir(), f"{token}.{ext}")
+    try:
+        with open(staged_path, "rb") as f:
+            blob = f.read()
+    except OSError as e:
+        return web.json_response({"ok": False, "error": f"读取预览失败: {e}"},
+                                 status=404)
+    if not blob:
+        return web.json_response({"ok": False, "error": "预览内容为空"},
+                                 status=500)
+
+    try:
+        replaced = await asyncio.to_thread(
+            ds.replace_image, root, stem, blob,
+            new_ext=ext,
+            expected_old_md5=str(meta.get("source_md5") or ""))
+    except ds.DatasetError as e:
+        status = 409 if "预览后已变化" in str(e) else 400
+        return web.json_response({"ok": False, "error": str(e)}, status=status)
+
+    _invalidate_thumbs_for_stem(stem)
+    was_reviewed = stem in rv.load(root)
+    review_error = ""
+    if was_reviewed:
+        try:
+            rv.remove_many(root, [stem])
+        except OSError as e:
+            review_error = str(e)
+    _purge_convert_token(token)
+
+    payload = {
+        "ok": True,
+        "stem": stem,
+        "target": meta.get("target"),
+        "ext": replaced["ext"],
+        "old_image": meta.get("source_image"),
+        "new_image": f"{stem}.{replaced['ext']}",
+        "old_size": meta.get("source_size"),
+        "new_size": len(blob),
+        "archived": replaced["archived"],
+        "index": replaced["index"],
+        "reviewed_cleared": bool(was_reviewed and not review_error),
+        "warnings": meta.get("warnings") or [],
+    }
+    if review_error:
+        payload["review_error"] = review_error
+    return web.json_response(payload)
+
+
+async def api_image_convert_discard(request):
+    body = await _json_body(request)
+    token = _convert_token(body.get("token"))
+    _purge_convert_token(token)
+    return web.json_response({"ok": True})
+
+
+async def api_images_convert_plan(request):
+    """Read-only batch conversion preview."""
+    body = await _json_body(request)
+    root, stems = _delete_request(body)
+    opts = _convert_options_from_body(body)
+    items = await asyncio.to_thread(_build_convert_plan, root, stems, opts)
+    return web.json_response({
+        "ok": True,
+        "target": opts["target"],
+        "options": opts,
+        "items": items,
+        "counts": _plan_counts(items),
+    })
+
+
+def _convert_apply_request(body: dict):
+    root = _writable_body_root(body)
+    opts = _convert_options_from_body(body)
+    raw_items = body.get("items")
+    if not isinstance(raw_items, list) or not raw_items:
+        raise web.HTTPBadRequest(text="items 不能为空")
+    if len(raw_items) > 1000:
+        raise web.HTTPBadRequest(text="items 最多 1000 条")
+    items, seen = [], set()
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            raise web.HTTPBadRequest(text="item 必须是对象")
+        stem = _validate_stem_value(entry.get("stem"))
+        if stem in seen:
+            continue
+        seen.add(stem)
+        image = str(entry.get("image") or "")
+        if not image or image != os.path.basename(image) or "/" in image or "\\" in image:
+            raise web.HTTPBadRequest(text=f"非法图片名: {image!r}")
+        try:
+            size = int(entry.get("size"))
+            mtime_ns = int(entry.get("mtime_ns"))
+        except (TypeError, ValueError) as e:
+            raise web.HTTPBadRequest(text="缺少预览签名 size / mtime_ns") from e
+        items.append({
+            "stem": stem, "image": image, "size": size, "mtime_ns": mtime_ns,
+        })
+    return root, opts, items
+
+
+async def api_images_convert_apply(request):
+    """Apply batch conversion items one by one with per-item failure isolation."""
+    body = await _json_body(request)
+    root, opts, items = _convert_apply_request(body)
+    result = await asyncio.to_thread(_convert_apply_items, root, opts, items)
+    return web.json_response({
+        "ok": True,
+        "target": opts["target"],
+        "options": opts,
+        **result,
+    })
 
 
 async def api_index_rebuild(request):
@@ -3543,6 +4171,13 @@ ROUTES = [
     ("POST", "/caption-editor/api/images/delete-apply", api_delete_apply),
     # 撤销上一次批量删除（从 .caption_trash/<batch>/ 快照恢复）
     ("POST", "/caption-editor/api/images/delete-undo", api_delete_undo),
+    # 图片格式转换：单张暂存预览 + 批量只读计划/逐条执行
+    ("POST", "/caption-editor/api/image/convert/preview", api_image_convert_preview),
+    ("GET", "/caption-editor/api/image/convert/preview", api_image_convert_preview_image),
+    ("POST", "/caption-editor/api/image/convert/apply", api_image_convert_apply),
+    ("POST", "/caption-editor/api/image/convert/discard", api_image_convert_discard),
+    ("POST", "/caption-editor/api/images/convert-plan", api_images_convert_plan),
+    ("POST", "/caption-editor/api/images/convert-apply", api_images_convert_apply),
     ("POST", "/caption-editor/api/index/rebuild", api_index_rebuild),
     # 人工审阅标记（与磁盘内容状态正交，存在 <dataset>/.caption_reviewed.json）
     ("POST", "/caption-editor/api/review", api_review),

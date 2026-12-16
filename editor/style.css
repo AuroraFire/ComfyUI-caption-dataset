@@ -2746,6 +2746,55 @@ body.ce-pane-resizing {
   .wash-cmp-body { height: 220px; }
 }
 
+/* 图片格式转换：参数行 + 批量计划/结果。单张对比复用 .wash-compare。 */
+.convert-dialog .modal-body {
+  max-height: 76vh;
+  overflow-y: auto;
+}
+
+.convert-settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: .75rem;
+}
+
+.convert-field {
+  min-width: 130px;
+}
+
+.convert-first-frame {
+  flex: 1 1 220px;
+  min-width: 220px;
+  padding-bottom: .15rem;
+}
+
+.convert-scope-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-top: .55rem;
+}
+
+.convert-scope-row select {
+  width: auto;
+  min-width: 160px;
+}
+
+.convert-issue-list {
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.convert-result {
+  border: 1px solid var(--ce-border);
+  border-radius: 6px;
+  padding: .5rem .65rem;
+  background: var(--ce-image-bg);
+  line-height: 1.55;
+}
+
 /* ------------------------------------------------------------------ */
 /* 环境检查面板                                                        */
 /* ------------------------------------------------------------------ */

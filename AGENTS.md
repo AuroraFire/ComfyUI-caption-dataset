@@ -55,6 +55,7 @@ ComfyUI-caption-dataset/
 | `openai_client.py` | OpenAI Chat Completions 兼容客户端：`chat()` 是唯一出口（翻译引擎「API」与重新描述后端「API」共用）+ API Key 存取 | 中：**真实计费**，测试必须整段打桩；见 §5.23 |
 | `comfy_client.py` | 调用本机 ComfyUI 的 API 格式工作流：模板校验/依赖裁剪/槽位解析/上传/提交/轮询/取图 | 中：**不 import 任何 ComfyUI 模块**；见 §5.24 |
 | `localedit.py` | 局部编辑：区域校验、mask/标记图渲染、prompt 组装、区域外合成 | 中：坐标来自前端，校验与合成必须单测；见 §5.24 ⑮ |
+| `imageconvert.py` | 图片格式转换：选项校验、只读检查、Pillow 编码、EXIF/ICC/透明/动图/位深策略 | 中：格式语义集中在此；见 §5.19.1 |
 | `localmt_worker.py` | 子进程：llama.cpp 加载 GGUF，stdin/stdout 行协议 | 中：**协议通道隔离见 §5.10** |
 | `history.py` | 版本历史存取 + 跨文件改动总览扫描 | 中：uid 语义见 §5.3；`scan_overview` 只读勿建目录 |
 | `captionstore.py` | 单字幕存储：路径包含校验、读取、保存（备份+原子写+历史）、信封（切句+译文） | 中：四条写路径共用，领域异常映射在 routes；见 §5.30 |
@@ -64,7 +65,7 @@ ComfyUI-caption-dataset/
 | `similarity.py` | 图像相似度：嵌入索引缓存、余弦分数、单链接重复组、模型子进程生命周期 | 中：**venv 不能放 custom_nodes 下**；见 §5.31 |
 | `similarity_worker.py` | 子进程：加载 `WeMM-Embedding-Omni-0.9B`（transformers 5.11.0），行 JSON 协议 | 中：协议通道隔离同 §5.10；空闲自退出同 §5.11 |
 | `favorites.py` | 跨数据集收藏夹存取（含中文释义） | 低：文本快照，不碰数据集路径 |
-| `datasets.py` | 图片增删改名 + `index.tsv` 同步 | **高**：会搬动用户文件；见 §5.19 |
+| `datasets.py` | 图片增删改名/替换 + `index.tsv` 同步 | **高**：会搬动用户文件；见 §5.19、§5.19.1 |
 | `reviewed.py` | 人工审阅标记存取（`.caption_reviewed.json`） | 低：新文件，不碰字幕与图片；见 §5.22 |
 | `envcheck.py` | 环境检查：模型文件、模板、配置启用与运行状态的**只读**报告 | 低：只 stat + 读 4 字节 + 解析 JSON + 读运行快照；见 §5.25 |
 | `editor/core.js` | **纯逻辑**：切句/拼接、tag 切分、词区间、替换、查找匹配、路径压缩、收藏键、设置改动判据、重排纯函数（`moveInArray`/`reorderSentences`） | 低：无 DOM、不读 state |
@@ -77,6 +78,7 @@ ComfyUI-caption-dataset/
 | `editor/app-history.js` | 版本历史时间线 + 跨文件改动总览 | 中 |
 | `editor/app-images.js` | 图片管理（上传/删/改名）、重新描述、资源管理器、目录浏览、定位到列表、审阅标记 | 中 |
 | `editor/app-similarity.js` | 图像相似度筛选：控件绑定、状态轮询、构建触发、分数/分组拉取 | 中：见 §5.31 |
+| `editor/app-convert.js` | 图片格式转换：单张预览、批量计划/逐条执行/取消、转换弹窗 | 中：目标不预选；见 §5.19.1 |
 | `editor/app-local-edit.js` | 局部编辑绘制弹窗：画笔/矩形、区域指令、颜色分配、生成请求 | 中：画布坐标与 mask 语义见 §5.24 ⑮ |
 | `editor/app-env.js` | 环境检查面板渲染与目录定位（只画，不判定） | 低：状态全由服务端给 |
 | `editor/style.css` | 样式 | 中：见 §6 的按钮尺寸陷阱 |
@@ -608,6 +610,37 @@ md5 对不上任何现存图的行，宁可不动也不猜。创建索引只有�
 
 **⑤ 路径知识仍只在 `history.py`。** `_move_stem` 搬 `.txt` / 备份 / 历史时调的是
 `hist.find_bak` / `hist.bak_dir` / `hist.history_path`，不复制路径拼接（§5.14）。
+
+### 5.19.1 图片格式转换：只换编码，不动配对
+
+实现在 `imageconvert.py`，路由编排在 `routes.py`，弹窗在 `editor/app-convert.js`。
+行为契约见 `openspec/changes/add-image-format-conversion/specs/dataset-image-management/`
+（归档后并入 `openspec/specs/dataset-image-management/`）。
+
+- **原地替换，字幕零改动。** 目标只允许 PNG / JPEG / WebP，输出扩展名统一为
+  `.png` / `.jpg` / `.webp`；`.jpeg` 转 JPEG 也规范成 `.jpg`。写盘复用
+  `datasets.replace_image()`：原图进 `original/`、字幕/备份/历史不动、
+  `index.tsv` 按替换前 md5 原地改 md5/ext。转换成功要清审阅标记；第一版没有
+  一键撤销，`original/` 就是恢复手段。
+- **每次打开都必须重新选目标格式，不预选、不持久化。** JPEG / WebP 质量默认 90；
+  WebP 有损/无损开关只在无损时忽略质量；JPEG 透明背景色默认纯白。设置一变，
+  旧预览/计划立即作废，必须重新生成。
+- **单张暂存，批量只读计划。** 单张先编码到 `runtime/convert_staging/<token>`，
+  返回真实前后图和字节数，`apply` 前校验原图 md5 仍是预览时那份；逐字节相同
+  （`no_change`）禁止应用且不清审阅。批量计划只读、不改盘也不建隐藏目录；
+  执行按“前端一次一条”发请求，才能在当前图片写完后精确取消；单条失败/变化/
+  缺失不阻断其余。
+- **Pillow 政策只在 `imageconvert.py`。** 多帧/多页图默认拦截，显式
+  `allow_first_frame` 才取首帧；EXIF 方向固化进像素并剥离其他 EXIF/GPS/文本块，
+  只保留 ICC；CMYK 带 ICC 优先转 sRGB；16 位灰度按比例降到 8 位（不要用
+  `convert("L")` 直接截断）；PNG/WebP 保留透明，JPEG 用背景色铺底。
+- **同 stem 多图片是冲突，不许猜。** 用 `datasets.image_paths_for_stem()` 枚举，
+  两个以上扩展名时计划标 `duplicate_ext`、执行跳过；`replace_image()` 也拒绝
+  跨扩展名覆盖已存在目标，并支持 `expected_old_md5` 防预览后变化。
+- **缓存失效不能靠“等自然过期”。** `_pair()` 返回 `image_mtime_ns` 与
+  `image_size`，`renderImage` 的 URL 带 `v=` 让同扩展名重压立刻换主图；成功后
+  `_invalidate_thumbs_for_stem()` 按 `_safe_stem_name(stem)+"-"` 前缀删缩略图。
+  不要为了这个改 `_thumb_key()` 的命名结构——那会一次作废用户全部缓存。
 
 ### 5.20 Windows 保留名不能写成前缀匹配
 

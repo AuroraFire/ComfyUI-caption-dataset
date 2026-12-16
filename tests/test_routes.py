@@ -41,7 +41,7 @@ pkg.__path__ = [PKG]
 sys.modules["cdpack"] = pkg
 
 for name in ("nodes", "translate", "tagdict", "history", "difftext", "favorites",
-             "datasets", "reviewed", "captionstore", "routes"):
+             "datasets", "reviewed", "imageconvert", "captionstore", "routes"):
     spec = importlib.util.spec_from_file_location(f"cdpack.{name}",
                                                  os.path.join(PKG, f"{name}.py"))
     mod = importlib.util.module_from_spec(spec)
@@ -1970,6 +1970,447 @@ try:
             sys.modules["send2trash"] = old_trash
         else:
             sys.modules.pop("send2trash", None)
+
+    print("\n17.2 图片格式转换接口")
+
+    conv_route_set = {p for _, p, _ in routes.ROUTES}
+    for path in (
+        "/caption-editor/api/image/convert/preview",
+        "/caption-editor/api/image/convert/apply",
+        "/caption-editor/api/image/convert/discard",
+        "/caption-editor/api/images/convert-plan",
+        "/caption-editor/api/images/convert-apply",
+    ):
+        check(f"转换接口已注册 {path}", path in conv_route_set)
+
+    conv_backup = (routes.RUNTIME_DIR, routes.CONFIG_FILE)
+    try:
+        conv_runtime = os.path.join(tmp, "conv_runtime")
+        conv_root = os.path.join(tmp, "conv_root")
+        conv_outside = os.path.join(tmp, "conv_outside")
+        os.makedirs(conv_runtime, exist_ok=True)
+        os.makedirs(conv_root, exist_ok=True)
+        os.makedirs(conv_outside, exist_ok=True)
+        routes.RUNTIME_DIR = conv_runtime
+        routes.CONFIG_FILE = os.path.join(tmp, "conv_config.json")
+        with open(routes.CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump({"root": conv_root, "recent_roots": [conv_root]}, f)
+
+        def conv_img(path, mode="RGB", size=(12, 8), color=(80, 120, 160), **kw):
+            from PIL import Image as PImage
+            im = PImage.new(mode, size, color)
+            im.save(path, **kw)
+            return im
+
+        import io as _io
+        from PIL import Image as PImage
+
+        rgba = PImage.new("RGBA", (12, 8), (0, 0, 0, 0))
+        rgba.putpixel((0, 0), (255, 0, 0, 255))
+        rgba.save(os.path.join(conv_root, "001.png"), format="PNG")
+        conv_img(os.path.join(conv_root, "002.jpg"), format="JPEG", quality=85)
+        gif1 = PImage.new("RGB", (10, 6), "red")
+        gif2 = PImage.new("RGB", (10, 6), "blue")
+        gif1.save(os.path.join(conv_root, "003.gif"), format="GIF",
+                  save_all=True, append_images=[gif2], duration=80)
+        conv_img(os.path.join(conv_root, "004.jpg"), format="JPEG")
+        conv_img(os.path.join(conv_root, "004.png"), format="PNG")
+        with open(os.path.join(conv_root, "005.png"), "wb") as f:
+            f.write(b"not an image")
+        conv_img(os.path.join(conv_root, "006.png"), format="PNG")
+        rgba2 = PImage.new("RGBA", (12, 8), (0, 0, 0, 0))
+        rgba2.putpixel((0, 0), (0, 255, 0, 255))
+        rgba2.save(os.path.join(conv_root, "007.png"), format="PNG")
+
+        base_png = _io.BytesIO()
+        PImage.new("RGB", (12, 8), (90, 120, 140)).save(base_png, format="PNG")
+        noop_png = routes.ic.convert_bytes(
+            base_png.getvalue(), {"target": "png"})["bytes"]
+        with open(os.path.join(conv_root, "noop.png"), "wb") as f:
+            f.write(noop_png)
+
+        for stem in ("001", "002", "006", "noop"):
+            with open(os.path.join(conv_root, stem + ".txt"), "w",
+                      encoding="utf-8") as f:
+                f.write("caption " + stem)
+        with open(os.path.join(conv_root, "001.txt"), "a", encoding="utf-8") as f:
+            f.write(" keep")
+        hist.bak_dir(conv_root, create=True)
+        with open(os.path.join(conv_root, ".caption_bak", "001.txt.bak"),
+                  "w", encoding="utf-8") as f:
+            f.write("old caption")
+        hist.append(conv_root, "001", "caption 001 keep")
+        routes.rv.set_marked(conv_root, "001", True)
+        routes.rv.set_marked(conv_root, "002", True)
+
+        def write_idx():
+            rows = ["# number\tpost_id\tmd5\text\tuploaded"]
+            for stem, ext, post in (("001", "png", "111"), ("002", "jpg", "222"),
+                                    ("006", "png", "666")):
+                p = os.path.join(conv_root, f"{stem}.{ext}")
+                rows.append(
+                    f"{stem}\t{post}\t{routes.ds.image_md5(p)}\t{ext}\t")
+            with open(os.path.join(conv_root, "index.tsv"), "w",
+                      encoding="utf-8", newline="") as f:
+                f.write("\n".join(rows) + "\n")
+
+        write_idx()
+
+        def dir_snapshot(root):
+            out = []
+            for dirpath, dirnames, filenames in os.walk(root):
+                rel = os.path.relpath(dirpath, root)
+                for name in sorted(dirnames):
+                    out.append((os.path.join(rel, name) if rel != "." else name, "d"))
+                for name in sorted(filenames):
+                    full = os.path.join(dirpath, name)
+                    out.append((os.path.join(rel, name) if rel != "." else name,
+                                os.path.getsize(full)))
+            return out
+
+        print("  单张预览 / 应用 / 放弃")
+        before_single = dir_snapshot(conv_root)
+        paired_before = {i["stem"]: i for i in routes._pair(conv_root)}
+        st, body, err = call(routes.api_image_convert_preview, FakeRequest({}, {
+            "root": conv_root, "stem": "001", "target": "jpg",
+            "quality": 85, "background": "#ffffff",
+        }))
+        check("单张预览 200", st == 200 and body.get("ok") is True,
+              f"{st} {body} {err}")
+        check("单张预览未动数据集", dir_snapshot(conv_root) == before_single)
+        check("单张预览返回 token 与预览 URL",
+              len(body.get("token", "")) == 32
+              and body.get("token") in body.get("preview_url", ""),
+              str(body.get("preview_url")))
+        check("单张预览带透明铺底警告",
+              any(w.get("code") == "alpha_flattened" for w in body.get("warnings", [])),
+              str(body.get("warnings")))
+        token = body.get("token")
+        staged = os.path.join(conv_runtime, "convert_staging")
+        check("单张预览写入暂存",
+              os.path.isfile(os.path.join(staged, f"{token}.jpg")),
+              str(os.listdir(staged) if os.path.isdir(staged) else "no staging"))
+        resp = asyncio.run(routes.api_image_convert_preview_image(
+            FakeRequest({"token": token})))
+        check("预览图片路由返回 FileResponse",
+              isinstance(resp, routes.web.FileResponse), repr(resp))
+
+        before_ext = routes.ds.image_md5(os.path.join(conv_root, "001.png"))
+        thumb_dir = os.path.join(conv_runtime, "thumb_cache")
+        os.makedirs(thumb_dir, exist_ok=True)
+        thumb_file = os.path.join(thumb_dir, "001-160-deadbeef.jpg")
+        with open(thumb_file, "wb") as f:
+            f.write(b"old thumb")
+        st, body, err = call(routes.api_image_convert_apply, FakeRequest({}, {
+            "root": conv_root, "stem": "001", "token": token,
+        }))
+        check("单张应用 200", st == 200 and body.get("ok") is True,
+              f"{st} {body} {err}")
+        check("单张应用后扩展名改为 jpg",
+              os.path.isfile(os.path.join(conv_root, "001.jpg"))
+              and not os.path.exists(os.path.join(conv_root, "001.png")),
+              str(os.listdir(conv_root)))
+        check("单张应用归档原图",
+              open(os.path.join(conv_root, "original", "001.png"), "rb").read()
+              and routes.ds.image_md5(os.path.join(conv_root, "original", "001.png"))
+              == before_ext)
+        check("单张应用保持字幕/备份/历史",
+              open(os.path.join(conv_root, "001.txt"), encoding="utf-8").read()
+              == "caption 001 keep"
+              and open(os.path.join(conv_root, ".caption_bak", "001.txt.bak"),
+                       encoding="utf-8").read() == "old caption"
+              and os.path.isfile(os.path.join(conv_root, ".caption_history",
+                                              "001.jsonl")))
+        rows_after = {r[0]: r for r in routes.ds.index_rows(
+            open(os.path.join(conv_root, "index.tsv"), encoding="utf-8").read())}
+        check("单张应用原地更新索引",
+              rows_after["001"][2] == routes.ds.image_md5(
+                  os.path.join(conv_root, "001.jpg"))
+              and rows_after["001"][3] == "jpg"
+              and rows_after["001"][1] == "111", str(rows_after.get("001")))
+        check("单张应用清除审阅标记",
+              routes.rv.load(conv_root).get("001") is None
+              and body.get("reviewed_cleared") is True, str(body.get("reviewed_cleared")))
+        check("单张应用删除暂存",
+              not os.path.exists(os.path.join(staged, f"{token}.jpg"))
+              and not os.path.exists(os.path.join(staged, f"{token}.json")))
+        check("单张应用清理该 stem 缩略图",
+              not os.path.exists(thumb_file))
+        paired_after = {i["stem"]: i for i in routes._pair(conv_root)}
+        check("_pair 暴露图片版本签名",
+              paired_after["001"]["image"] == "001.jpg"
+              and paired_after["001"]["image_mtime_ns"] > 0
+              and paired_after["001"]["image_size"] > 0
+              and paired_before["001"]["image_mtime_ns"] > 0)
+
+        st, body, err = call(routes.api_image_convert_preview, FakeRequest({}, {
+            "root": conv_root, "stem": "002", "target": "png",
+        }))
+        token2 = body.get("token")
+        old_002 = os.path.join(conv_root, "002.jpg")
+        with open(old_002, "wb") as f:
+            PImage.new("RGB", (14, 9), (1, 2, 3)).save(f, format="JPEG")
+        changed_002 = open(old_002, "rb").read()
+        st, body, err = call(routes.api_image_convert_apply, FakeRequest({}, {
+            "root": conv_root, "stem": "002", "token": token2,
+        }))
+        check("预览后原图变化被拒 409", st == 409
+              and "预览后" in (body.get("error") or ""), f"{st} {body}")
+        check("预览后变化不覆盖原图", open(old_002, "rb").read() == changed_002)
+        st, body, err = call(routes.api_image_convert_discard, FakeRequest({}, {
+            "token": token2}))
+        check("放弃接口幂等 200", st == 200, f"{st} {body}")
+        check("放弃后暂存清理",
+              not os.path.exists(os.path.join(staged, f"{token2}.png")))
+
+        st, body, err = call(routes.api_image_convert_preview, FakeRequest({}, {
+            "root": conv_root, "stem": "noop", "target": "png",
+        }))
+        check("逐字节相同标记 no_change", st == 200
+              and body.get("no_change") is True
+              and body.get("allow_apply") is False, f"{st} {body}")
+        noop_token = body.get("token")
+        routes.rv.set_marked(conv_root, "noop", True)
+        st, body, err = call(routes.api_image_convert_apply, FakeRequest({}, {
+            "root": conv_root, "stem": "noop", "token": noop_token,
+        }))
+        check("no_change 禁止应用 400", st == 400, f"{st} {body}")
+        check("no_change 不清审阅、不归档",
+              routes.rv.load(conv_root).get("noop") is not None
+              and not os.path.exists(os.path.join(conv_root, "original", "noop.png")),
+              str(routes.rv.load(conv_root)))
+        call(routes.api_image_convert_discard, FakeRequest({}, {"token": noop_token}))
+
+        st, body, err = call(routes.api_image_convert_preview, FakeRequest({}, {
+            "root": conv_root, "stem": "004", "target": "jpg",
+        }))
+        check("单张双扩展名冲突被拒 409", st == 409, f"{st} {body}")
+        st, body, err = call(routes.api_image_convert_preview, FakeRequest({}, {
+            "root": conv_root, "stem": "001", "target": "bmp",
+        }))
+        check("非法目标格式 400", st == 400, f"{st} {body}")
+        st, body, err = call(routes.api_image_convert_preview, FakeRequest({}, {
+            "root": conv_root, "stem": "001", "target": "jpg", "quality": 101,
+        }))
+        check("非法质量 400", st == 400, f"{st} {body}")
+
+        print("  批量计划 / 执行 / 失败隔离")
+        plan_stems = ["001", "002", "003", "004", "005", "006", "007", "ghost"]
+        before_plan = dir_snapshot(conv_root)
+        st, plan_body, err = call(routes.api_images_convert_plan, FakeRequest({}, {
+            "root": conv_root, "stems": plan_stems, "target": "jpg",
+        }))
+        check("批量计划 200", st == 200 and plan_body.get("ok") is True,
+              f"{st} {plan_body} {err}")
+        check("批量计划只读", dir_snapshot(conv_root) == before_plan)
+        plan_by_stem = {i["stem"]: i for i in plan_body.get("items", [])}
+        check("计划按请求顺序去重",
+              [i["stem"] for i in plan_body.get("items", [])] == plan_stems,
+              str([i.get("stem") for i in plan_body.get("items", [])]))
+        check("透明由计划警告",
+              any(w.get("code") == "alpha_flattened"
+                  for w in plan_by_stem.get("007", {}).get("warnings", [])),
+              str(plan_by_stem.get("007")))
+        check("同格式有损由计划警告",
+              plan_by_stem.get("002", {}).get("status") == "ready"
+              and any(w.get("code") == "same_format_lossy"
+                      for w in plan_by_stem.get("002", {}).get("warnings", [])),
+              str(plan_by_stem.get("002")))
+        check("计划拦截动图",
+              plan_by_stem.get("003", {}).get("status") == "blocked"
+              and plan_by_stem.get("003", {}).get("reason_code") == "animated",
+              str(plan_by_stem.get("003")))
+        check("计划标记双扩展名冲突",
+              plan_by_stem.get("004", {}).get("status") == "conflict"
+              and plan_by_stem.get("004", {}).get("reason_code") == "duplicate_ext",
+              str(plan_by_stem.get("004")))
+        check("计划标记损坏图片",
+              plan_by_stem.get("005", {}).get("status") == "error",
+              str(plan_by_stem.get("005")))
+        check("计划标记缺失", plan_by_stem.get("ghost", {}).get("status") == "missing",
+              str(plan_by_stem.get("ghost")))
+        counts = plan_body.get("counts", {})
+        check("计划汇总计数正确",
+              counts.get("total") == 8 and counts.get("ready") == 4
+              and counts.get("blocked") == 1 and counts.get("conflict") == 1
+              and counts.get("error") == 1 and counts.get("missing") == 1,
+              str(counts))
+        check("计划统计将清除的审阅数", counts.get("reviewed_ready") >= 1,
+              str(counts))
+
+        st, body, err = call(routes.api_images_convert_plan, FakeRequest({}, {
+            "root": conv_root, "stems": ["003"], "target": "png",
+            "allow_first_frame": True,
+        }))
+        check("允许首帧后计划可转换",
+              st == 200 and body["items"][0]["status"] == "ready"
+              and any(w.get("code") == "first_frame_only"
+                      for w in body["items"][0].get("warnings", [])),
+              str(body))
+
+        st, body, err = call(routes.api_images_convert_plan, FakeRequest({}, {
+            "root": conv_root, "stems": ["../001"], "target": "jpg",
+        }))
+        check("批量非法 stem 400", st == 400, f"{st} {body}")
+        st, body, err = call(routes.api_images_convert_plan, FakeRequest({}, {
+            "root": conv_outside, "stems": ["001"], "target": "jpg",
+        }))
+        check("批量计划白名单外 403", st == 403, f"{st} {body}")
+        st, body, err = call(routes.api_image_convert_preview, FakeRequest({}, {
+            "root": conv_outside, "stem": "001", "target": "jpg",
+        }))
+        check("单张预览白名单外 403", st == 403, f"{st} {body}")
+
+        def apply_item(it, **over):
+            out = {"stem": it["stem"], "image": it.get("image"),
+                   "size": it.get("size"), "mtime_ns": it.get("mtime_ns")}
+            out.update(over)
+            return out
+
+        ready_items = [apply_item(plan_by_stem[s]) for s in ("001", "002", "006")]
+        old_a = routes.ds.image_md5(os.path.join(conv_root, "001.jpg"))
+        old_b = routes.ds.image_md5(os.path.join(conv_root, "noop.png"))
+        st, body, err = call(routes.api_images_convert_apply, FakeRequest({}, {
+            "root": conv_root, "target": "png", "items": ready_items,
+        }))
+        check("批量执行 200", st == 200 and body.get("ok") is True,
+              f"{st} {body} {err}")
+        check("批量执行逐条结果",
+              body.get("counts", {}).get("converted") == 3,
+              str(body.get("counts")))
+        check("批量转换完成换格式",
+              os.path.isfile(os.path.join(conv_root, "001.png"))
+              and os.path.isfile(os.path.join(conv_root, "002.png"))
+              and os.path.isfile(os.path.join(conv_root, "006.png")))
+        check("批量转换归档 001.jpg",
+              os.path.isfile(os.path.join(conv_root, "original", "001.jpg")))
+        check("批量执行清除审阅标记",
+              routes.rv.load(conv_root).get("001") is None
+              and routes.rv.load(conv_root).get("002") is None)
+        rows_b = {r[0]: r for r in routes.ds.index_rows(
+            open(os.path.join(conv_root, "index.tsv"), encoding="utf-8").read())}
+        check("批量执行原地更新索引",
+              rows_b["001"][3] == "png"
+              and rows_b["001"][2] == routes.ds.image_md5(
+                  os.path.join(conv_root, "001.png")),
+              str(rows_b))
+
+        # 新根复测完整失败/跳过语义，避免前面已改名的状态干扰。
+        mix_root = os.path.join(tmp, "conv_mix")
+        os.makedirs(mix_root, exist_ok=True)
+        with open(routes.CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump({"root": mix_root, "recent_roots": [conv_root, mix_root]}, f)
+
+        def mix_png(stem, color=(10, 20, 30)):
+            im = PImage.new("RGBA" if stem in ("a", "b") else "RGB",
+                            (10, 6), color if stem not in ("a", "b")
+                            else (color[0], color[1], color[2], 255))
+            im.save(os.path.join(mix_root, stem + ".png"), format="PNG")
+            routes.rv.set_marked(mix_root, stem, True)
+
+        mix_png("a")
+        base_b = _io.BytesIO()
+        PImage.new("RGB", (10, 6), (40, 50, 60)).save(base_b, format="PNG")
+        with open(os.path.join(mix_root, "b.png"), "wb") as f:
+            f.write(routes.ic.convert_bytes(base_b.getvalue(),
+                                            {"target": "png"})["bytes"])
+        mix_png("c")
+        mix_png("g")
+        mix_png("h")
+        conv_img(os.path.join(mix_root, "d.jpg"), format="JPEG")
+        conv_img(os.path.join(mix_root, "d.png"), format="PNG")
+        gif1.save(os.path.join(mix_root, "e.gif"), format="GIF",
+                  save_all=True, append_images=[gif2], duration=80)
+        with open(os.path.join(mix_root, "f.png"), "wb") as f:
+            f.write(b"broken")
+        routes.rv.set_marked(mix_root, "b", True)
+
+        mix_stems = list("abcdefgh")
+        st, mix_plan, err = call(routes.api_images_convert_plan, FakeRequest({}, {
+            "root": mix_root, "stems": mix_stems, "target": "png",
+        }))
+        mix_by = {i["stem"]: i for i in mix_plan.get("items", [])}
+        # 预览后改动 c / h
+        mix_png("c", (200, 10, 10))
+        os.remove(os.path.join(mix_root, "h.png"))
+        mix_items = []
+        for stem in mix_stems:
+            it = mix_by[stem]
+            if stem == "h":
+                mix_items.append({"stem": "h", "image": "h.png",
+                                  "size": 1, "mtime_ns": 1})
+            elif stem == "f":
+                mix_items.append(apply_item(it))
+            else:
+                mix_items.append(apply_item(it))
+        st, applied, err = call(routes.api_images_convert_apply, FakeRequest({}, {
+            "root": mix_root, "target": "png", "items": mix_items,
+        }))
+        check("混合批量执行 200", st == 200 and applied.get("ok") is True,
+              f"{st} {applied} {err}")
+        mix_results = {r["stem"]: r for r in applied.get("results", [])}
+        check("成功项转换", mix_results.get("a", {}).get("state") == "converted"
+              and mix_results.get("g", {}).get("state") == "converted",
+              str(mix_results))
+        check("无变化项不落盘", mix_results.get("b", {}).get("state") == "unchanged"
+              and os.path.isfile(os.path.join(mix_root, "b.png")),
+              str(mix_results.get("b")))
+        check("预览后变化项跳过",
+              mix_results.get("c", {}).get("state") == "changed",
+              str(mix_results.get("c")))
+        check("双扩展名冲突项跳过",
+              mix_results.get("d", {}).get("state") == "conflict",
+              str(mix_results.get("d")))
+        check("动图项跳过", mix_results.get("e", {}).get("state") == "blocked",
+              str(mix_results.get("e")))
+        check("损坏图片失败", mix_results.get("f", {}).get("state") == "failed",
+              str(mix_results.get("f")))
+        check("缺失项跳过", mix_results.get("h", {}).get("state") == "missing",
+              str(mix_results.get("h")))
+        check("失败写在中间仍继续执行",
+              mix_results.get("g", {}).get("state") == "converted"
+              and os.path.isfile(os.path.join(mix_root, "g.png")),
+              str(mix_results.get("g")))
+        check("无变化 b 保留审阅",
+              routes.rv.load(mix_root).get("b") is not None)
+        check("成功 a/g 清审阅",
+              routes.rv.load(mix_root).get("a") is None
+              and routes.rv.load(mix_root).get("g") is None)
+        check("有字节数汇总",
+              applied.get("old_bytes", 0) > 0 and applied.get("new_bytes", 0) > 0,
+              f"{applied.get('old_bytes')} -> {applied.get('new_bytes')}")
+
+        # 审阅清除失败：转换仍成功，结果带 review_error。
+        routes.rv.set_marked(mix_root, "g", True)
+        real_remove_many = routes.rv.remove_many
+
+        def conv_boom_review(root, stems):
+            raise OSError("review disk full")
+
+        routes.rv.remove_many = conv_boom_review
+        try:
+            routes.rv.set_marked(mix_root, "g", True)
+            st, rev_body, err = call(routes.api_images_convert_apply, FakeRequest({}, {
+                "root": mix_root, "target": "jpg",
+                "items": [{"stem": "g", "image": "g.png",
+                           "size": os.path.getsize(os.path.join(mix_root, "g.png")),
+                           "mtime_ns": os.stat(os.path.join(mix_root, "g.png")).st_mtime_ns}],
+            }))
+        finally:
+            routes.rv.remove_many = real_remove_many
+        check("清审阅失败不阻断转换",
+              st == 200 and rev_body.get("converted") == ["g"],
+              f"{st} {rev_body} {err}")
+        check("清审阅失败带 review_error",
+              "review disk full" in rev_body.get("review_error", ""),
+              str(rev_body))
+
+        st, body, err = call(routes.api_images_convert_apply, FakeRequest({}, {
+            "root": conv_outside, "target": "jpg", "items": [{
+                "stem": "x", "image": "x.png", "size": 1, "mtime_ns": 1}]}))
+        check("批量执行白名单外 403", st == 403, f"{st} {body}")
+    finally:
+        routes.RUNTIME_DIR, routes.CONFIG_FILE = conv_backup
 
     print("\n18. OpenAI 兼容引擎（API）")
 

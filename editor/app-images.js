@@ -393,6 +393,8 @@ function syncImageActionButtons() {
   document.getElementById('btnDeleteOne').disabled = !has;
   // 「定位到列表」复用同一判据，避免出现三个按钮亮着一个灰着的不一致。
   document.getElementById('btnLocateCurrent').disabled = !has;
+  const convert = document.getElementById('btnConvertOne');
+  if (convert) convert.disabled = !has;
   syncReviewButton();
   syncFindSimilarButton();
 }
@@ -520,7 +522,7 @@ let batchDeletePlan = null;   // 最近一次 delete-plan，应用时只提交�
 /** 当前可见条目里被勾选的那些，保持列表顺序。
  *
  * 只算 visibleItems()：搜索 / 筛选后隐藏的条目即使还在 state.selected 里，
- * 也不会被批量删除带走。
+ * 也不会被批量操作带走。
  */
 function selectedVisibleItems() {
   const picked = state.selected || new Set();
@@ -533,7 +535,7 @@ function makeFileSelectCheckbox(item) {
   cb.type = 'checkbox';
   cb.className = 'file-select' + (state.thumbMode ? ' thumb' : '');
   cb.checked = !!(state.selected && state.selected.has(item.stem));
-  cb.title = '勾选用于批量删除';
+  cb.title = '勾选用于批量操作（删除 / 转换）';
   cb.setAttribute('aria-label', `勾选 ${item.stem}`);
   cb.onclick = (ev) => { ev.stopPropagation(); };
   cb.onchange = () => toggleFileSelection(item.stem, cb.checked);
@@ -557,7 +559,7 @@ function selectAllVisible(checked) {
   renderFileList();   // 让每行复选框跟着变；renderFileList 末尾会 syncSelectionUI
 }
 
-/** 清空勾选。换数据集、改搜索词、批量删除收尾都走这里。 */
+/** 清空勾选。换数据集、改搜索词、批量操作收尾都走这里。 */
 function clearFileSelection() {
   if (state.selected) state.selected.clear();
   document.querySelectorAll('#fileList input.file-select').forEach((cb) => {
@@ -566,7 +568,7 @@ function clearFileSelection() {
   syncSelectionUI();
 }
 
-/** 全选框的 checked / indeterminate 与批量删除按钮的计数。 */
+/** 全选框的 checked / indeterminate 与批量操作按钮的计数。 */
 function syncSelectionUI() {
   const items = visibleItems();
   const picked = state.selected || new Set();
@@ -583,6 +585,7 @@ function syncSelectionUI() {
     btn.disabled = n === 0;
     btn.textContent = n ? `批量删除 (${n})` : '批量删除';
   }
+  if (typeof syncConvertBatchButton === 'function') syncConvertBatchButton();
 }
 
 /** 从预览结果里挑出真正要提交的 stem：去重、跳过不存在项。 */
@@ -1253,4 +1256,5 @@ function wireImageManagement() {
   document.getElementById('btnReviewMark').onclick = toggleReview;
   wireWash();
   if (typeof wireLocalEdit === 'function') wireLocalEdit();
+  if (typeof wireImageConversion === 'function') wireImageConversion();
 }
