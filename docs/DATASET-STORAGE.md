@@ -84,7 +84,7 @@
 
 - **原地替换，字幕零改动**：目标只允许 PNG / JPEG / WebP，输出扩展名统一 `.png` / `.jpg` / `.webp`（`.jpeg` 转 JPEG 也规范成 `.jpg`）；写盘复用 `datasets.replace_image()`：原图进 `original/`，字幕/备份/历史不动，`index.tsv` 按替换前 md5 原地改 md5/ext。转换成功清审阅（清失败带 `review_error` 不报 500）；第一版没有一键撤销，`original/` 是恢复手段。
 - **每次打开必须重新选目标格式，不预选、不持久化**：质量默认 90；WebP 有损/无损开关只在无损时忽略质量；JPEG 透明背景色默认纯白。设置一变旧预览/计划作废。
-- **单张暂存，批量只读计划**：单张编码到 `runtime/convert_staging/<token>`（token 32 位十六进制），返回真实前后图/字节数/警告；`apply` 前校验原图 md5 仍是预览时那份；`no_change`（逐字节相同）禁止应用且不清审阅；`discard` 清暂存；旧暂存 24h 清理。批量 `convert-plan` 只读，不改盘不建隐藏目录；批量执行走前端一次一条发 `/images/convert-apply`（便于精确取消与单条失败隔离），每条按文件大小/mtime 签名重校验，变化/缺失/冲突跳过，单条失败不阻断其余。
+- **单张暂存，批量只读计划**：单张编码到 `runtime/convert_staging/<token>`（token 32 位十六进制），返回真实前后图/字节数/警告；`apply` 前校验原图 md5 仍是预览时那份；`no_change`（逐字节相同）禁止应用且不清审阅；`discard` 清暂存；旧暂存 24h 清理。批量 `convert-plan` 只读，不改盘不建隐藏目录；批量执行走前端一次一条发 `/images/convert-apply`（便于精确取消与单条失败隔离），每条按文件大小/mtime 签名重校验，变化/缺失/冲突跳过，单条失败不阻断其余。**`mtime_ns` 必须以十进制字符串跨 JSON 传输并原样回传**：当前纳秒时间戳约 1.8e18，超过 JS `Number.MAX_SAFE_INTEGER`（9e15）；用 JSON 数字会被浏览器舍入末尾几十纳秒，后台把未变动的图片误判成 `changed` 跳过。
 - **Pillow 政策只在 `imageconvert.py`**：多帧/多页默认拦截，显式 `allow_first_frame` 才取首帧；EXIF 方向固化进像素并剥离其他 EXIF/GPS/文本块，只保留 ICC；CMYK 带 ICC 优先转 sRGB；16 位灰度按比例降到 8 位（不要直接 `convert("L")` 截断）；PNG/WebP 保留透明，JPEG 用背景色铺底。同 stem 多图标记 `duplicate_ext` 冲突不猜。
 - 回归：`tests/test_imageconvert.py`（格式/动图/位深/EXIF/透明/无损）、`tests/test_routes.py`（暂存/auth、no_change、只读计划、混合结果、review_error、white list）、`tests/test_editor_frontend.js`。
 

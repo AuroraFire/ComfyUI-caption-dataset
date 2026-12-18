@@ -142,6 +142,25 @@ for path in sorted(glob.glob(os.path.join(PKG, "editor", "*.js"))):
         all_violations.append(f"{rel}:{line} {snippet!r}")
 check("innerHTML 赋值全是字面量拼接", not all_violations, "; ".join(all_violations))
 
+print("\n6. 相似度排序下拉框：右侧箭头与文字不重叠")
+m = re.search(r"\.similarity-controls #similaritySort\s*\{([^}]*)\}", css, re.S)
+sort_block = m.group(1) if m else ""
+m = re.search(r"padding:\s*([^;]+);", sort_block)
+pad_parts = m.group(1).split() if m else []
+right_raw = pad_parts[1] if len(pad_parts) >= 2 else "0"
+try:
+    right_px = float(right_raw[:-3]) * 16 if right_raw.endswith("rem") else float(right_raw[:-2])
+except ValueError:
+    right_px = 0.0
+m = re.search(r"background-size:\s*([0-9.]+)px", sort_block)
+arrow_px = float(m.group(1)) if m else 16.0
+check("similaritySort 右内边距给箭头留足空间",
+      right_px >= arrow_px + 12,
+      f"padding-right={right_px}px arrow={arrow_px}px block={sort_block.strip()!r}")
+check("similaritySort 没有过窄的固定最大宽度",
+      not re.search(r"max-width:\s*[0-9.]+px", sort_block),
+      sort_block.strip())
+
 print("\n" + "=" * 68)
 if failures:
     print(f"失败 {len(failures)} 项：")

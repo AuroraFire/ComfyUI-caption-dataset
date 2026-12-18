@@ -1425,14 +1425,16 @@
           <button type="button" class="btn btn-sm btn-outline-primary" id="btnConvertPreview"
                   disabled>生成预览</button>
         </div>
-        <div class="convert-scope-row" id="convertBatchScopeRow" hidden>
-          <label class="small text-muted" for="convertScope">批量范围</label>
-          <select class="form-select form-select-sm" id="convertScope">
-            <option value="selected">已勾选项</option>
-            <option value="filtered">当前筛选结果</option>
-            <option value="all">全部图片</option>
-          </select>
-          <span class="small text-muted">「全部图片」需手动选择，避免误转整库</span>
+        <div id="convertBatchScopeRow" hidden>
+          <div class="convert-scope-row">
+            <label class="small text-muted" for="convertScope">转换哪些图片</label>
+            <select class="form-select form-select-sm" id="convertScope">
+              <option value="selected" id="convertScopeSelected">仅已勾选的图片</option>
+              <option value="filtered" id="convertScopeFiltered">当前列表显示的图片</option>
+              <option value="all" id="convertScopeAll">整个数据集的全部图片</option>
+            </select>
+          </div>
+          <div class="small text-muted mt-1" id="convertScopeDesc"></div>
         </div>
         <div class="small mt-1" id="convertHint"></div>
 

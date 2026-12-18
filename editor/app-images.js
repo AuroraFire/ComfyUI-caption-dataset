@@ -200,6 +200,7 @@ async function discardWash() {
  * 缩略图会重新生成：缓存键含 mtime+size，替换后自然失效。
  */
 async function refreshImageAndList(stem) {
+  let ok = false;
   try {
     const data = await api(`/list?root=${encodeURIComponent(state.root)}`);
     if (data && Array.isArray(data.items)) {
@@ -211,8 +212,10 @@ async function refreshImageAndList(stem) {
       const cur = state.items.find(it => it.stem === state.currentStem);
       if (cur && typeof renderImage === 'function') renderImage(cur);
     }
-  } catch (e) { /* 清单刷新失败不该盖住成功提示 */ }
+    ok = true;
+  } catch (e) { /* 清单刷新失败不盖住成功提示，由调用方决定是否提示 */ }
   if (typeof syncReviewButton === 'function') syncReviewButton();
+  return ok;
 }
 
 function wireWash() {

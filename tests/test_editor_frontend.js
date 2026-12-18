@@ -2639,7 +2639,9 @@ const envAsyncChecks = (async () => {
         return reply(previewResponse);
       }
       if (u.includes('/image/convert/apply')) {
-        return reply({ ok: true, ext: 'jpg', index: { updated: 1 },
+        return reply({ ok: true, ext: 'jpg', new_image: 's1.jpg',
+          new_size: 600, new_mtime_ns: 1794641220635639200,
+          index: { updated: 1 },
           reviewed_cleared: true });
       }
       if (u.includes('/image/convert/discard')) return reply({ ok: true });
@@ -2833,15 +2835,31 @@ const envAsyncChecks = (async () => {
     el('btnConvertBatch').onclick();
     check('32.18 有勾选时批量默认已勾选项',
       el('convertScope').value === 'selected'
-      && el('convertScopeHint').textContent.includes('已勾选项')
-      && el('convertScopeHint').textContent.includes('1 张'),
+      && el('convertScopeHint').textContent.includes('仅已勾选')
+      && el('convertScopeHint').textContent.includes('1 张')
+      && el('convertScopeSelected').textContent.includes('1 张')
+      && el('convertScopeDesc').textContent.includes('只转换已打勾的 1 张'),
       `${el('convertScope').value} / ${el('convertScopeHint').textContent}`);
     el('convertScope').value = 'filtered';
     get('convertUpdateScopeHint')();
-    check('32.19 切换范围显示实际数量',
-      el('convertScopeHint').textContent.includes('当前筛选结果')
-      && el('convertScopeHint').textContent.includes('3 张'),
-      el('convertScopeHint').textContent);
+    check('32.19 切换范围显示实际数量与解释',
+      el('convertScopeHint').textContent.includes('当前列表')
+      && el('convertScopeHint').textContent.includes('3 张')
+      && el('convertScopeFiltered').textContent.includes('3 张')
+      && el('convertScopeDesc').textContent.includes('当前没有筛选')
+      && el('convertScopeDesc').textContent.includes('3 张就是全部图片'),
+      `${el('convertScopeHint').textContent} / ${el('convertScopeDesc').textContent}`);
+    el('convertScope').value = 'all';
+    get('convertUpdateScopeHint')();
+    check('32.19b 整个数据集范围明确不受勾选与筛选影响',
+      el('convertScopeHint').textContent.includes('整个数据集')
+      && el('convertScopeHint').textContent.includes('3 张')
+      && el('convertScopeAll').textContent.includes('3 张')
+      && el('convertScopeDesc').textContent.includes('不管勾选、搜索或筛选')
+      && el('convertScopeDesc').textContent.includes('需手动选择'),
+      `${el('convertScopeHint').textContent} / ${el('convertScopeDesc').textContent}`);
+    el('convertScope').value = 'filtered';
+    get('convertUpdateScopeHint')();
     el('convertTarget').value = 'webp';
     el('convertQuality').value = '80';
     el('convertLossless').checked = false;
@@ -2852,10 +2870,10 @@ const envAsyncChecks = (async () => {
         background: '#ffffff', allow_first_frame: false },
       items: [
         { stem: 'n1', image: 'n1.png', status: 'ready', size: 111,
-          mtime_ns: 11, reviewed: true, transparent: true,
+          mtime_ns: '1794641220635639200', reviewed: true, transparent: true,
           warnings: [{ code: 'same_format_lossy', message: '代际损失' }] },
         { stem: 'n2', image: 'n2.png', status: 'ready', size: 222,
-          mtime_ns: 22, reviewed: false, warnings: [] },
+          mtime_ns: '1794641227112226900', reviewed: false, warnings: [] },
         { stem: 'n3', image: 'n3.gif', status: 'blocked',
           reason_code: 'animated', reason: '检测到动图或多页图片', warnings: [] },
       ],
@@ -2899,6 +2917,12 @@ const envAsyncChecks = (async () => {
         && b.target === 'webp' && b.quality === 80)
       && JSON.stringify(applyBodies.map((b) => b.items[0].stem)) === '["n1","n2"]',
       JSON.stringify(applyBodies));
+    check('32.23b 批量签名 mtime_ns 原样按字符串回传',
+      applyBodies.length === 2
+      && applyBodies[0].items[0].mtime_ns === '1794641220635639200'
+      && applyBodies[1].items[0].mtime_ns === '1794641227112226900'
+      && typeof applyBodies[0].items[0].mtime_ns === 'string',
+      JSON.stringify(applyBodies.map((b) => b.items[0].mtime_ns)));
     check('32.24 批量结果汇总成功/失败/跳过',
       textOf(el('convertBatchResult')).includes('成功 1')
       && textOf(el('convertBatchResult')).includes('失败 1')

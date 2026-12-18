@@ -2110,6 +2110,11 @@ try:
               os.path.isfile(os.path.join(conv_root, "001.jpg"))
               and not os.path.exists(os.path.join(conv_root, "001.png")),
               str(os.listdir(conv_root)))
+        check("单张应用返回新图 mtime 版本签名",
+              int(body.get("new_mtime_ns") or 0)
+              == os.stat(os.path.join(conv_root, "001.jpg")).st_mtime_ns,
+              f"{body.get('new_mtime_ns')} vs "
+              f"{os.stat(os.path.join(conv_root, '001.jpg')).st_mtime_ns}")
         check("单张应用归档原图",
               open(os.path.join(conv_root, "original", "001.png"), "rb").read()
               and routes.ds.image_md5(os.path.join(conv_root, "original", "001.png"))
@@ -2207,6 +2212,12 @@ try:
         check("计划按请求顺序去重",
               [i["stem"] for i in plan_body.get("items", [])] == plan_stems,
               str([i.get("stem") for i in plan_body.get("items", [])]))
+        wire_mtime = plan_by_stem.get("001", {}).get("mtime_ns")
+        check("计划 mtime_ns 以十进制字符串跨 JSON 传输",
+              isinstance(wire_mtime, str) and wire_mtime.isdigit()
+              and int(wire_mtime)
+              == os.stat(os.path.join(conv_root, "001.jpg")).st_mtime_ns,
+              repr(wire_mtime))
         check("透明由计划警告",
               any(w.get("code") == "alpha_flattened"
                   for w in plan_by_stem.get("007", {}).get("warnings", [])),

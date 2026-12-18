@@ -3473,6 +3473,26 @@ def _plan_counts(items: list[dict]) -> dict:
     return counts
 
 
+def _plan_json_items(items: list[dict]) -> list[dict]:
+    """Serialize mtime_ns as a decimal string for browser transport.
+
+    POSIX/Windows nanosecond timestamps are around 1.8e18 today, well above
+    JavaScript's Number.MAX_SAFE_INTEGER (9e15).  Sending them as JSON numbers
+    lets the browser round the last digits, so the apply-time signature check
+    rejects untouched files as "changed".  The frontend passes the string back
+    verbatim and _convert_apply_request parses it with int().
+    """
+    out = []
+    for item in items:
+        copy = dict(item)
+        try:
+            copy["mtime_ns"] = str(int(item.get("mtime_ns") or 0))
+        except (TypeError, ValueError):
+            copy["mtime_ns"] = "0"
+        out.append(copy)
+    return out
+
+
 def _convert_apply_items(root: str, opts: dict, items: list[dict]) -> dict:
     reviewed_map = rv.load(root)
     results = []
@@ -3792,6 +3812,12 @@ async def api_image_convert_apply(request):
             review_error = str(e)
     _purge_convert_token(token)
 
+    target_path = os.path.join(root, f"{stem}.{replaced['ext']}")
+    try:
+        new_mtime_ns = int(os.stat(target_path).st_mtime_ns)
+    except OSError:
+        new_mtime_ns = 0
+
     payload = {
         "ok": True,
         "stem": stem,
@@ -3801,6 +3827,7 @@ async def api_image_convert_apply(request):
         "new_image": f"{stem}.{replaced['ext']}",
         "old_size": meta.get("source_size"),
         "new_size": len(blob),
+        "new_mtime_ns": new_mtime_ns,
         "archived": replaced["archived"],
         "index": replaced["index"],
         "reviewed_cleared": bool(was_reviewed and not review_error),
@@ -3828,7 +3855,7 @@ async def api_images_convert_plan(request):
         "ok": True,
         "target": opts["target"],
         "options": opts,
-        "items": items,
+        "items": _plan_json_items(items),
         "counts": _plan_counts(items),
     })
 

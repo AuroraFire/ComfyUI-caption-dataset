@@ -149,10 +149,45 @@ function convertUpdateScopeHint() {
   if (convertMode !== 'batch') return;
   const scopeEl = document.getElementById('convertScope');
   const scope = (scopeEl && scopeEl.value) || 'filtered';
-  const labels = { selected: '已勾选项', filtered: '当前筛选结果', all: '全部图片' };
-  const stems = convertCurrentBatchStems();
+  const allItems = Array.isArray(state.items) ? state.items : [];
+  const filteredItems = typeof visibleItems === 'function' ? visibleItems() : [];
+  const selectedItems = typeof selectedVisibleItems === 'function'
+    ? selectedVisibleItems() : [];
+  const counts = {
+    selected: convertScopeStems('selected', selectedItems, filteredItems, allItems).length,
+    filtered: convertScopeStems('filtered', selectedItems, filteredItems, allItems).length,
+    all: convertScopeStems('all', selectedItems, filteredItems, allItems).length,
+  };
+  const optSelected = document.getElementById('convertScopeSelected');
+  const optFiltered = document.getElementById('convertScopeFiltered');
+  const optAll = document.getElementById('convertScopeAll');
+  if (optSelected) optSelected.textContent = `仅已勾选的图片（${counts.selected} 张）`;
+  if (optFiltered) optFiltered.textContent = `当前列表显示的图片（${counts.filtered} 张）`;
+  if (optAll) optAll.textContent = `整个数据集的全部图片（${counts.all} 张）`;
+
+  const labels = { selected: '仅已勾选', filtered: '当前列表', all: '整个数据集' };
   document.getElementById('convertScopeHint').textContent =
-    `${labels[scope] || scope} · ${stems.length} 张`;
+    `${labels[scope] || scope} · ${counts[scope] || 0} 张`;
+
+  let desc;
+  if (scope === 'selected') {
+    desc = counts.selected > 0
+      ? `只转换已打勾的 ${counts.selected} 张图片。`
+      : '当前没有勾选任何图片；请先关闭弹窗勾选，或改选其他范围。';
+  } else if (scope === 'filtered') {
+    desc = '只转换当前文件列表里看得到的图片（受搜索、审阅、相似度筛选影响）。';
+    desc += counts.filtered === counts.all
+      ? `当前没有筛选，${counts.all} 张就是全部图片。`
+      : `当前显示 ${counts.filtered} 张，另外 ${counts.all - counts.filtered} 张被筛掉，不会转换。`;
+  } else {
+    desc = `不管勾选、搜索或筛选，转换整个数据集的 ${counts.all} 张图片。`;
+    if (counts.filtered < counts.all) {
+      desc += `包含当前列表里看不到的 ${counts.all - counts.filtered} 张。`;
+    }
+    desc += '需手动选择，避免误转整库。';
+  }
+  const descEl = document.getElementById('convertScopeDesc');
+  if (descEl) descEl.textContent = desc;
 }
 
 function convertClearBoxes() {
@@ -437,11 +472,26 @@ async function convertApplySingle() {
     const appliedStem = convertStem;
     convertPreview = null;
     convertBusy = false;
+    // 先原地更新当前条目再拉清单：即使 /list 短暂失败，界面也立刻显示新后缀。
+    const item = (state.items || []).find((it) => it.stem === appliedStem);
+    if (item) {
+      if (data.new_image) item.image = data.new_image;
+      if (data.new_size !== undefined && data.new_size !== null) {
+        item.image_size = Number(data.new_size);
+      }
+      if (data.new_mtime_ns !== undefined && data.new_mtime_ns !== null) {
+        item.image_mtime_ns = data.new_mtime_ns;
+      }
+      if (data.reviewed_cleared) item.reviewed = false;
+      if (typeof renderFileList === 'function') renderFileList();
+      if (typeof renderImage === 'function') renderImage(item);
+    }
     const modalEl = document.getElementById('convertModal');
     if (modalEl && modalEl.classList.contains('show')) {
       bootstrap.Modal.getOrCreateInstance(modalEl).hide();
     }
     let msg = `已转换为 ${String(data.ext || '').toUpperCase()}`;
+    if (data.new_image) msg += `：${data.new_image}`;
     let kind = 'success';
     if (data.index && data.index.error) {
       msg += `；index.tsv 同步失败：${data.index.error}`;
@@ -459,7 +509,10 @@ async function convertApplySingle() {
     }
     toast(msg, kind);
     if (typeof refreshImageAndList === 'function') {
-      await refreshImageAndList(appliedStem);
+      const refreshed = await refreshImageAndList(appliedStem);
+      if (!refreshed) {
+        toast('图片已替换，但列表同步失败；请刷新页面确认最新文件名', 'warning');
+      }
     }
     if (typeof syncImageActionButtons === 'function') syncImageActionButtons();
   } catch (e) {
@@ -603,10 +656,26 @@ async function convertApplyBatch() {
   convertBatchPlan = null;
   apply.hidden = true;
   apply.disabled = true;
+  let refreshed = true;
   if (agg.converted > 0 && typeof refreshImageAndList === 'function') {
-    await refreshImageAndList();
+    refreshed = await refreshImageAndList();
   }
   if (typeof syncImageActionButtons === 'function') syncImageActionButtons();
+  const badCount = agg.failed.length + agg.blocked.length + agg.skipped.length;
+  if (agg.converted > 0) {
+    let msg = `批量转换完成：成功 ${agg.converted} 张`;
+    if (agg.unchanged) msg += `，无变化 ${agg.unchanged} 张`;
+    if (badCount) msg += `，跳过/失败 ${badCount} 张`;
+    toast(msg, badCount || !refreshed ? 'warning' : 'success');
+    if (!refreshed) {
+      toast('图片已转换，但列表同步失败；请刷新页面查看最新文件名', 'warning');
+    }
+  } else {
+    const parts = [];
+    if (agg.unchanged) parts.push(`无变化 ${agg.unchanged} 张`);
+    if (badCount) parts.push(`跳过/失败 ${badCount} 张`);
+    toast('没有图片被转换' + (parts.length ? '：' + parts.join('，') : ''), 'warning');
+  }
 }
 
 function convertCleanupOnClose() {
