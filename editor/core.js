@@ -1,4 +1,7 @@
-/* 散文字幕编辑器 —— 纯逻辑
+"use strict";
+/* 散文字幕编辑器 —— 纯逻辑（TypeScript 源文件）
+ *
+ * 这里是唯一源文件；editor/core.js 由 `npm run build` 生成，不要手改产物。
  *
  * 这里只放**不碰 DOM、不读 state** 的函数：给定入参就返回结果，同样的入参
  * 永远同样的返回。它们守的是最容易出事故的地方——分隔符保真、词区间定位、
@@ -11,40 +14,39 @@
  * 不要往这个文件里加：DOM 操作、fetch、读 state 的选择器、任何异步。
  * 那些放进 app.js 对应的小节。
  */
-
 /* ------------------------------------------------------------------ */
 /* 文本归一                                                            */
 /* ------------------------------------------------------------------ */
-
 function wordStem(w) {
-  let s = w.toLowerCase().replace(/[^a-z'-]/g, '');
-  s = s.replace(/['''`]s?$/, '');       // breast's / breasts' → breast
-  if (s.length > 4 && s.endsWith('ies')) s = s.slice(0, -3) + 'y';      // bodies → body
-  // -es 只在词干以 s/x/z/ch/sh 结尾时才是复数（dresses → dress、boxes → box），
-  // 否则 eye→es 会变成 ey / toe→es 变成 to，是错的
-  if (s.length > 4 && /(s|x|z|ch|sh)es$/.test(s)) s = s.slice(0, -2);
-  // 剩下的单一 -s：eyes → eye、tails → tail。排除 ss 结尾（glass/class 不是复数）
-  if (s.length > 3 && s.endsWith('s') && !s.endsWith('ss')) s = s.slice(0, -1);
-  return s;
+    let s = w.toLowerCase().replace(/[^a-z'-]/g, '');
+    s = s.replace(/['''`]s?$/, ''); // breast's / breasts' → breast
+    if (s.length > 4 && s.endsWith('ies'))
+        s = s.slice(0, -3) + 'y'; // bodies → body
+    // -es 只在词干以 s/x/z/ch/sh 结尾时才是复数（dresses → dress、boxes → box），
+    // 否则 eye→es 会变成 ey / toe→es 变成 to，是错的
+    if (s.length > 4 && /(s|x|z|ch|sh)es$/.test(s))
+        s = s.slice(0, -2);
+    // 剩下的单一 -s：eyes → eye、tails → tail。排除 ss 结尾（glass/class 不是复数）
+    if (s.length > 3 && s.endsWith('s') && !s.endsWith('ss'))
+        s = s.slice(0, -1);
+    return s;
 }
-
 function dedupe(list) {
-  const seen = new Set();
-  const out = [];
-  for (const w of list) {
-    const k = w.trim().toLowerCase();
-    if (!k || seen.has(k)) continue;
-    seen.add(k);
-    out.push(w.trim());
-  }
-  return out;
+    const seen = new Set();
+    const out = [];
+    for (const w of list) {
+        const k = w.trim().toLowerCase();
+        if (!k || seen.has(k))
+            continue;
+        seen.add(k);
+        out.push(w.trim());
+    }
+    return out;
 }
-
 // 有没有中日韩字符，就判断是不是中文输入
 function looksChinese(s) {
-  return /[\u4e00-\u9fff]/.test(s);
+    return /[\u4e00-\u9fff]/.test(s);
 }
-
 /* ------------------------------------------------------------------ */
 /* 句子数组 ↔ 原文                                                     */
 /*                                                                     */
@@ -52,7 +54,6 @@ function looksChinese(s) {
 /* 分隔符：数据集里多段落 caption 用空行分段，一律用空格拼会把段落结构压平， */
 /* 而这种损坏在逐句视图里看不出来。                                     */
 /* ------------------------------------------------------------------ */
-
 /**
  * 按原始分隔符拼回整段英文。最后一句后面不再追加分隔符（结尾空白最终会 trim 掉）。
  *
@@ -60,42 +61,42 @@ function looksChinese(s) {
  * 调用方显式传 state.sentences / state.seps。
  */
 function joinSentences(sentences, seps) {
-  const list = sentences || [];
-  const gaps = seps || [];
-  const last = list.length - 1;
-  let out = '';
-  for (let i = 0; i <= last; i += 1) {
-    out += list[i];
-    if (i === last) break;
-    // 中间那句的分隔符缺失或为空时退回一个空格。宁可多一个空格，
-    // 也不能把相邻两句粘成一个词——那种损坏比丢一个空行更难发现。
-    out += gaps[i] || ' ';
-  }
-  return out.trim();
+    const list = sentences || [];
+    const gaps = seps || [];
+    const last = list.length - 1;
+    let out = '';
+    for (let i = 0; i <= last; i += 1) {
+        out += list[i];
+        if (i === last)
+            break;
+        // 中间那句的分隔符缺失或为空时退回一个空格。宁可多一个空格，
+        // 也不能把相邻两句粘成一个词——那种损坏比丢一个空行更难发现。
+        out += gaps[i] || ' ';
+    }
+    return out.trim();
 }
-
 /** 从整段文本推出句子和分隔符。用于「整段重写」后重新切句。 */
 function splitSentencesClientWithSeps(text) {
-  const trimmed = text.trim();
-  if (!trimmed) return { sentences: [], seps: [] };
-  // 和 translate.py 的 _SEP_SPLIT 同构：切在标点之后，并把空白一起捕获
-  const parts = trimmed.split(/(?<=[.!?])(\s+)/);
-  const sentences = [];
-  const seps = [];
-  for (let k = 0; k < parts.length; k += 2) {
-    const piece = (parts[k] || '').trim();
-    const sep = parts[k + 1] || '';
-    if (!piece) continue;
-    sentences.push(piece);
-    seps.push(sep);
-  }
-  return { sentences, seps };
+    const trimmed = text.trim();
+    if (!trimmed)
+        return { sentences: [], seps: [] };
+    // 和 translate.py 的 _SEP_SPLIT 同构：切在标点之后，并把空白一起捕获
+    const parts = trimmed.split(/(?<=[.!?])(\s+)/);
+    const sentences = [];
+    const seps = [];
+    for (let k = 0; k < parts.length; k += 2) {
+        const piece = (parts[k] || '').trim();
+        const sep = parts[k + 1] || '';
+        if (!piece)
+            continue;
+        sentences.push(piece);
+        seps.push(sep);
+    }
+    return { sentences, seps };
 }
-
 /* ------------------------------------------------------------------ */
 /* 选词区间与替换                                                      */
 /* ------------------------------------------------------------------ */
-
 /**
  * 每个词在原句里的精确区间。
  *
@@ -103,30 +104,28 @@ function splitSentencesClientWithSeps(text) {
  * 逐词从上一个词的末尾往后找，能正确处理同一句里重复出现的词。
  */
 function wordOffsets(original, words) {
-  let cursor = 0;
-  return words.map((word) => {
-    const at = original.indexOf(word, cursor);
-    const start = at >= 0 ? at : cursor;
-    const end = start + word.length;
-    cursor = end;
-    return { start, end };
-  });
+    let cursor = 0;
+    return words.map((word) => {
+        const at = original.indexOf(word, cursor);
+        const start = at >= 0 ? at : cursor;
+        const end = start + word.length;
+        cursor = end;
+        return { start, end };
+    });
 }
-
 /** 搜索命中判定：英文按词首匹配，和路由那边同一套语义。 */
 function wordHasHit(lowerWord, hits) {
-  return !!hits && hits.tokens.some((t) => lowerWord.startsWith(t));
+    return !!hits && hits.tokens.some((t) => lowerWord.startsWith(t));
 }
-
 function replaceAtRange(original, start, end, replacement) {
-  const clean = String(replacement || '').trim();
-  let updated = original.slice(0, start) + clean + original.slice(end);
-  // 删除片段时两侧空格可能撞在一起；替换非空文本时不能压缩，
-  // 否则收藏短语里的连续空格会被静默改掉。
-  if (!clean) updated = updated.replace(/\s{2,}/g, ' ');
-  return updated.trim();
+    const clean = String(replacement || '').trim();
+    let updated = original.slice(0, start) + clean + original.slice(end);
+    // 删除片段时两侧空格可能撞在一起；替换非空文本时不能压缩，
+    // 否则收藏短语里的连续空格会被静默改掉。
+    if (!clean)
+        updated = updated.replace(/\s{2,}/g, ' ');
+    return updated.trim();
 }
-
 /* ------------------------------------------------------------------ */
 /* 当前文件内查找替换                                                  */
 /*                                                                     */
@@ -135,7 +134,6 @@ function replaceAtRange(original, start, end, replacement) {
 /* 用**子串**匹配而不是词首匹配：用户明确输入一段要替换的文字时，      */
 /* 连 "hair" 里的一部分都想换，按词首反而换不到。                      */
 /* ------------------------------------------------------------------ */
-
 /**
  * 在句子数组里找所有命中。q 为空返回空数组。
  *
@@ -143,26 +141,26 @@ function replaceAtRange(original, start, end, replacement) {
  * 每个命中独立成条（不合并重叠），因为替换时逐条替换最简单可靠。
  */
 function findMatches(sentences, q, caseSensitive = false) {
-  const query = String(q || '');
-  if (!query) return [];
-  const hay = caseSensitive ? null : query.toLowerCase();
-  const out = [];
-  (sentences || []).forEach((sentence, index) => {
-    const text = String(sentence || '');
-    const hayText = caseSensitive ? text : text.toLowerCase();
-    const needle = caseSensitive ? query : hay;
-    let from = 0;
-    while (from <= hayText.length - needle.length) {
-      const at = hayText.indexOf(needle, from);
-      if (at < 0) break;
-      out.push({ index, start: at, end: at + needle.length,
-                 text: text.slice(at, at + needle.length) });
-      from = at + needle.length;   // 不重叠，避免 "aa" 在 "aaa" 里算出两个叠在一起的
-    }
-  });
-  return out;
+    const query = String(q || '');
+    if (!query)
+        return [];
+    const needle = caseSensitive ? query : query.toLowerCase();
+    const out = [];
+    (sentences || []).forEach((sentence, index) => {
+        const text = String(sentence || '');
+        const hayText = caseSensitive ? text : text.toLowerCase();
+        let from = 0;
+        while (from <= hayText.length - needle.length) {
+            const at = hayText.indexOf(needle, from);
+            if (at < 0)
+                break;
+            out.push({ index, start: at, end: at + needle.length,
+                text: text.slice(at, at + needle.length) });
+            from = at + needle.length; // 不重叠，避免 "aa" 在 "aaa" 里算出两个叠在一起的
+        }
+    });
+    return out;
 }
-
 /**
  * 按命中列表替换。matches 必须来自 findMatches（顺序无关，这里按句内从右到左替换，
  * 避免前面的替换把后面的 offset 挤偏）。
@@ -170,24 +168,24 @@ function findMatches(sentences, q, caseSensitive = false) {
  * 返回新的句子数组；没命中的句子原样保留。
  */
 function replaceAllMatches(sentences, matches, replacement) {
-  const next = (sentences || []).map((s) => String(s || ''));
-  const byIndex = new Map();
-  for (const m of matches || []) {
-    if (!byIndex.has(m.index)) byIndex.set(m.index, []);
-    byIndex.get(m.index).push(m);
-  }
-  for (const [index, list] of byIndex) {
-    // 从右往左替换，leftmost 的 offset 不受影响
-    list.sort((a, b) => b.start - a.start);
-    let text = next[index];
-    for (const m of list) {
-      text = text.slice(0, m.start) + String(replacement ?? '') + text.slice(m.end);
+    const next = (sentences || []).map((s) => String(s || ''));
+    const byIndex = new Map();
+    for (const m of matches || []) {
+        if (!byIndex.has(m.index))
+            byIndex.set(m.index, []);
+        byIndex.get(m.index).push(m);
     }
-    next[index] = text;
-  }
-  return next;
+    for (const [index, list] of byIndex) {
+        // 从右往左替换，leftmost 的 offset 不受影响
+        list.sort((a, b) => b.start - a.start);
+        let text = next[index];
+        for (const m of list) {
+            text = text.slice(0, m.start) + String(replacement ?? '') + text.slice(m.end);
+        }
+        next[index] = text;
+    }
+    return next;
 }
-
 /* ------------------------------------------------------------------ */
 /* Tag 堆砌（Danbooru 风格）                                           */
 /*                                                                     */
@@ -199,20 +197,17 @@ function replaceAllMatches(sentences, matches, replacement) {
 /* 没有 [] / {} 嵌套，但有 39 张含转义括号（如 `word \(note\)`）。           */
 /* 所以这里是**纯逗号切**，不解析括号——按括号解析会把转义 tag 拆坏。        */
 /* ------------------------------------------------------------------ */
-
 /** 整行 tags → 块数组。空块丢弃，两侧空白去掉。 */
 function splitTags(text) {
-  return String(text || '')
-    .split(',')
-    .map((t) => t.trim())
-    .filter(Boolean);
+    return String(text || '')
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean);
 }
-
 /** 块数组 → 整行。统一用 ", " 连接 —— tags 格式本身就要求这个形态。 */
 function joinTags(tags) {
-  return (tags || []).filter((t) => String(t || '').trim()).join(', ');
+    return (tags || []).filter((t) => String(t || '').trim()).join(', ');
 }
-
 /**
  * 这行文本像不像 tag 堆砌。
  *
@@ -223,13 +218,13 @@ function joinTags(tags) {
  * 实测 177 张：105 张 tags、71 张散文，本规则全对。
  */
 function looksLikeTags(text) {
-  const blocks = splitTags(text);
-  // 太短的（"tag_a, tag_b"）不像 tag 堆砌，也无所谓要不要分块
-  if (blocks.length < 5) return false;
-  const short = blocks.filter((b) => b.split(/\s+/).length <= 4).length;
-  return short / blocks.length >= 0.8;
+    const blocks = splitTags(text);
+    // 太短的（"tag_a, tag_b"）不像 tag 堆砌，也无所谓要不要分块
+    if (blocks.length < 5)
+        return false;
+    const short = blocks.filter((b) => b.split(/\s+/).length <= 4).length;
+    return short / blocks.length >= 0.8;
 }
-
 /**
  * 把第 from 个 tag 移到第 to 个位置。返回新数组，不改入参。
  *
@@ -239,9 +234,8 @@ function looksLikeTags(text) {
  * 实现委托给 moveInArray：整句重排也要同一套插入语义，两处各写一份迟早分叉。
  */
 function moveTag(tags, from, to) {
-  return moveInArray(tags, from, to);
+    return moveInArray(tags, from, to);
 }
-
 /**
  * 把第 from 个元素移到第 to 个位置。返回新数组，不改入参。
  *
@@ -250,16 +244,19 @@ function moveTag(tags, from, to) {
  * 越界、同位、非整数索引时原样返回。
  */
 function moveInArray(list, from, to) {
-  const arr = (list || []).slice();
-  if (!Number.isInteger(from) || !Number.isInteger(to)) return arr;
-  if (from < 0 || from >= arr.length) return arr;
-  if (to < 0 || to >= arr.length) return arr;
-  if (from === to) return arr;
-  const [moved] = arr.splice(from, 1);
-  arr.splice(to, 0, moved);
-  return arr;
+    const arr = (list || []).slice();
+    if (!Number.isInteger(from) || !Number.isInteger(to))
+        return arr;
+    if (from < 0 || from >= arr.length)
+        return arr;
+    if (to < 0 || to >= arr.length)
+        return arr;
+    if (from === to)
+        return arr;
+    const [moved] = arr.splice(from, 1);
+    arr.splice(to, 0, moved);
+    return arr;
 }
-
 /**
  * 整句重排：句子换位，分隔符**留在原位**。
  *
@@ -281,18 +278,20 @@ function moveInArray(list, from, to) {
  * 返回 `{sentences, seps}`，两者等长。
  */
 function reorderSentences(sentences, seps, from, to) {
-  const list = (sentences || []).slice();
-  const next = moveInArray(list, from, to);
-  const n = next.length;
-  const out = [];
-  for (let i = 0; i < n; i += 1) {
-    if (i === n - 1) { out.push(''); continue; }
-    const s = seps && seps[i];
-    out.push((typeof s === 'string' && s) ? s : ' ');
-  }
-  return { sentences: next, seps: out };
+    const list = (sentences || []).slice();
+    const next = moveInArray(list, from, to);
+    const n = next.length;
+    const out = [];
+    for (let i = 0; i < n; i += 1) {
+        if (i === n - 1) {
+            out.push('');
+            continue;
+        }
+        const s = seps && seps[i];
+        out.push((typeof s === 'string' && s) ? s : ' ');
+    }
+    return { sentences: next, seps: out };
 }
-
 /**
  * tag 在词库里的候选键。
  *
@@ -303,25 +302,25 @@ function reorderSentences(sentences, seps, from, to) {
  * 返回值按"最可能命中"排序，调用方依次试到第一个有结果的。
  */
 function tagLookupKeys(tag) {
-  const raw = String(tag || '').trim();
-  if (!raw) return [];
-  const lower = raw.toLowerCase();
-  const keys = new Set([
-    raw,
-    lower,
-    raw.replace(/\s+/g, '_'),
-    lower.replace(/\s+/g, '_'),
-  ]);
-  // 转义括号是 tags 里的写法（`word \(note\)`），词库里是不带反斜杠的
-  const unescaped = raw.replace(/\\([()])/g, '$1');
-  if (unescaped !== raw) {
-    keys.add(unescaped);
-    keys.add(unescaped.toLowerCase());
-    keys.add(unescaped.toLowerCase().replace(/\s+/g, '_'));
-  }
-  return [...keys].filter(Boolean);
+    const raw = String(tag || '').trim();
+    if (!raw)
+        return [];
+    const lower = raw.toLowerCase();
+    const keys = new Set([
+        raw,
+        lower,
+        raw.replace(/\s+/g, '_'),
+        lower.replace(/\s+/g, '_'),
+    ]);
+    // 转义括号是 tags 里的写法（`word \(note\)`），词库里是不带反斜杠的
+    const unescaped = raw.replace(/\\([()])/g, '$1');
+    if (unescaped !== raw) {
+        keys.add(unescaped);
+        keys.add(unescaped.toLowerCase());
+        keys.add(unescaped.toLowerCase().replace(/\s+/g, '_'));
+    }
+    return [...keys].filter(Boolean);
 }
-
 /**
  * 词库中文里 `|` 分隔多个同义译名（spread legs → 张开腿|M字张腿|桃色蹲姿|V字张腿）。
  *
@@ -329,15 +328,13 @@ function tagLookupKeys(tag) {
  * 只留第一个 —— 完整列表由调用方放进 tooltip。
  */
 function firstSynonym(zh) {
-  const s = String(zh || '');
-  const at = s.indexOf('|');
-  return (at < 0 ? s : s.slice(0, at)).trim();
+    const s = String(zh || '');
+    const at = s.indexOf('|');
+    return (at < 0 ? s : s.slice(0, at)).trim();
 }
-
 /* ------------------------------------------------------------------ */
 /* 路径显示                                                            */
 /* ------------------------------------------------------------------ */
-
 /**
  * 把长路径压成能区分开的样子。
  *
@@ -347,22 +344,22 @@ function firstSynonym(zh) {
  * 末段相同、只有中间不同，所以保留"末段 + 倒数第二段的父级"，让区别露出来。
  */
 function shortPath(p) {
-  const MAX = 40;
-  if (p.length <= MAX) return p;
-  const parts = p.split(/[\\/]/).filter(Boolean);
-  if (parts.length >= 2) {
-    // 末两段：other\same_name、train\same_name —— 足以区分同名的兄弟目录
-    const tail = '…\\' + parts.slice(-2).join('\\');
-    if (tail.length <= MAX) return tail;
-    return '…\\' + parts[parts.length - 1];
-  }
-  return '…' + p.slice(-(MAX - 1));
+    const MAX = 40;
+    if (p.length <= MAX)
+        return p;
+    const parts = p.split(/[\\/]/).filter(Boolean);
+    if (parts.length >= 2) {
+        // 末两段：other\same_name、train\same_name —— 足以区分同名的兄弟目录
+        const tail = '…\\' + parts.slice(-2).join('\\');
+        if (tail.length <= MAX)
+            return tail;
+        return '…\\' + parts[parts.length - 1];
+    }
+    return '…' + p.slice(-(MAX - 1));
 }
-
 /* ------------------------------------------------------------------ */
 /* 百度凭据                                                                  */
 /* ------------------------------------------------------------------ */
-
 /**
  * 百度凭据「明显异常」检查。
  *
@@ -376,45 +373,39 @@ function shortPath(p) {
  * app.js 显示「已保存的 APP ID 只有 N 位」时也读这个常量。
  */
 const BAIDU_MIN_LEN = 8;
-
 function checkBaiduCredentials(appId, secret) {
-  const problems = [];
-  // 密钥框留空表示"不修改"，不参与校验（界面上写了「留空 = 不改」）
-  if (appId && appId.length < BAIDU_MIN_LEN) {
-    problems.push(`APP ID 只有 ${appId.length} 位，看起来像是没贴全`);
-  }
-  if (secret && secret.length < BAIDU_MIN_LEN) {
-    problems.push(`密钥只有 ${secret.length} 位，看起来像是没贴全`);
-  }
-  return problems;
+    const problems = [];
+    // 密钥框留空表示"不修改"，不参与校验（界面上写了「留空 = 不改」）
+    if (appId && appId.length < BAIDU_MIN_LEN) {
+        problems.push(`APP ID 只有 ${appId.length} 位，看起来像是没贴全`);
+    }
+    if (secret && secret.length < BAIDU_MIN_LEN) {
+        problems.push(`密钥只有 ${secret.length} 位，看起来像是没贴全`);
+    }
+    return problems;
 }
-
 /* ------------------------------------------------------------------ */
 /* 状态徽标                                                            */
 /* ------------------------------------------------------------------ */
-
 /** 无字幕条目的可见徽标；有字幕时返回 null。文案只在这里定义。 */
 function captionBadge(item) {
-  if (item && item.has_caption) return null;
-  return { text: '无字幕', title: '还没有字幕' };
+    if (item && item.has_caption)
+        return null;
+    return { text: '无字幕', title: '还没有字幕' };
 }
-
 /* ------------------------------------------------------------------ */
 /* 收藏键                                                              */
 /* ------------------------------------------------------------------ */
-
 // 和后端 favorites.key() 保持同一套规则：大小写与连续空格归一，标点保留。
 function favoriteKey(text) {
-  const s = String(text || '').trim();
-  return s ? s.split(/\s+/).join(' ').toLowerCase() : '';
+    const s = String(text || '').trim();
+    return s ? s.split(/\s+/).join(' ').toLowerCase() : '';
 }
-
 // 替换目标是英文字幕；中文只用于查词，不直接收藏。
 function favoriteLooksEnglish(text) {
-  const s = String(text || '').trim();
-  return !!favoriteKey(s) && /[A-Za-z0-9]/.test(s) && !/[\u4e00-\u9fff]/.test(s);
+    const s = String(text || '').trim();
+    return !!favoriteKey(s) && /[A-Za-z0-9]/.test(s) && !/[\u4e00-\u9fff]/.test(s);
 }
-
 /**
  * 时间戳 → 「刚刚 / 5 分钟前 / 3 小时前 / 2 天前 / 具体日期」。
  *
@@ -427,22 +418,27 @@ function favoriteLooksEnglish(text) {
  * `now` 显式传入是为了让它是纯函数，测试可以固定时间而不随真实时钟漂移。
  */
 function shortAgo(ts, now) {
-  const t = Number(ts) || 0;
-  if (!t) return '未知时间';
-  const nowMs = Number.isFinite(Number(now)) && Number(now) > 0
-    ? Number(now)
-    : Date.now();
-  const diff = Math.floor(nowMs / 1000) - t;   // 唯一的秒/毫秒换算点
-  if (diff < 0) return '刚刚';           // 时钟偏差，不当成未来时间吓人
-  if (diff < 60) return '刚刚';
-  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
-  if (diff < 86400 * 30) return `${Math.floor(diff / 86400)} 天前`;
-  const d = new Date(t * 1000);
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const t = Number(ts) || 0;
+    if (!t)
+        return '未知时间';
+    const nowMs = Number.isFinite(Number(now)) && Number(now) > 0
+        ? Number(now)
+        : Date.now();
+    const diff = Math.floor(nowMs / 1000) - t; // 唯一的秒/毫秒换算点
+    if (diff < 0)
+        return '刚刚'; // 时钟偏差，不当成未来时间吓人
+    if (diff < 60)
+        return '刚刚';
+    if (diff < 3600)
+        return `${Math.floor(diff / 60)} 分钟前`;
+    if (diff < 86400)
+        return `${Math.floor(diff / 3600)} 小时前`;
+    if (diff < 86400 * 30)
+        return `${Math.floor(diff / 86400)} 天前`;
+    const d = new Date(t * 1000);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
-
 /**
  * 字节数 → 人类可读（B / KB / MB / GB）。
  *
@@ -451,23 +447,22 @@ function shortAgo(ts, now) {
  * 负数或非数字一律回退成 `0 B`，不显示 NaN。
  */
 function fmtBytes(n) {
-  const v = Number(n);
-  if (!Number.isFinite(v) || v <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let i = 0;
-  let x = v;
-  while (x >= 1024 && i < units.length - 1) {
-    x /= 1024;
-    i += 1;
-  }
-  // 字节不需要小数；更大的单位保留一位
-  return (i === 0 ? String(Math.round(x)) : x.toFixed(1)) + ' ' + units[i];
+    const v = Number(n);
+    if (!Number.isFinite(v) || v <= 0)
+        return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0;
+    let x = v;
+    while (x >= 1024 && i < units.length - 1) {
+        x /= 1024;
+        i += 1;
+    }
+    // 字节不需要小数；更大的单位保留一位
+    return (i === 0 ? String(Math.round(x)) : x.toFixed(1)) + ' ' + units[i];
 }
-
 /* ------------------------------------------------------------------ */
 /* 译文条目                                                            */
 /* ------------------------------------------------------------------ */
-
 /**
  * 这条译文记录算不算"已经有中文了"。
  *
@@ -483,21 +478,18 @@ function fmtBytes(n) {
  * 空字符串也算没翻：本地引擎偶尔返回空串，不该让别人以为这句已经好了。
  */
 function hasTranslation(entry) {
-  return !!(entry && typeof entry.text === 'string' && entry.text.trim());
+    return !!(entry && typeof entry.text === 'string' && entry.text.trim());
 }
-
 /* ------------------------------------------------------------------ */
 /* 人工审阅筛选                                                        */
 /* ------------------------------------------------------------------ */
-
 /**
  * 审阅筛选取值归一。只认识三种状态，其它值（含 localStorage 里的脏数据）
  * 一律回退「全部」——筛选是辅助视图，不该因为一个坏字符串把列表清空。
  */
 function normalizeReviewFilter(mode) {
-  return mode === 'unreviewed' || mode === 'reviewed' ? mode : 'all';
+    return mode === 'unreviewed' || mode === 'reviewed' ? mode : 'all';
 }
-
 /**
  * 某条目是否落在当前审阅筛选内。
  *
@@ -506,59 +498,59 @@ function normalizeReviewFilter(mode) {
  * item 为空返回 false——列表里不该有空洞，但调用方传错时也不要静默放行。
  */
 function reviewMatches(item, mode) {
-  if (!item) return false;
-  const m = normalizeReviewFilter(mode);
-  if (m === 'all') return true;
-  return m === 'reviewed' ? item.reviewed === true : item.reviewed !== true;
+    if (!item)
+        return false;
+    const m = normalizeReviewFilter(mode);
+    if (m === 'all')
+        return true;
+    return m === 'reviewed' ? item.reviewed === true : item.reviewed !== true;
 }
-
 /* ------------------------------------------------------------------ */
 /* 图像相似度筛选（纯逻辑）                                             */
 /* ------------------------------------------------------------------ */
-
 const SIMILARITY_MODES = ['off', 'similar', 'duplicates'];
 const SIMILARITY_SORTS = ['similarity', 'stem'];
 // 预设阈值：两个起点，实际默认值上线前按真实数据集样本校准。
 const SIMILARITY_PRESETS = { similar: 0.75, duplicate: 0.92 };
 const SIMILARITY_MIN = 0.50;
 const SIMILARITY_MAX = 0.99;
-
 function normalizeSimilarityMode(mode) {
-  return SIMILARITY_MODES.indexOf(mode) >= 0 ? mode : 'off';
+    return SIMILARITY_MODES.indexOf(mode) >= 0
+        ? mode : 'off';
 }
-
 function normalizeSimilaritySort(sort) {
-  return SIMILARITY_SORTS.indexOf(sort) >= 0 ? sort : 'similarity';
+    return SIMILARITY_SORTS.indexOf(sort) >= 0
+        ? sort : 'similarity';
 }
-
 /** 阈值归一：空值/脏值回退「相似」预设，超界夹到 0.50–0.99。 */
 function normalizeSimilarityThreshold(value) {
-  if (value === null || value === undefined || value === '') {
-    return SIMILARITY_PRESETS.similar;
-  }
-  const n = Number(value);
-  if (!Number.isFinite(n)) return SIMILARITY_PRESETS.similar;
-  return Math.min(SIMILARITY_MAX, Math.max(SIMILARITY_MIN, n));
+    if (value === null || value === undefined || value === '') {
+        return SIMILARITY_PRESETS.similar;
+    }
+    const n = Number(value);
+    if (!Number.isFinite(n))
+        return SIMILARITY_PRESETS.similar;
+    return Math.min(SIMILARITY_MAX, Math.max(SIMILARITY_MIN, n));
 }
-
 /** 余弦相似度 -> 界面百分比（负值按 0 显示）。 */
 function similarityPercent(score) {
-  const n = Number(score);
-  if (!Number.isFinite(n)) return '';
-  return Math.round(Math.min(1, Math.max(0, n)) * 100) + '%';
+    const n = Number(score);
+    if (!Number.isFinite(n))
+        return '';
+    return Math.round(Math.min(1, Math.max(0, n)) * 100) + '%';
 }
-
 /** 取某张图的分数；兼容 Map（跨 realm 也认）与普通对象。没有该图返回 null。 */
 function similarityScoreOf(scores, stem) {
-  if (!scores) return null;
-  if (typeof scores.get === 'function') {
-    const v = scores.get(stem);
+    if (!scores)
+        return null;
+    const mapLike = scores;
+    if (typeof mapLike.get === 'function') {
+        const v = mapLike.get(stem);
+        return typeof v === 'number' ? v : null;
+    }
+    const v = scores[stem];
     return typeof v === 'number' ? v : null;
-  }
-  const v = scores[stem];
-  return typeof v === 'number' ? v : null;
 }
-
 /**
  * 「与当前图相似」模式的过滤 + 排序。
  *
@@ -566,108 +558,120 @@ function similarityScoreOf(scores, stem) {
  * sort=stem 时保持传入顺序（即编号顺序）；默认按相似度降序。
  */
 function similarityFilterAndSort(items, { refStem, scores, threshold, sort } = {}) {
-  const list = Array.isArray(items) ? items : [];
-  if (!scores) return list.slice();
-  const th = normalizeSimilarityThreshold(threshold);
-  const kept = list.filter((it) => {
-    if (!it) return false;
-    if (it.stem === refStem) return true;
-    const s = similarityScoreOf(scores, it.stem);
-    return s !== null && s >= th;
-  });
-  if (normalizeSimilaritySort(sort) === 'stem') return kept;
-  const score = (stem) => {
-    const s = similarityScoreOf(scores, stem);
-    return s === null ? -Infinity : s;
-  };
-  return kept.slice().sort((a, b) => {
-    if (a.stem === refStem) return -1;
-    if (b.stem === refStem) return 1;
-    return score(b.stem) - score(a.stem);
-  });
+    const list = Array.isArray(items) ? items : [];
+    if (!scores)
+        return list.slice();
+    const th = normalizeSimilarityThreshold(threshold);
+    const kept = list.filter((it) => {
+        if (!it)
+            return false;
+        if (it.stem === refStem)
+            return true;
+        const s = similarityScoreOf(scores, it.stem);
+        return s !== null && s >= th;
+    });
+    if (normalizeSimilaritySort(sort) === 'stem')
+        return kept;
+    const score = (stem) => {
+        const s = similarityScoreOf(scores, stem);
+        return s === null ? -Infinity : s;
+    };
+    return kept.slice().sort((a, b) => {
+        if (a.stem === refStem)
+            return -1;
+        if (b.stem === refStem)
+            return 1;
+        return score(b.stem) - score(a.stem);
+    });
 }
-
 /** 重复组模式：按组顺序平铺仍要显示的条目（已过审阅/搜索过滤）。 */
 function duplicateOrderedItems(items, groups) {
-  const list = Array.isArray(items) ? items : [];
-  if (!Array.isArray(groups) || !groups.length) return [];
-  const byStem = new Map(list.map((it) => [it.stem, it]));
-  const out = [];
-  groups.forEach((g) => {
-    ((g && g.stems) || []).forEach((stem) => {
-      const it = byStem.get(stem);
-      if (it) out.push(it);
+    const list = Array.isArray(items) ? items : [];
+    if (!Array.isArray(groups) || !groups.length)
+        return [];
+    const byStem = new Map(list.map((it) => [it.stem, it]));
+    const out = [];
+    groups.forEach((g) => {
+        const stems = (g && g.stems) || [];
+        stems.forEach((stem) => {
+            const it = byStem.get(stem);
+            if (it)
+                out.push(it);
+        });
     });
-  });
-  return out;
+    return out;
 }
-
 /** 每组留首张：返回应勾选的 stem（每组除代表外的可见成员）。 */
 function duplicateKeepPlan(groups, visibleStems) {
-  const visible = (visibleStems && typeof visibleStems.has === 'function')
-    ? visibleStems : new Set(visibleStems || []);
-  const out = [];
-  (groups || []).forEach((g) => {
-    const rep = g && g.representative;
-    const stems = (g && g.stems) || [];
-    stems.forEach((stem) => {
-      if (stem !== rep && visible.has(stem)) out.push(stem);
+    const visible = (visibleStems && typeof visibleStems.has === 'function')
+        ? visibleStems
+        : new Set(visibleStems || []);
+    const out = [];
+    (groups || []).forEach((g) => {
+        const rep = g && g.representative;
+        const stems = (g && g.stems) || [];
+        stems.forEach((stem) => {
+            if (stem !== rep && visible.has(stem))
+                out.push(stem);
+        });
     });
-  });
-  return out;
+    return out;
 }
-
 /** 相似度状态行的文案（纯函数，与后端 /similarity/status 字段对应）。 */
 function similarityStatusText(st) {
-  if (!st) return { text: '状态未知', tone: 'muted' };
-  if (st.python_exists === false) {
-    return { text: '运行环境未安装：先运行 scripts/setup_similarity_env.ps1',
-             tone: 'warn' };
-  }
-  if (st.model_exists === false) {
-    return { text: '相似度模型未就绪：请把模型权重下载到模型目录', tone: 'warn' };
-  }
-  const idx = st.index || {};
-  const build = st.build || {};
-  const count = Number(idx.count) || 0;
-  if (build.running) {
-    const total = Number(build.total) || 0;
-    const done = Number(build.done) || 0;
-    return { text: total ? `构建索引中… ${done}/${total}` : '构建索引中…',
-             tone: 'busy' };
-  }
-  if (build.busy_other) {
-    return { text: '另一个数据集正在构建索引…', tone: 'busy' };
-  }
-  if (build.last_error) {
-    return { text: `上次构建失败：${build.last_error}`, tone: 'warn' };
-  }
-  switch (idx.state) {
-    case 'ready':
-      return { text: `索引就绪 · ${count} 张`, tone: 'ok' };
-    case 'missing':
-      return { text: '索引尚未构建', tone: 'warn' };
-    case 'stale': {
-      const parts = [];
-      if (idx.missing) parts.push(`新增 ${idx.missing}`);
-      if (idx.changed) parts.push(`改动 ${idx.changed}`);
-      if (idx.removed) parts.push(`删除 ${idx.removed}`);
-      if (idx.reason === 'model_changed') parts.push('模型已更换');
-      else if (idx.reason === 'preprocess_changed') parts.push('预处理已变化');
-      return {
-        text: `索引需要更新${parts.length ? `（${parts.join('，')}）` : ''}`,
-        tone: 'warn',
-      };
+    if (!st)
+        return { text: '状态未知', tone: 'muted' };
+    if (st.python_exists === false) {
+        return { text: '运行环境未安装：先运行 scripts/setup_similarity_env.ps1',
+            tone: 'warn' };
     }
-    default:
-      return { text: '状态未知', tone: 'muted' };
-  }
+    if (st.model_exists === false) {
+        return { text: '相似度模型未就绪：请把模型权重下载到模型目录', tone: 'warn' };
+    }
+    const idx = st.index || {};
+    const build = st.build || {};
+    const count = Number(idx.count) || 0;
+    if (build.running) {
+        const total = Number(build.total) || 0;
+        const done = Number(build.done) || 0;
+        return { text: total ? `构建索引中… ${done}/${total}` : '构建索引中…',
+            tone: 'busy' };
+    }
+    if (build.busy_other) {
+        return { text: '另一个数据集正在构建索引…', tone: 'busy' };
+    }
+    if (build.last_error) {
+        return { text: `上次构建失败：${build.last_error}`, tone: 'warn' };
+    }
+    switch (idx.state) {
+        case 'ready':
+            return { text: `索引就绪 · ${count} 张`, tone: 'ok' };
+        case 'missing':
+            return { text: '索引尚未构建', tone: 'warn' };
+        case 'stale': {
+            const parts = [];
+            if (idx.missing)
+                parts.push(`新增 ${idx.missing}`);
+            if (idx.changed)
+                parts.push(`改动 ${idx.changed}`);
+            if (idx.removed)
+                parts.push(`删除 ${idx.removed}`);
+            if (idx.reason === 'model_changed')
+                parts.push('模型已更换');
+            else if (idx.reason === 'preprocess_changed')
+                parts.push('预处理已变化');
+            return {
+                text: `索引需要更新${parts.length ? `（${parts.join('，')}）` : ''}`,
+                tone: 'warn',
+            };
+        }
+        default:
+            return { text: '状态未知', tone: 'muted' };
+    }
 }
-
 /* ------------------------------------------------------------------ */
 /* 设置弹窗的未保存改动                                                  */
 /* ------------------------------------------------------------------ */
-
 /**
  * 设置弹窗里和打开时不一样的字段，分成两类。
  *
@@ -698,96 +702,109 @@ function similarityStatusText(st) {
  */
 const TRANSLATE_ENGINES = ['baidu', 'local', 'api'];
 const RECAPTION_BACKENDS = ['local', 'api'];
-
 /** 引擎取值归一：认识的原样返回，否则回退默认。后端 VALID_ENGINES 兜底同一份集合。 */
 function normalizeEngine(value) {
-  return TRANSLATE_ENGINES.indexOf(value) >= 0 ? value : 'baidu';
+    return TRANSLATE_ENGINES.indexOf(value) >= 0
+        ? value : 'baidu';
 }
-
 function normalizeRecaptionBackend(value) {
-  return RECAPTION_BACKENDS.indexOf(value) >= 0 ? value : 'local';
+    return RECAPTION_BACKENDS.indexOf(value) >= 0
+        ? value : 'local';
 }
-
 /**
  * 翻译就绪徽标。按当前引擎看各自的必要条件：
  * 百度看凭据；本地不看（模型随时能加载）；API 看接口地址 / Key / 模型名齐不齐。
  * 这里只判断"配没配齐"，不判断配得对不对——对不对只有真调一次才知道。
  */
 function translateReadiness(cfg) {
-  const c = cfg || {};
-  const engine = normalizeEngine(c.translate_engine);
-  if (engine === 'local') {
-    return { ready: true, label: '翻译已就绪', title: '使用本地翻译模型' };
-  }
-  if (engine === 'api') {
-    const ok = !!(c.openai_base_url && c.openai_has_key && c.openai_model);
+    const c = cfg || {};
+    const engine = normalizeEngine(c.translate_engine);
+    if (engine === 'local') {
+        return { ready: true, label: '翻译已就绪', title: '使用本地翻译模型' };
+    }
+    if (engine === 'api') {
+        const ok = !!(c.openai_base_url && c.openai_has_key && c.openai_model);
+        return {
+            ready: ok,
+            label: ok ? '翻译已就绪' : 'API 未配置',
+            title: ok ? 'API 引擎已配置' : 'API 引擎缺少接口地址 / API Key / 模型名，请到设置里填写',
+        };
+    }
+    const ok = !!c.baidu_configured;
     return {
-      ready: ok,
-      label: ok ? '翻译已就绪' : 'API 未配置',
-      title: ok ? 'API 引擎已配置' : 'API 引擎缺少接口地址 / API Key / 模型名，请到设置里填写',
+        ready: ok,
+        label: ok ? '翻译已就绪' : '翻译未配置',
+        title: ok ? '百度翻译凭据已配置' : '百度翻译凭据未配置，请到设置里填写',
     };
-  }
-  const ok = !!c.baidu_configured;
-  return {
-    ready: ok,
-    label: ok ? '翻译已就绪' : '翻译未配置',
-    title: ok ? '百度翻译凭据已配置' : '百度翻译凭据未配置，请到设置里填写',
-  };
 }
-
 function settingsDirtyFields(current, saved) {
-  const cur = current || {};
-  const old = saved || {};
-  const text = (v) => String(v == null ? '' : v).trim();
-
-  // Windows 路径：统一分隔符、去尾斜杠、忽略大小写
-  const path = (v) => text(v).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
-
-  const pending = [];
-  if (path(cur.root) !== path(old.root)) pending.push('数据集目录');
-  if (text(cur.appId)) pending.push('百度 APP ID');
-  if (text(cur.secret)) pending.push('百度密钥');
-  if (text(cur.system) !== text(old.system)) pending.push('系统提示词');
-  if (text(cur.character) !== text(old.character)) pending.push('人物版提示词');
-  if (text(cur.style) !== text(old.style)) pending.push('画风版提示词');
-  // API 连接与重新描述后端：随「保存设置」走，关窗会丢，全部算 pending。
-  // API Key 按"有没有填"判断，不和旧值比——界面从来拿不到已存的 Key。
-  if (text(cur.openaiBaseUrl) !== text(old.openaiBaseUrl)) pending.push('API 接口地址');
-  if (text(cur.openaiKey)) pending.push('API Key');
-  if (text(cur.openaiModel) !== text(old.openaiModel)) pending.push('API 翻译模型名');
-  if (text(cur.recaptionBackend) !== text(old.recaptionBackend)) pending.push('重新描述后端');
-  if (text(cur.recaptionModel) !== text(old.recaptionModel)) pending.push('重新描述模型名');
-  // 工作流加工：工作流选择（含内置与自定义）随保存走，关窗会丢。
-  // 模板路径要归一化（E:\x、E:/x、大小写都是同一个），否则用户换个斜杠方向
-  // 就被判成"有改动"。空串模板路径与 undefined 视为同一件事。
-  if (text(cur.comfyWashWorkflow) !== text(old.comfyWashWorkflow)) pending.push('加工工作流');
-  if (path(cur.comfyWashTemplate) !== path(old.comfyWashTemplate)) pending.push('工作流模板');
-  // 地址只去尾斜杠：http://h:8188 与 http://h:8188/ 是同一个，但大小写有意义的部分不管。
-  const noSlash = (v) => text(v).replace(/\/+$/, '');
-  if (noSlash(cur.comfyBaseUrl) !== noSlash(old.comfyBaseUrl)) pending.push('ComfyUI 地址');
-  // 语义检索：开关按布尔比、地址去尾斜杠、模型名 trim、设备按整数比。
-  // 都随「保存设置」走，关窗会丢，归 pending。
-  const asBool = (v) => (v === true || v === 'true' || v === 'on' || v === 1);
-  if (asBool(cur.embeddingEnabled) !== asBool(old.embeddingEnabled)) pending.push('语义检索开关');
-  if (noSlash(cur.ollamaBaseUrl) !== noSlash(old.ollamaBaseUrl)) pending.push('Ollama 地址');
-  if (text(cur.embeddingModel) !== text(old.embeddingModel)) pending.push('嵌入模型名');
-  if (text(cur.embeddingNumGpu) !== text(old.embeddingNumGpu)) pending.push('语义检索设备');
-  // 图像相似度：路径归一化后比较，空闲秒数按文本比（与后端 >=10 的校验无关，
-  // 这里只判断“界面上的值变没变”）。
-  if (path(cur.similarityPython) !== path(old.similarityPython)) pending.push('相似度运行环境');
-  if (path(cur.similarityModel) !== path(old.similarityModel)) pending.push('相似度模型目录');
-  if (text(cur.similarityIdleTimeout) !== text(old.similarityIdleTimeout)) {
-    pending.push('相似度空闲卸载时间');
-  }
-
-  const applied = [];
-  if (text(cur.translate_engine) && text(cur.translate_engine) !== text(old.translate_engine)) {
-    applied.push('翻译引擎');
-  }
-
-  return { pending, applied };
+    const cur = current || {};
+    const old = saved || {};
+    const text = (v) => String(v == null ? '' : v).trim();
+    // Windows 路径：统一分隔符、去尾斜杠、忽略大小写
+    const path = (v) => text(v).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+    const pending = [];
+    if (path(cur.root) !== path(old.root))
+        pending.push('数据集目录');
+    if (text(cur.appId))
+        pending.push('百度 APP ID');
+    if (text(cur.secret))
+        pending.push('百度密钥');
+    if (text(cur.system) !== text(old.system))
+        pending.push('系统提示词');
+    if (text(cur.character) !== text(old.character))
+        pending.push('人物版提示词');
+    if (text(cur.style) !== text(old.style))
+        pending.push('画风版提示词');
+    // API 连接与重新描述后端：随「保存设置」走，关窗会丢，全部算 pending。
+    // API Key 按"有没有填"判断，不和旧值比——界面从来拿不到已存的 Key。
+    if (text(cur.openaiBaseUrl) !== text(old.openaiBaseUrl))
+        pending.push('API 接口地址');
+    if (text(cur.openaiKey))
+        pending.push('API Key');
+    if (text(cur.openaiModel) !== text(old.openaiModel))
+        pending.push('API 翻译模型名');
+    if (text(cur.recaptionBackend) !== text(old.recaptionBackend))
+        pending.push('重新描述后端');
+    if (text(cur.recaptionModel) !== text(old.recaptionModel))
+        pending.push('重新描述模型名');
+    // 工作流加工：工作流选择（含内置与自定义）随保存走，关窗会丢。
+    // 模板路径要归一化（E:\x、E:/x、大小写都是同一个），否则用户换个斜杠方向
+    // 就被判成"有改动"。空串模板路径与 undefined 视为同一件事。
+    if (text(cur.comfyWashWorkflow) !== text(old.comfyWashWorkflow))
+        pending.push('加工工作流');
+    if (path(cur.comfyWashTemplate) !== path(old.comfyWashTemplate))
+        pending.push('工作流模板');
+    // 地址只去尾斜杠：http://h:8188 与 http://h:8188/ 是同一个，但大小写有意义的部分不管。
+    const noSlash = (v) => text(v).replace(/\/+$/, '');
+    if (noSlash(cur.comfyBaseUrl) !== noSlash(old.comfyBaseUrl))
+        pending.push('ComfyUI 地址');
+    // 语义检索：开关按布尔比、地址去尾斜杠、模型名 trim、设备按整数比。
+    // 都随「保存设置」走，关窗会丢，归 pending。
+    const asBool = (v) => (v === true || v === 'true' || v === 'on' || v === 1);
+    if (asBool(cur.embeddingEnabled) !== asBool(old.embeddingEnabled))
+        pending.push('语义检索开关');
+    if (noSlash(cur.ollamaBaseUrl) !== noSlash(old.ollamaBaseUrl))
+        pending.push('Ollama 地址');
+    if (text(cur.embeddingModel) !== text(old.embeddingModel))
+        pending.push('嵌入模型名');
+    if (text(cur.embeddingNumGpu) !== text(old.embeddingNumGpu))
+        pending.push('语义检索设备');
+    // 图像相似度：路径归一化后比较，空闲秒数按文本比（与后端 >=10 的校验无关，
+    // 这里只判断“界面上的值变没变”）。
+    if (path(cur.similarityPython) !== path(old.similarityPython))
+        pending.push('相似度运行环境');
+    if (path(cur.similarityModel) !== path(old.similarityModel))
+        pending.push('相似度模型目录');
+    if (text(cur.similarityIdleTimeout) !== text(old.similarityIdleTimeout)) {
+        pending.push('相似度空闲卸载时间');
+    }
+    const applied = [];
+    if (text(cur.translate_engine) && text(cur.translate_engine) !== text(old.translate_engine)) {
+        applied.push('翻译引擎');
+    }
+    return { pending, applied };
 }
-
 /**
  * 把 `settingsDirtyFields` 的结果拼成给人看的提示，没有任何改动时返回空串。
  *
@@ -795,21 +812,25 @@ function settingsDirtyFields(current, saved) {
  * 混在一句"改动会丢失"里会让用户为一件已经完成的事紧张。
  */
 function settingsDiscardMessage(dirty) {
-  const pending = (dirty && dirty.pending) || [];
-  const applied = (dirty && dirty.applied) || [];
-  if (!pending.length && !applied.length) return '';
-
-  const lines = ['设置里有改动还没点「保存设置」：', ''];
-  if (pending.length) lines.push('  会丢失：' + pending.join('、'));
-  if (applied.length) lines.push('  已生效：' + applied.join('、'));
-  lines.push('');
-  if (pending.length && applied.length) {
-    lines.push('「已生效」的那些不用管；上面的会丢失，确定关窗吗？');
-  } else if (pending.length) {
-    lines.push('关闭后这些改动会丢失。要放弃吗？');
-    lines.push('（点「取消」回去点「保存设置」）');
-  } else {
-    lines.push('这些已经生效了，可以直接关窗。');
-  }
-  return lines.join('\n');
+    const pending = (dirty && dirty.pending) || [];
+    const applied = (dirty && dirty.applied) || [];
+    if (!pending.length && !applied.length)
+        return '';
+    const lines = ['设置里有改动还没点「保存设置」：', ''];
+    if (pending.length)
+        lines.push('  会丢失：' + pending.join('、'));
+    if (applied.length)
+        lines.push('  已生效：' + applied.join('、'));
+    lines.push('');
+    if (pending.length && applied.length) {
+        lines.push('「已生效」的那些不用管；上面的会丢失，确定关窗吗？');
+    }
+    else if (pending.length) {
+        lines.push('关闭后这些改动会丢失。要放弃吗？');
+        lines.push('（点「取消」回去点「保存设置」）');
+    }
+    else {
+        lines.push('这些已经生效了，可以直接关窗。');
+    }
+    return lines.join('\n');
 }

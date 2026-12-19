@@ -6,12 +6,12 @@
 
 ComfyUI 自定义节点包：`nodes.py`（3 个批量生图字幕断点续跑节点）+ `editor/`（挂在 ComfyUI 8188 端口上的校对网页，`__init__.py` 注册节点与 aiohttp 路由）。功能：逐句校对与翻译（百度/本地 MT/OpenAI 兼容）、Tag 审阅、收藏、历史、图片/格式转换、重描述、局部编辑、工作流加工、语义检索、相似度、环境检查。
 
-目录：`tests/`（`run_all.py` 自动发现）、`runtime/`、`data/*.csv`、`data/workflows/`、`openspec/specs|changes`、`editor/`、`js/`（仅画布扩展，`WEB_DIRECTORY="./js"`）。模块留包根，地图见 [ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+目录：`tests/`（`run_all.py` 自动发现）、`runtime/`、`data/*.csv`、`data/workflows/`、`openspec/specs|changes`、`editor/`（编辑器脚本，`core.js` 是编译产物）、`src/editor/`（TS 源：`core.ts` + `types.d.ts`）、`js/`（仅画布扩展，`WEB_DIRECTORY="./js"`）、`package.json`/`tsconfig.json`（TS 构建）。模块留包根，地图见 [ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 2. 先读什么
 
 - `routes.py`/配置/HTTP → [backend-python](.claude/rules/backend-python.md) + [RUNTIME](docs/RUNTIME.md)
-- `editor/`、`js/` → [frontend-editor](.claude/rules/frontend-editor.md) + [ARCHITECTURE](docs/ARCHITECTURE.md)
+- `editor/`、`src/editor/`、`js/` → [frontend-editor](.claude/rules/frontend-editor.md) + [ARCHITECTURE](docs/ARCHITECTURE.md) + [TS-MIGRATION](docs/TS-MIGRATION.md)
 - 数据集/字幕/历史/图片/转换 → [dataset-safety](.claude/rules/dataset-safety.md) + [DATASET-STORAGE](docs/DATASET-STORAGE.md)
 - 模型/翻译/ComfyUI/语义/相似度/环境检查 → [model-runtime](.claude/rules/model-runtime.md) + [RUNTIME](docs/RUNTIME.md)
 - 测试/发布/合并 → [testing](.claude/rules/testing.md) + [TESTING-RELEASE](docs/TESTING-RELEASE.md)
@@ -47,6 +47,8 @@ python custom_nodes/ComfyUI-caption-dataset/tests/run_all.py --fast
 
 `run_all.py` 自动发现 `tests/test_*.py`、`test_editor_frontend.js`、`check_globals.js`；`--fast` 仅跳过缺 `torch`，`audit_captions.py` 非测试。改前端要逐文件 `node --check`；全套全绿才算改完；HTTP/UI 须重启 ComfyUI 并真实浏览器验证。详见 [TESTING-RELEASE](docs/TESTING-RELEASE.md)。
 
+改 `src/editor/*.ts`（目前只有 `core.ts`）：在包根先 `npm ci`（首次），再 `npm run build` 生成 `editor/core.js`（产物提交入库，**不要手改 `editor/core.js`**），然后跑全套；`test_editor_ts.py` 做 typecheck + 产物新鲜度 + 导出面基线，缺本地 `node_modules/typescript` 会直接失败并提示 `npm ci`（不跳过）。
+
 ## 6. OpenSpec 流程
 
 外部行为变化先开 change（`openspec new change <名字>`）：写 `proposal.md` → `specs/<capability>/spec.md` → `design.md` → `tasks.md`，`openspec validate` 后实现，`openspec archive <名字> -y` 归档。修 bug、注释、样式、补测试直接改。`openspec/specs|changes` 是真源；`.agents/`、`.zcode/skills/` 是 gitignored 生成物，用 `openspec update` 重建。
@@ -58,7 +60,7 @@ python custom_nodes/ComfyUI-caption-dataset/tests/run_all.py --fast
 ## 8. 文档与规则索引
 
 - 规则（按路径加载）：见 §2 的五个 `.claude/rules/*.md`。
-- 文档：[ARCHITECTURE](docs/ARCHITECTURE.md)、[RUNTIME](docs/RUNTIME.md)、[DATASET-STORAGE](docs/DATASET-STORAGE.md)、[TESTING-RELEASE](docs/TESTING-RELEASE.md)、[TODO](TODO.md)、[CHANGELOG](CHANGELOG.md)。
+- 文档：[ARCHITECTURE](docs/ARCHITECTURE.md)、[RUNTIME](docs/RUNTIME.md)、[DATASET-STORAGE](docs/DATASET-STORAGE.md)、[TESTING-RELEASE](docs/TESTING-RELEASE.md)、[TS-MIGRATION](docs/TS-MIGRATION.md)、[TODO](TODO.md)、[CHANGELOG](CHANGELOG.md)。
 
 ## 9. 旧编号引用对照
 

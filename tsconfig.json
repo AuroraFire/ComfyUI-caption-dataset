@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "es2022",
+    "lib": ["es2022", "dom"],
+    "types": [],
+    "module": "esnext",
+    "moduleDetection": "legacy",
+    "rootDir": "src/editor",
+    "outDir": "editor",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "erasableSyntaxOnly": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "newLine": "lf",
+    "noEmitOnError": true
+  },
+  "include": ["src/editor/**/*.ts"]
+}

@@ -64,6 +64,8 @@
 
 `core.js` 的边界：`joinSentences(sentences, seps)` 没有读 state 的默认参数，绑定当前状态由 `app-core.js: bodyText()` 完成。跨文件函数是全局隐式的，写错/漏搬只有运行时报错，因此每次前端改动后必须跑 `node tests/check_globals.js` 和 `node tests/test_editor_frontend.js`。
 
+**TypeScript 增量迁移（Phase 1 已完成）**：`core.js` 的源文件在 `src/editor/core.ts`（共享类型在 `src/editor/types.d.ts`），`editor/core.js` 是 `npm run build`（tsc 7.1.2，classic-script 模式，无 import/export）生成的产物，已提交入库，**不要手改**。其余 `editor/app-*.js` 仍是手写 JS，产物原位加载，HTML/`script_order.js`/测试路径不变。`tests/test_editor_ts.py` 守 typecheck、双向产物新鲜度、42 函数 + 8 常量导出面基线与 `node --check`。设计与 Phase 2 顺序见 [TS-MIGRATION](TS-MIGRATION.md)。
+
 ## 4. 编辑器状态与关键交互
 
 ### 4.1 数据层与 `seps`

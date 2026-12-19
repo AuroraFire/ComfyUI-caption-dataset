@@ -39,3 +39,7 @@ Thumbs.db
 .agents/
 .zcode/skills/
 .openspec-target
+
+# TypeScript 开发依赖（不提交；产物 editor/*.js 提交入库）
+node_modules/
+*.tsbuildinfo
