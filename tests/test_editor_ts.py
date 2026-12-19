@@ -33,7 +33,7 @@ EDITOR_DIR = os.path.join(PKG, "editor")
 TSC_JS = os.path.join(PKG, "node_modules", "typescript", "bin", "tsc")
 
 # 生成产物清单：每次迁移新文件时同步增加（名字 = src/editor/<name>.ts → editor/<name>.js）
-GENERATED = ["core.js"]
+GENERATED = ["core.js", "app-editor.js"]
 
 # Phase 1 core.js 导出面基线（原 core.js 的 42 个顶层函数 + 8 个顶层 const）
 CORE_FUNCTIONS = sorted([
@@ -59,6 +59,27 @@ CORE_CONSTS = {
     "TRANSLATE_ENGINES": ["baidu", "local", "api"],
     "RECAPTION_BACKENDS": ["local", "api"],
 }
+
+# Phase 2a app-editor.js 导出面基线（原 app-editor.js 的 46 个顶层函数 + 12 个顶层 const/let）
+APP_EDITOR_FUNCTIONS = sorted([
+    "afterReplace", "applyWordRange", "bindWordPicking", "buildWordSpans",
+    "clearWordSelection", "currentHits", "expandEnglish", "fillReplaceInput",
+    "findCaseSensitive", "findNext", "findQueryText", "focusFindMatch",
+    "forgetTranslations", "invalidateTagSearchCache", "loadFallbackSuggestions",
+    "loadInputHelp", "loadReplaceHelp", "loadTagSuggestions", "lookupTag",
+    "openFindDialog", "openReplaceDialog", "refreshFind", "refreshFindButtonState",
+    "removeSelectionBar", "renderEditor", "renderEmptyCaption", "renderFindPreview",
+    "renderRawMode", "renderSuggest", "replaceAll", "replaceOne",
+    "resolveTagGlossAndCache", "save", "searchTags", "setupMagnifier",
+    "showInputChips", "showSelectionBar", "splitSentencesClient",
+    "syncRawModeButton", "toggleRawMode", "translate", "translateMany",
+    "translateOne", "translateRange", "translateTagGlosses", "wireSentenceDrag",
+])
+APP_EDITOR_LEXICALS = [
+    "MAG_ZOOMS", "magCleanup", "magApi", "selectionBar", "WORD_SPLIT",
+    "wordPick", "pendingReplace", "replaceToken", "searchEpoch",
+    "tagSearchCache", "inputHelpTimer", "findState",
+]
 
 failures = []
 
@@ -181,6 +202,54 @@ if probe_ok:
     bad_consts = {k: consts.get(k) for k, v in CORE_CONSTS.items() if consts.get(k) != v}
     check("core 的 8 个顶层 const 值不变（含跨文件 BAIDU_MIN_LEN/SIMILARITY_PRESETS）",
           not bad_consts, str(bad_consts))
+
+# 3b. app-editor.js 导出面：在 core 之后的沙箱里加载，核对 46 函数 + 12 个顶层词法绑定
+probe_app = (
+    "const vm=require('vm'),fs=require('fs');"
+    "const sb={console,"
+    "document:{getElementById:()=>({}),querySelectorAll:()=>[],querySelector:()=>null,"
+    "addEventListener(){},createElement:()=>({classList:{add(){},remove(){}},style:{},"
+    "append(){},addEventListener(){}}),createDocumentFragment:()=>({}),"
+    "createTextNode:()=>({}),body:{append(){}}},"
+    "window:{matchMedia:()=>({matches:false}),addEventListener(){},"
+    "innerWidth:1000,innerHeight:800},bootstrap:{},state:{},"
+    "setTimeout:()=>0,clearTimeout(){}};"
+    "vm.createContext(sb);"
+    "const base=new Set(Object.keys(sb));"
+    "vm.runInContext(fs.readFileSync(process.env.CD_CORE_JS,'utf8'),sb);"
+    "const coreKeys=new Set(Object.keys(sb));"
+    "vm.runInContext(fs.readFileSync(process.env.CD_APP_JS,'utf8'),sb);"
+    "const fns=Object.keys(sb).filter(k=>!coreKeys.has(k)&&typeof sb[k]==='function').sort();"
+    "const names=JSON.parse(process.env.CD_LEX_NAMES);"
+    "const lex={};"
+    "for(const n of names){"
+    "try{lex[n]=vm.runInContext('typeof '+n,sb);}catch(e){lex[n]='ERR:'+e.message;}}"
+    "console.log(JSON.stringify({fns,lex}));"
+)
+env2 = dict(os.environ)
+env2["CD_CORE_JS"] = os.path.join(EDITOR_DIR, "core.js")
+env2["CD_APP_JS"] = os.path.join(EDITOR_DIR, "app-editor.js")
+env2["CD_LEX_NAMES"] = json.dumps(APP_EDITOR_LEXICALS)
+pr2 = subprocess.run(["node", "-e", probe_app], cwd=PKG, capture_output=True, text=True,
+                     encoding="utf-8", errors="replace", env=env2)
+surface2 = {}
+app_ok = pr2.returncode == 0
+if app_ok:
+    try:
+        surface2 = json.loads((pr2.stdout or "").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        app_ok = False
+check("vm 加载 app-editor 产物并提取导出面", app_ok, tail(pr2.stdout + "\n" + pr2.stderr))
+if app_ok:
+    check("app-editor 顶层函数名集合等于 Phase 2a 基线（46 个）",
+          surface2.get("fns") == APP_EDITOR_FUNCTIONS,
+          f"多出 {sorted(set(surface2.get('fns') or []) - set(APP_EDITOR_FUNCTIONS))} "
+          f"缺少 {sorted(set(APP_EDITOR_FUNCTIONS) - set(surface2.get('fns') or []))}")
+    lex = surface2.get("lex") or {}
+    bad_lex = {k: lex.get(k) for k in APP_EDITOR_LEXICALS
+               if lex.get(k) not in ("object", "number")}
+    check("app-editor 的 12 个顶层词法绑定（selectionBar/pendingReplace/findState 等）仍可解析",
+          not bad_lex, str(bad_lex))
 
 # 4. 产物 node --check + 模块痕迹扫描 + 来源注释
 for name in GENERATED:

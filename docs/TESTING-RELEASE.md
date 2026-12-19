@@ -45,7 +45,7 @@ python custom_nodes/ComfyUI-caption-dataset/tests/run_all.py --fast
 | `test_routes.py` | 全部 HTTP 路由契约、路径安全、配置、凭据、翻译/重描述/加工/图片管理/转换/删除/审阅/触发词/语义/相似度/环境检查；外部服务全部打桩 |
 | `test_invariants.py` | `WEB_DIRECTORY`/vendor、CSV CRLF+gitattributes、缩略图宽度同步、分隔条常量与 CSS 同步、`innerHTML` 字面量限制 |
 | `test_editor_frontend.js` | Node `vm` + DOM 打桩加载全部前端脚本：纯逻辑、交互断言、设置脏检查、拖拽/分隔条、对比/审阅/相似度/语义 UI、XSS 回归 |
-| `test_editor_ts.py` | TypeScript 门禁：`tsc --noEmit`、编译到临时目录与 `editor/core.js` 字节级比对（正向 + 反向新鲜度）、vm 导出面基线（42 函数 + 8 const）、产物 `node --check` 与无 import/export 痕迹；缺本地 `node_modules/typescript` 直接失败并提示 `npm ci` |
+| `test_editor_ts.py` | TypeScript 门禁：`tsc --noEmit`、编译到临时目录与 `editor/*.js` 产物字节级比对（正向 + 反向新鲜度）、vm 导出面基线（core 42 函数 + 8 const；app-editor 46 函数 + 12 词法绑定）、产物 `node --check` 与无 import/export 痕迹；缺本地 `node_modules/typescript` 直接失败并提示 `npm ci` |
 | `check_globals.js` | 跨文件全局符号：重复声明、加载即报错、`index.html` 与 `script_order.js` 顺序一致 |
 | `script_order.js` | 编辑器脚本加载顺序唯一真相源（前端两个测试与 HTML 检查共用） |
 | `run_all.py` | 自动发现并跑齐上述测试（自身不是测试） |
@@ -67,7 +67,7 @@ python custom_nodes/ComfyUI-caption-dataset/tests/run_all.py --fast
 - 用 `` vm.runInContext(`...`) `` 跑断言时，JS 模板字符串里的正则不要写 `\b`/`\s`（会变成退格/字面 s），用 `String(x).split(' ').includes(c)` 等不含反斜杠的写法。
 - 设置弹窗 `confirm` 在 IAB 环境可用（拿到 `type: "confirm"`），但 Electron 真机建议复测；遮罩点击要用真实点击测试并同时看 `hideFired`，不能只看 confirm 次数。
 - 改前端：逐文件 `node --check editor/*.js`，再跑 `check_globals.js` 与 `test_editor_frontend.js`。
-- 改 `src/editor/*.ts`：在包根 `npm ci`（首次）→ `npm run build` 更新 `editor/core.js`（产物入库）→ `npm run typecheck` → 跑全套（`test_editor_ts.py` 会比对源与产物）。缺本地 `node_modules/typescript` 时该测试失败并提示 `npm ci`，不静默跳过。
+- 改 `src/editor/*.ts`：在包根 `npm ci`（首次）→ `npm run build` 更新 `editor/*.js` 产物（入库）→ `npm run typecheck` → 跑全套（`test_editor_ts.py` 会比对源与产物）。缺本地 `node_modules/typescript` 时该测试失败并提示 `npm ci`，不静默跳过。
 - 已知环境坑：若项目位于 Windows 的 Low 完整性标签目录（如某些安装的 `custom_nodes`），从该目录启动的 `tsc.exe` 会被降为 Low 进程、读不到同目录 `lib.d.ts` 而 panic（`bundled: ... does not exist`）。解决：把 `node_modules` 装到普通目录，在项目根 `mklink /J node_modules <外部目录>`；这种环境下不要在项目根重跑 `npm ci`（npm 会把 junction 换成真实目录，重新踩坑），升级依赖时在外部目录装好后保持 junction 指向它。`node_modules` 本身 gitignore。
 
 ## 4. 真实浏览器与环境验证
@@ -86,7 +86,7 @@ python custom_nodes/ComfyUI-caption-dataset/tests/run_all.py --fast
 
 1. 读相关源码注释与 `openspec/specs/` 对应能力规格。
 2. 行为变化先走 OpenSpec change（见 `AGENTS.md §6`）：`proposal.md` → `specs/<capability>/spec.md` → `design.md` → `tasks.md`，`openspec validate <名字>`，`openspec archive <名字> -y` 归档。修 bug/注释/样式/补测试直接改。
-3. 改代码；前端逐文件 `node --check`；改 `src/editor/*.ts` 后 `npm run build` 更新 `editor/core.js`；新增/移动函数检查 `script_order.js`、`index.html`、两个前端测试。
+3. 改代码；前端逐文件 `node --check`；改 `src/editor/*.ts` 后 `npm run build` 更新 `editor/*.js`；新增/移动函数检查 `script_order.js`、`index.html`、两个前端测试。
 4. 跑 `tests/run_all.py` 完整套件；需要真机验证的提醒用户重启 ComfyUI 并自己用浏览器/curl 验证；清理测试产物。
 5. 行为变了同步规格；提交信息中文，先一句结论，再分段写根因与验证；踩过的坑写进 body（`git log` 是第二份文档）。不要提交 `runtime/`、凭据、缓存、`.bak`、`.tmp`。
 

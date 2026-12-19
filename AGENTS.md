@@ -6,7 +6,7 @@
 
 ComfyUI 自定义节点包：`nodes.py`（3 个批量生图字幕断点续跑节点）+ `editor/`（挂在 ComfyUI 8188 端口上的校对网页，`__init__.py` 注册节点与 aiohttp 路由）。功能：逐句校对与翻译（百度/本地 MT/OpenAI 兼容）、Tag 审阅、收藏、历史、图片/格式转换、重描述、局部编辑、工作流加工、语义检索、相似度、环境检查。
 
-目录：`tests/`（`run_all.py` 自动发现）、`runtime/`、`data/*.csv`、`data/workflows/`、`openspec/specs|changes`、`editor/`（编辑器脚本，`core.js` 是编译产物）、`src/editor/`（TS 源：`core.ts` + `types.d.ts`）、`js/`（仅画布扩展，`WEB_DIRECTORY="./js"`）、`package.json`/`tsconfig.json`（TS 构建）。模块留包根，地图见 [ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+目录：`tests/`（`run_all.py` 自动发现）、`runtime/`、`data/*.csv`、`data/workflows/`、`openspec/specs|changes`、`editor/`（编辑器脚本，`core.js` 与 `app-editor.js` 是编译产物）、`src/editor/`（TS 源：`core.ts`、`app-editor.ts` + `types.d.ts`）、`js/`（仅画布扩展，`WEB_DIRECTORY="./js"`）、`package.json`/`tsconfig.json`（TS 构建）。模块留包根，地图见 [ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 2. 先读什么
 
@@ -47,7 +47,7 @@ python custom_nodes/ComfyUI-caption-dataset/tests/run_all.py --fast
 
 `run_all.py` 自动发现 `tests/test_*.py`、`test_editor_frontend.js`、`check_globals.js`；`--fast` 仅跳过缺 `torch`，`audit_captions.py` 非测试。改前端要逐文件 `node --check`；全套全绿才算改完；HTTP/UI 须重启 ComfyUI 并真实浏览器验证。详见 [TESTING-RELEASE](docs/TESTING-RELEASE.md)。
 
-改 `src/editor/*.ts`（目前只有 `core.ts`）：在包根先 `npm ci`（首次），再 `npm run build` 生成 `editor/core.js`（产物提交入库，**不要手改 `editor/core.js`**），然后跑全套；`test_editor_ts.py` 做 typecheck + 产物新鲜度 + 导出面基线，缺本地 `node_modules/typescript` 会直接失败并提示 `npm ci`（不跳过）。
+改 `src/editor/*.ts`（目前是 `core.ts` 与 `app-editor.ts`）：在包根先 `npm ci`（首次），再 `npm run build` 生成对应的 `editor/*.js`（产物提交入库，**不要手改 `editor/core.js` / `editor/app-editor.js`**），然后跑全套；`test_editor_ts.py` 做 typecheck + 产物新鲜度 + 导出面基线，缺本地 `node_modules/typescript` 会直接失败并提示 `npm ci`（不跳过）。
 
 ## 6. OpenSpec 流程
 

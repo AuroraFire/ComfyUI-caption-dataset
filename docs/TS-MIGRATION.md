@@ -1,6 +1,6 @@
 # TypeScript 增量迁移：审计与设计
 
-> 状态：**Phase 1 已实现（2026-12-19）**——`src/editor/core.ts` + `types.d.ts`、`package.json`/`tsconfig.json`/`js/package.json`、`editor/core.js` 产物、`tests/test_editor_ts.py` 与文档规则均已落地，全套测试通过；Phase 2 未开始。下文保留原审计与设计内容供对照。
+> 状态：**Phase 1 与 Phase 2a 已实现（2026-12-19）**——`src/editor/core.ts`、`src/editor/app-editor.ts`、`types.d.ts`、`package.json`/`tsconfig.json`/`js/package.json`、`editor/core.js` 与 `editor/app-editor.js` 产物、`tests/test_editor_ts.py` 与文档规则均已落地，全套测试通过；Phase 2 其余文件未开始。下文保留原审计与设计内容供对照。
 > 范围：仅前端 `editor/` 的构建链与 `core.js` 迁移。**不改 Python 后端**，不引入 bundler / ES module，不改脚本加载方式，不把本次工作变成模块化重构。
 
 ## 1. 结论
@@ -354,3 +354,11 @@ type SettingsFieldsInput = Partial<Record<keyof SettingsFieldsSnapshot, Settings
 1. **Windows Low 完整性标签坑**：某些 Windows 安装的 `custom_nodes` 目录带 `Mandatory Label\Low Mandatory Level`（继承给整棵子树）。从该目录启动的 `tsc.exe` 会被 Windows 降为 Low 进程，读不到同目录 `lib.d.ts`，启动即 panic（`bundled: .../lib/lib.d.ts does not exist`）。解决：把 `node_modules` 装到普通目录，再在项目根用 `mklink /J node_modules <外部目录>` 链回；`node_modules` 本身 gitignore。`tests/test_editor_ts.py` 检测到 `panic: bundled` 时会给出这条提示。
 2. **`findMatches` 的 `needle`**：按 §2.2 改为 `const needle = caseSensitive ? query : query.toLowerCase();`；`similarityScoreOf`/`duplicateKeepPlan` 保留 `typeof .get/.has === 'function'` 的跨 realm 判断，只做结构化断言；`hasTranslation` 入参用 `TranslationLike`；归一函数入参 `unknown`、返回 `as const` 联合；`joinSentences`/`moveInArray`/`reorderSentences` 等宽容可空。严格配置（含 `noUncheckedIndexedAccess`）下 `core.ts` 无诊断，产物 836 行，首行 `"use strict";`，`check_globals.js` 仍为 13 文件 / 361 全局函数。
 3. `package-lock.json` 用官方 registry 重新生成（无 npmmirror 引用）；`jsconfig.json` 已删除；`.gitignore` 增 `node_modules/` 与 `*.tsbuildinfo`。
+
+## 7. Phase 2a 实施记录（2026-12-19）
+
+`app-editor.js` 已迁到 `src/editor/app-editor.ts`，产物 `editor/app-editor.js` 原位覆盖（46 函数 + 12 个顶层 `const`/`let` 全部保留原名与可写性）。
+
+- `src/editor/types.d.ts` 新增 Phase 2 共享类型：`EditorState`（完整 `state` 形状）、`FindState`、`PendingReplace`、`MagApi`、`DragReorderOptions`、`SearchMeta`、`SearchHits`、`TagItem`、`TagLookupItem`、`FavoriteItem`、`UndoEntry`，以及**只针对尚未迁移 JS 文件**的 ambient 声明（`declare const state`、`tagGlossCache`、`bootstrap`；`api`/`toast`/`markDirty`/`bodyText`/`pushHistory`/`loadList`/`highlightCurrentFile`/`setSaveState`；`isFavorite`/`ensureFavorites`/`fillMissingGlosses`/`toggleFavorite`/`bindFavoriteContextMenu`/`renderFavorites`/`showResultDialog`/`applyEnglishEdit`/`syncFavorite*`；`syncHistoryButton`；`resolveTagGloss`/`renderTagMode`/`syncTagModeButton`/`buildPair`/`updateWordCount`；`enableDragReorder`）。对应 JS 文件迁成 `.ts` 时同步删除这些 ambient。
+- 类型层修正（行为不变）：DOM 查询按用途断言为 `HTMLButtonElement`/`HTMLInputElement`/`HTMLTextAreaElement`（`findQueryText`/`findCaseSensitive`/`replaceAllInput`/`replaceInput` 等）；事件回调参数标 `MouseEvent`/`WheelEvent`/`KeyboardEvent` 的按用到的字段标 `MouseEvent`；`e` 统一 `(e as Error).message`；`toggleRawMode` 的 `hasZh` 改为 `'text' in t && t.text`（三态联合收窄）；`renderSuggest` 的 `bindFavoriteContextMenu(b, w, m ? m.zh || '' : '')` 修掉了 `metaItems=null` 时原本会抛 `Cannot read properties of undefined (reading 'zh')` 的路径（`loadFallbackSuggestions` 传 `null` 时本就会走到）；`afterReplace` 的未使用局部 `stale` 删除（原变量从未被读取）。
+- `tests/test_editor_ts.py`：`GENERATED` 增 `app-editor.js`；新增 app-editor 导出面基线（46 函数 + 12 个顶层词法绑定可解析）。`check_globals.js` 仍为 13 文件 / 361 全局函数；`test_editor_frontend.js` 全绿。

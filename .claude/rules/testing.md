@@ -28,7 +28,7 @@ node custom_nodes/ComfyUI-caption-dataset/tests/test_editor_frontend.js
 - `run_all.py` 自动发现 `tests/test_*.py`、`test_editor_frontend.js`、`check_globals.js`；失败时打印末尾 25 行，退出码 0/1；跑完清理 `tests/cd_*` 临时目录。`audit_captions.py` 不是测试。
 - `--fast` 的跳过判据窄到只认 `ModuleNotFoundError: No module named 'torch'`；不要用宽泛 import 失败当跳过。最终交付以完整测试全绿为准。
 - 改 `editor/*.js` 还要逐文件 `node --check`；页面/HTTP 行为改动必须重启 ComfyUI，再用真实浏览器验收（`ego-browser` skill）；`TestClient` 不检查“GET 不能带 body”等浏览器约束。
-- 改 `src/editor/*.ts`：`npm run build` 更新 `editor/core.js` 后跑全套；`test_editor_ts.py` 需要本地 `node_modules/typescript`，缺失会失败并提示 `npm ci`（不跳过）。
+- 改 `src/editor/*.ts`：`npm run build` 更新 `editor/*.js` 产物后跑全套；`test_editor_ts.py` 需要本地 `node_modules/typescript`，缺失会失败并提示 `npm ci`（不跳过）。
 - 当前 `tests/run_all.py` 的 `COMFY_ROOT` 比实际内层 ComfyUI 根高一层，脚本依赖用 `.venv` 的 Python 启动（或修复该代码问题）；详见 `docs/TESTING-RELEASE.md`。
 
 ## 打桩与隔离

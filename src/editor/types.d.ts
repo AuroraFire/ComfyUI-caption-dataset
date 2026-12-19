@@ -88,3 +88,179 @@ interface SettingsFieldsSnapshot {
   similarityPython: string; similarityModel: string; similarityIdleTimeout: string;
 }
 type SettingsFieldsInput = Partial<Record<keyof SettingsFieldsSnapshot, SettingsValue>>;
+
+/* ------------------------------------------------------------------ */
+/* Phase 2：编辑器状态与跨文件共享形状                                  */
+/* ------------------------------------------------------------------ */
+
+interface SearchMeta {
+  q?: string;
+  mode?: string;
+  en_query?: string;
+  en_source?: string | null;
+  stems?: string[];
+  items?: unknown[];
+}
+
+interface SearchHits extends WordHitTokens {
+  tokens: string[];
+  zh: string;
+}
+
+interface TagItem {
+  name?: string;
+  zh?: string;
+  count?: number;
+  category?: string;
+  aliases?: string[];
+  source?: string;
+  score?: number;
+}
+
+interface TagLookupItem {
+  name?: string;
+  zh?: string;
+  count: number;
+  category?: string;
+  aliases?: string[];
+}
+
+interface FavoriteItem {
+  text: string;
+  zh?: string;
+  key?: string;
+  created?: number;
+  last_used?: number;
+  uses?: number;
+}
+
+interface UndoEntry {
+  label: string;
+  kind?: string;
+  sentences?: string[];
+  seps?: string[];
+  translations?: TranslationEntry[];
+  tagMode?: boolean;
+  tagManual?: boolean;
+  batchId?: string;
+  root?: string;
+  stems?: string[];
+  [key: string]: unknown;
+}
+
+interface EditorState {
+  root: string;
+  items: FileItem[];
+  currentStem: string | null;
+  sentences: string[];
+  seps: string[];
+  translations: TranslationEntry[];
+  dirty: boolean;
+  rawMode: boolean;
+  tagMode: boolean;
+  tagManual: boolean;
+  tagGlossTranslate: boolean;
+  config: Record<string, unknown>;
+  engine: string;
+  localmt: unknown;
+  undoStack: UndoEntry[];
+  redoStack: UndoEntry[];
+  unsaved: Set<string>;
+  savedText: string;
+  fileQuery: string;
+  thumbMode: boolean;
+  reviewFilter: ReviewFilter;
+  simMode: SimilarityMode;
+  simRefStem: string | null;
+  simThreshold: number;
+  simSort: SimilaritySort;
+  simScores: SimilarityScores | null;
+  simGroups: SimilarityGroup[] | null;
+  simStatus: SimilarityStatus | null;
+  simSeq: number;
+  simRoot: string;
+  selected: Set<string>;
+  searchHits: Set<string> | null;
+  searchByStem: Map<string, unknown> | null;
+  searchMeta: SearchMeta | null;
+  searchSeq: number;
+  favorites: FavoriteItem[];
+  favoriteKeys: Set<string>;
+  favoritesLoaded: boolean;
+  magOn: boolean;
+  magZoom: number;
+}
+
+interface FindState {
+  matches: FindMatch[];
+  cursor: number;
+  lastQuery: string;
+  lastCase: boolean;
+}
+
+interface PendingReplace {
+  index: number;
+  picked: string;
+  start: number;
+  end: number;
+  zh?: string;
+}
+
+interface MagApi {
+  setOn(on: boolean): void;
+  zoom(delta: number): void;
+  syncZoomButtons(): void;
+}
+
+interface DragReorderOptions {
+  container: HTMLElement;
+  itemSelector: string;
+  handleSelector?: string | null;
+  ignoreSelector?: string | null;
+  orientation?: 'vertical' | 'flow' | (() => 'vertical' | 'flow');
+  lineClass?: string;
+  canDrag?: (() => boolean) | null;
+  onCommit: (move: { from: number; to: number }) => void;
+}
+
+/* 尚未迁移的 JS 文件暴露的全局符号（迁移对应文件时同步删掉这些 ambient）。 */
+
+declare const state: EditorState;
+declare const tagGlossCache: Map<string, string>;
+declare const bootstrap: {
+  Modal: {
+    getOrCreateInstance(el: Element | null): { show(): void; hide(): void };
+    getInstance(el: Element | null): { show(): void; hide(): void } | null;
+  };
+  Toast: new (el: Element, opts?: { delay?: number }) => { show(): void };
+};
+
+declare function api<T = any>(path: string, options?: RequestInit): Promise<T>;
+declare function toast(message: string, kind?: string): void;
+declare function setSaveState(text: string, isDirty: boolean): void;
+declare function markDirty(): void;
+declare function bodyText(): string;
+declare function pushHistory(label: string): void;
+declare function loadList(): Promise<void>;
+declare function highlightCurrentFile(): void;
+
+declare function isFavorite(text: string): boolean;
+declare function ensureFavorites(force?: boolean): Promise<boolean>;
+declare function fillMissingGlosses(): Promise<void>;
+declare function syncFavoritePickedButton(): void;
+declare function syncFavoriteInputButton(): void;
+declare function toggleFavorite(text: string, btn?: HTMLElement | null, zh?: string): Promise<void>;
+declare function bindFavoriteContextMenu(el: HTMLElement, text: string, zh?: string): void;
+declare function renderFavorites(): void;
+declare function showResultDialog(title: string, source: string, translated: string): void;
+declare function applyEnglishEdit(index: number, picked: string, replacement: string, label: string, start?: number, end?: number): void;
+
+declare function syncHistoryButton(hasHistory: boolean): void;
+
+declare function resolveTagGloss(tag: string): Promise<string | null>;
+declare function renderTagMode(pane: HTMLElement): void;
+declare function syncTagModeButton(): void;
+declare function buildPair(en: string, i: number, hits?: WordHitTokens | null): HTMLElement;
+declare function updateWordCount(): void;
+
+declare function enableDragReorder(opts: DragReorderOptions): { destroy(): void } | null;

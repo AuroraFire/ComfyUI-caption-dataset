@@ -15,7 +15,7 @@ paths:
 
 - 编辑器是普通 `<script>`（不是 ES module），所有脚本共享全局作用域；加载顺序的唯一真相是 `tests/script_order.js`，`editor/index.html` 与测试都对齐它。新增/移动脚本必须同步该文件并跑 `node tests/check_globals.js` 与 `node tests/test_editor_frontend.js`。
 - `editor/core.js` 只放**纯函数**：不碰 DOM、不读 `state`、不异步；给定入参返回结果。`joinSentences(sentences, seps)` 的默认参数由 `app-core.js: bodyText()` 绑定 state。`drag-reorder.js` / `splitter.js` 只碰 DOM、不读 state。
-- `editor/core.js` 是编译产物：唯一源文件是 `src/editor/core.ts`（共享类型 `src/editor/types.d.ts`）。改 `core` 必须改 `.ts` 后 `npm run build`，**不要手改 `editor/core.js`**；`tests/test_editor_ts.py` 守 typecheck、字节级新鲜度与导出面基线（42 函数 + 8 常量）。TS 源保持 classic script：不得出现 `import`/`export`（含 `import type`/`export type`）、`enum`/`namespace`，跨文件函数保持顶层 `function` 声明；注释里不要写 `?w=数字` 或 `.innerHTML = 标识符`（会随产物触发 `test_invariants.py` 扫描）。
+- `editor/core.js` 与 `editor/app-editor.js` 是编译产物：唯一源文件是 `src/editor/core.ts`、`src/editor/app-editor.ts`（共享类型与未迁移 JS 的 ambient 声明在 `src/editor/types.d.ts`）。改这两个必须改 `.ts` 后 `npm run build`，**不要手改产物**；`tests/test_editor_ts.py` 守 typecheck、字节级新鲜度与导出面基线（core 42 函数 + 8 常量；app-editor 46 函数 + 12 词法绑定）。TS 源保持 classic script：不得出现 `import`/`export`（含 `import type`/`export type`）、`enum`/`namespace`，跨文件函数保持顶层 `function` 声明；注释里不要写 `?w=数字` 或 `.innerHTML = 标识符`（会随产物触发 `test_invariants.py` 扫描）。
 - `editor/vendor/` 是本地化 Bootstrap，不能移进 `js/`（`WEB_DIRECTORY="./js"` 会把所有 `*.js` 注入画布）；`tests/test_invariants.py` 守这条。
 
 ## DOM、安全与 Electron
@@ -46,4 +46,5 @@ paths:
 
 - 改动 `editor/*.js`：`node --check editor/*.js`（逐个文件），跑 `node tests/check_globals.js` 与 `node tests/test_editor_frontend.js`。
 - 改动 `src/editor/*.ts`：包根 `npm ci`（首次）→ `npm run build` → `npm run typecheck` → 跑全套（`test_editor_ts.py` 会比对源与产物；缺本地 TypeScript 直接失败并提示 `npm ci`）。
+- 迁移新文件到 `src/editor/`：把对应的 `declare function`/`declare const` ambient 从 `src/editor/types.d.ts` 删掉（避免重复声明），把产物名加入 `tests/test_editor_ts.py` 的 `GENERATED` 并登记导出面基线。
 - HTML/Python 路由联动或 UI 行为：重启 ComfyUI 后用真实浏览器（`ego-browser`）验证；量尺寸用 `getBoundingClientRect()` / `getComputedStyle()`，不要目测截图。
