@@ -1,6 +1,6 @@
 # TypeScript 增量迁移：审计与设计
 
-> 状态：**Phase 1 与 Phase 2a 已实现（2026-12-19）**——`src/editor/core.ts`、`src/editor/app-editor.ts`、`types.d.ts`、`package.json`/`tsconfig.json`/`js/package.json`、`editor/core.js` 与 `editor/app-editor.js` 产物、`tests/test_editor_ts.py` 与文档规则均已落地，全套测试通过；Phase 2 其余文件未开始。下文保留原审计与设计内容供对照。
+> 状态：**Phase 1、Phase 2a 与 Phase 2 可选热身已实现（2026-12-24）**——`src/editor/` 现有 `core.ts`、`app-editor.ts`、`app-env.ts`、`drag-reorder.ts`、`splitter.ts`（共享类型在 `types.d.ts`），对应 5 个 `editor/*.js` 产物提交入库并由 `tests/test_editor_ts.py` 锁死；Phase 2 其余文件（`app-core`、`app-images`、`app-tag`、`app-convert`、`app-local-edit`、`app-similarity`、`app-history`、`app-fav` 等）未开始。下文保留原审计与设计内容供对照。
 > 范围：仅前端 `editor/` 的构建链与 `core.js` 迁移。**不改 Python 后端**，不引入 bundler / ES module，不改脚本加载方式，不把本次工作变成模块化重构。
 
 ## 1. 结论
@@ -364,7 +364,6 @@ type SettingsFieldsInput = Partial<Record<keyof SettingsFieldsSnapshot, Settings
 - `tests/test_editor_ts.py`：`GENERATED` 增 `app-editor.js`；新增 app-editor 导出面基线（46 函数 + 12 个顶层词法绑定可解析）。`check_globals.js` 仍为 13 文件 / 361 全局函数；`test_editor_frontend.js` 全绿。
 
 ## 8. Phase 2 热身实施记录（2026-12-24）
-
 ### app-env.js → app-env.ts
 
 - 新建 `src/editor/app-env.ts` 为唯一源，`npm run build` 原位生成 `editor/app-env.js`；保留 6 个顶层函数（`renderEnvReport`、`renderEnvItem`、`revealEnvPath`、`renderEnvError`、`refreshEnvCheck`、`wireEnvPanel`）与 3 个顶层词法绑定（`const ENV_STATUS_LABEL`、`const ENV_STATUS_MARK`、`let envChecking`）。
@@ -374,7 +373,6 @@ type SettingsFieldsInput = Partial<Record<keyof SettingsFieldsSnapshot, Settings
 - `tests/test_editor_ts.py`：`GENERATED` 增 `app-env.js`，新增 `APP_ENV_FUNCTIONS`（6 个）与 `APP_ENV_LEXICALS`（3 个），独立沙箱探针核对函数名集合、无非函数多余全局、3 个词法绑定类型及 `envChecking === false`。
 - 验证：`npm run build`、`npm run typecheck`、`check_globals.js`（13 文件 / 361 全局函数）、`test_editor_frontend.js`、`test_editor_ts.py`、`test_invariants.py` 全部通过。
 
-## 8. Phase 2 热身实施记录
 
 ### drag-reorder.js → drag-reorder.ts
 
@@ -389,3 +387,28 @@ type SettingsFieldsInput = Partial<Record<keyof SettingsFieldsSnapshot, Settings
   - 事件参数标 `PointerEvent`（`onPointerDown`/`onPointerMove`/`lineTarget`/`autoScroll`）与 `MouseEvent`（吞 click 的 `swallow`），`onPointerUp()` 保持无参签名以兼容 `pointercancel`/`pointerup` 监听；`ev.target.closest` 按原代码鸭子类型写法标 `{ closest?: (selector: string) => Element | null }`（不强加 `Element` 转换，保留 `ev.target.closest && ...` 判断顺序）；`autoScroll` 的 `box` 标 `Element | null`（使用 `scrollHeight`/`clientHeight`/`scrollTop`/`parentElement`）；内部 `ctx.drop` 的 `target` 字段保留写入但 `onPointerUp` 只读 `from`/`to`，与原逻辑一致。
   - sloppy-mode 检查：原文件已带 `'use strict'`，全文无 `this`/`arguments`、无未声明赋值、无重复参数名；额外用旧 `HEAD:editor/drag-reorder.js` 与编译产物在模拟 pointer 事件序列下对比 DOM class、监听器、定时器与 `onCommit` 调用日志，结果完全一致。
 - **验证结果**：`npm run build`、`npm run typecheck` 通过；`node tests/check_globals.js` 仍为 13 文件 / 361 全局函数；`node tests/test_editor_frontend.js` 全绿；`test_editor_ts.py`（`GENERATED` 增 `drag-reorder.js`，新增 `DRAG_REORDER_FUNCTIONS`/`DRAG_REORDER_CONSTS` 与 vm 导出面探针）与 `test_invariants.py` 通过；ComfyUI `.venv` Python 跑 `tests/run_all.py` 共 22 套全部通过（0 失败 0 跳过）。
+
+
+### splitter.js → splitter.ts
+
+`editor/splitter.js`（266 行）已迁到 `src/editor/splitter.ts`，产物 `editor/splitter.js` 由 `npm run build` 原位生成（首行 `"use strict";`、第 2 行紧跟 `/*` 来源块注释，无 import/export、无 tsc helper）。
+
+- **导出面基线**（`tests/test_editor_ts.py` 的 `SPLITTER_FUNCTIONS` / `SPLITTER_CONSTS` + 带 `window`/`document`/`localStorage` 桩的独立 vm 沙箱探针守）：
+  - 13 个顶层 `function` 原名且可写：`paneLayoutWide`、`clampPaneWidth`、`loadPaneWidths`、`savePaneWidths`、`paneColumnWidths`、`setPaneAria`、`applyPaneWidths`、`setPanePx`、`resetPaneWidths`、`intendedPaneWidths`、`startPaneDrag`、`nudgePane`、`initPaneSplitters`；vm 断言顶层新增函数集合精确等于这 13 个，非函数全局（`extras`）为空。
+  - 3 个顶层 `const` 保持词法绑定（不在 `Object.keys(sb)` 上，探针用 `vm.runInContext` 取值核对）：`PANE_WIDTHS_KEY = 'captionEditor.paneWidths'`、`PANE_MIN_WIDTH = { left: 150, image: 220, editor: 340 }`（核对 `left`/`image`/`editor` 三个数值）、`PANE_FIXED_WIDTH = 40`。
+- **类型修正点（全部为编译期类型标注，擦除后无运行时差异）**：
+  - 文件内定义局部接口 `PaneMinWidths { left: number; image: number; editor: number }` 与 `PaneWidthRatio { left: number; image: number }`；`PANE_MIN_WIDTH: PaneMinWidths`，比例宽度入参/返回值统一标 `PaneWidthRatio`（可空返回 `PaneWidthRatio | null`）。
+  - `row` 参数标 `HTMLElement`（用到 `row.style.setProperty/removeProperty`）；`startPaneDrag` 标 `(ev: PointerEvent, row: HTMLElement, splitter: HTMLElement, which: string)`；`clampPaneWidth` / `setPanePx` / `nudgePane` 的数值参数与返回值标 `number`。
+  - `initPaneSplitters` 写为 `row.querySelectorAll<HTMLElement>('.pane-splitter')`：泛型参数编译时完全擦除（产物仍是 `row.querySelectorAll('.pane-splitter')`），同时让 `Element` 默认推导为 `Event` 的 `addEventListener` 回调拿到 `PointerEvent`/`KeyboardEvent`（`ev.key`、`ev.shiftKey`、`ev.clientX` 均通过 strict 检查）。
+  - `PANE_FIXED_WIDTH` 不加类型注解，源码直写 `const PANE_FIXED_WIDTH = 40;`；源码省略原 `'use strict';`（由 tsc 注入产物首行），顶部 `/* ... */` 块注释紧跟其后。
+  - `src/editor/types.d.ts` **未改动**：splitter 只碰 DOM/`localStorage`/`window`，不依赖其他 JS 全局；`initPaneSplitters` 仅被未迁移的 `app-core.js`（非 TS）调用，本文件内跨函数调用自解析。若在 `types.d.ts` 再加同名 `declare function` 反而会触发 `TS2451` 重复声明。
+- **`PANE_FIXED_WIDTH` 正则验证结果**：`tests/test_invariants.py` 用 `r"const\s+PANE_FIXED_WIDTH\s*=\s*(\d+)\s*;"` 在生成的 `editor/splitter.js` 原文中只匹配到一处 `const PANE_FIXED_WIDTH = 40;`，捕获值为 `40`，与 `style.css` 计算值一致；注释中未出现任何干扰匹配的字样，`test_invariants.py` 通过。
+- **测试结果（worktree `D:\cdts-work\kimi-splitter`，ComfyUI `.venv` Python）**：
+  - `npm run build`、`npm run typecheck`：退出 0。
+  - `node tests/check_globals.js`：通过，仍为 13 文件 / 361 个全局函数。
+  - `node tests/test_editor_frontend.js`：全部通过（含 16c 三栏分隔条夹紧与持久化用例）。
+  - `python -I tests/test_editor_ts.py`：全部通过（typecheck、字节级新鲜度、反向清单、core/app-editor/splitter 导出面基线、`node --check` 与来源注释检查）。
+  - `python -I tests/test_invariants.py`：全部通过。
+  - `python -I tests/run_all.py`：22 套全部通过（通过 22 / 失败 0 / 跳过 0；worktree 不在 ComfyUI 目录树下，回退使用启动它的 `.venv` `sys.executable`，无目录层级失败）。
+  - 额外做了新旧 `splitter.js` 差分验证：在带 DOM 桩的 vm 沙箱里对比 `HEAD` 原 JS 与 tsc 产物，在 8 组场景（宽/窄屏、已存比例/空存储/坏 JSON、隐私模式抛错、pointer capture 抛错、右键忽略、无 `matchMedia` 回退、分隔条数量异常，覆盖拖拽 move/up、键盘 Enter/方向键/Shift、双击、window resize）下事件日志、localStorage 内容与返回值逐字节一致。
+  - 未重启 ComfyUI、未做真实浏览器人工验收（纯 0 行为差异迁移，Python/路由/HTML/加载顺序均未改；浏览器侧行为由上述差分与全套 vm 测试背书）。

@@ -33,7 +33,8 @@ EDITOR_DIR = os.path.join(PKG, "editor")
 TSC_JS = os.path.join(PKG, "node_modules", "typescript", "bin", "tsc")
 
 # 生成产物清单：每次迁移新文件时同步增加（名字 = src/editor/<name>.ts → editor/<name>.js）
-GENERATED = ["core.js", "app-editor.js", "app-env.js", "drag-reorder.js"]
+GENERATED = ["core.js", "app-editor.js", "app-env.js", "drag-reorder.js", "splitter.js"]
+
 
 # Phase 1 core.js 导出面基线（原 core.js 的 42 个顶层函数 + 8 个顶层 const）
 CORE_FUNCTIONS = sorted([
@@ -96,6 +97,18 @@ APP_ENV_LEXICALS = {
 DRAG_REORDER_FUNCTIONS = ["enableDragReorder"]
 DRAG_REORDER_CONSTS = {"DRAG_THRESHOLD": 5, "DRAG_EDGE": 28, "DRAG_SCROLL_STEP": 14}
 
+# Phase 2 热身 splitter.js 导出面基线（原 splitter.js 的 13 个顶层函数 + 3 个顶层 const）
+SPLITTER_FUNCTIONS = sorted([
+    "paneLayoutWide", "clampPaneWidth", "loadPaneWidths", "savePaneWidths",
+    "paneColumnWidths", "setPaneAria", "applyPaneWidths", "setPanePx",
+    "resetPaneWidths", "intendedPaneWidths", "startPaneDrag", "nudgePane",
+    "initPaneSplitters",
+])
+SPLITTER_CONSTS = {
+    "PANE_FIXED_WIDTH": 40,
+    "PANE_WIDTHS_KEY": "captionEditor.paneWidths",
+    "PANE_MIN_WIDTH": {"left": 150, "image": 220, "editor": 340},
+}
 failures = []
 
 
@@ -315,7 +328,7 @@ if env_ok:
           (lex3.get("envChecking") or {}).get("value") == "false",
           str(lex3.get("envChecking")))
 
-# 3c. drag-reorder.js 导出面：带 window/document 桩的沙箱，核对 1 函数 + 3 常量且无额外全局
+# 3d. drag-reorder.js 导出面：带 window/document 桩的沙箱，核对 1 函数 + 3 常量且无额外全局
 probe_drag = (
     "const vm=require('vm'),fs=require('fs');"
     "const sb={console,window:{addEventListener(){},removeEventListener(){}},"
@@ -357,6 +370,52 @@ if drag_ok:
     bad_consts3 = {k: consts3.get(k) for k, v in DRAG_REORDER_CONSTS.items()
                    if consts3.get(k) != v or (surface3.get("ctypes") or {}).get(k) != "number"}
     check("drag-reorder 的 3 个顶层 const 可解析且值不变",
+
+# 3e. splitter.js 导出面：带 DOM/localStorage 桩的独立沙箱加载，核对 13 函数 + 3 常量
+probe_splitter = (
+    "const vm=require('vm'),fs=require('fs');"
+    "const store=new Map();"
+    "const sb={"
+    "window:{matchMedia:()=>({matches:true}),addEventListener(){},removeEventListener(){},innerWidth:1280},"
+    "document:{getElementById:()=>null,body:{classList:{add(){},remove(){}}}},"
+    "localStorage:{getItem:(k)=>(store.has(k)?store.get(k):null),"
+    "setItem:(k,v)=>store.set(k,String(v)),removeItem:(k)=>store.delete(k)}"
+    "};"
+    "vm.createContext(sb);"
+    "const base=new Set(Object.keys(sb));"
+    "vm.runInContext(fs.readFileSync(process.env.CD_SPLITTER_JS,'utf8'),sb);"
+    "const keys=Object.keys(sb).filter(k=>!base.has(k));"
+    "const fns=keys.filter(k=>typeof sb[k]==='function').sort();"
+    "const extras=keys.filter(k=>typeof sb[k]!=='function');"
+    "const names=JSON.parse(process.env.CD_SPLITTER_CONST_NAMES);"
+    "const consts={};"
+    "for(const n of names){consts[n]=JSON.parse(vm.runInContext('JSON.stringify('+n+')',sb));}"
+    "console.log(JSON.stringify({fns,extras,consts}));"
+)
+env3_sp = dict(os.environ)
+env3_sp["CD_SPLITTER_JS"] = os.path.join(EDITOR_DIR, "splitter.js")
+env3_sp["CD_SPLITTER_CONST_NAMES"] = json.dumps(list(SPLITTER_CONSTS.keys()))
+pr3_sp = subprocess.run(["node", "-e", probe_splitter], cwd=PKG, capture_output=True, text=True,
+                     encoding="utf-8", errors="replace", env=env3_sp)
+surface3_sp = {}
+sp_ok = pr3_sp.returncode == 0
+if sp_ok:
+    try:
+        surface3_sp = json.loads((pr3_sp.stdout or "").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        sp_ok = False
+check("vm 加载 splitter 产物并提取导出面", sp_ok, tail(pr3_sp.stdout + "\n" + pr3_sp.stderr))
+if sp_ok:
+    check("splitter 顶层函数名集合等于热身基线（13 个）",
+          surface3_sp.get("fns") == SPLITTER_FUNCTIONS,
+          f"多出 {sorted(set(surface3_sp.get('fns') or []) - set(SPLITTER_FUNCTIONS))} "
+          f"缺少 {sorted(set(SPLITTER_FUNCTIONS) - set(surface3_sp.get('fns') or []))}")
+    check("splitter 没有额外非函数全局（无 tsc helper）",
+          surface3_sp.get("extras") == [], str(surface3_sp.get("extras")))
+    consts3 = surface3_sp.get("consts") or {}
+    bad_consts3 = {k: consts3.get(k) for k, v in SPLITTER_CONSTS.items()
+                   if consts3.get(k) != v}
+    check("splitter 的 3 个顶层 const 值不变（PANE_FIXED_WIDTH=40 等）",
           not bad_consts3, str(bad_consts3))
 
 # 4. 产物 node --check + 模块痕迹扫描 + 来源注释

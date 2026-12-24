@@ -613,7 +613,7 @@ python custom_nodes/ComfyUI-caption-dataset/tests/run_all.py --fast
 
 在 ComfyUI 根目录执行。测试清单不维护在这里——`tests/run_all.py` 自动发现；各套覆盖范围看各自文件头部的 docstring（`tests/test_*.py`、`tests/test_editor_frontend.js`）。前端脚本一律走 `tests/script_order.js` 声明的加载顺序，共享一个 `node:vm` 沙箱。详细约定见 [AGENTS.md](AGENTS.md) §4。
 
-`editor/core.js` 与 `editor/app-editor.js` 由 `src/editor/core.ts`、`src/editor/app-editor.ts` 经 TypeScript 编译生成（产物入库，运行时不依赖 Node/npm）。开发时改 `src/editor/*.ts`：在包根 `npm ci`（首次）→ `npm run build` → 跑测试；`tests/test_editor_ts.py` 负责 typecheck 与产物新鲜度校验（缺本地 TypeScript 会失败并提示 `npm ci`）。
+`editor/core.js`、`app-editor.js`、`app-env.js`、`drag-reorder.js`、`splitter.js` 由 `src/editor/` 下对应的 5 个 `.ts` 源文件经 TypeScript 编译生成（产物入库，运行时不依赖 Node/npm）。开发时改 `src/editor/*.ts`：在包根 `npm ci`（首次）→ `npm run build` → 跑测试；`tests/test_editor_ts.py` 负责 typecheck 与产物新鲜度校验（缺本地 TypeScript 会失败并提示 `npm ci`）。
 
 ## 目录结构
 
@@ -631,8 +631,8 @@ ComfyUI-caption-dataset/
 ├── similarity_worker.py # 子进程：WeMM-Embedding-Omni-0.9B 图像嵌入（跑在独立 venv）
 ├── scripts/             # 一次性安装脚本（setup_similarity_env.ps1）
 ├── history.py  difftext.py  tagdict.py  favorites.py
-├── editor/              # 编辑器网页（含本地化的 Bootstrap；core.js / app-editor.js 是编译产物）
-├── src/editor/          # TypeScript 源（core.ts、app-editor.ts + types.d.ts）
+├── editor/              # 编辑器网页（含本地化的 Bootstrap；5 个已迁移 .js 是编译产物）
+├── src/editor/          # TypeScript 源（5 个 .ts + types.d.ts）
 ├── js/                  # 画布扩展（WEB_DIRECTORY）
 ├── data/                # 只读词库 CSV
 ├── tests/               # 测试（run_all.py 自动发现）

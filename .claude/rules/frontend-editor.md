@@ -15,7 +15,7 @@ paths:
 
 - 编辑器是普通 `<script>`（不是 ES module），所有脚本共享全局作用域；加载顺序的唯一真相是 `tests/script_order.js`，`editor/index.html` 与测试都对齐它。新增/移动脚本必须同步该文件并跑 `node tests/check_globals.js` 与 `node tests/test_editor_frontend.js`。
 - `editor/core.js` 只放**纯函数**：不碰 DOM、不读 `state`、不异步；给定入参返回结果。`joinSentences(sentences, seps)` 的默认参数由 `app-core.js: bodyText()` 绑定 state。`drag-reorder.js` / `splitter.js` 只碰 DOM、不读 state。
-- `editor/core.js` 与 `editor/app-editor.js` 是编译产物：唯一源文件是 `src/editor/core.ts`、`src/editor/app-editor.ts`（共享类型与未迁移 JS 的 ambient 声明在 `src/editor/types.d.ts`）。改这两个必须改 `.ts` 后 `npm run build`，**不要手改产物**；`tests/test_editor_ts.py` 守 typecheck、字节级新鲜度与导出面基线（core 42 函数 + 8 常量；app-editor 46 函数 + 12 词法绑定）。TS 源保持 classic script：不得出现 `import`/`export`（含 `import type`/`export type`）、`enum`/`namespace`，跨文件函数保持顶层 `function` 声明；注释里不要写 `?w=数字` 或 `.innerHTML = 标识符`（会随产物触发 `test_invariants.py` 扫描）。
+- `editor/core.js`、`app-editor.js`、`app-env.js`、`drag-reorder.js`、`splitter.js` 是编译产物：唯一源文件是 `src/editor/` 下同名 `.ts`（共享类型与未迁移 JS 的 ambient 声明在 `src/editor/types.d.ts`）。改这五个必须改 `.ts` 后 `npm run build`，**不要手改产物**；`tests/test_editor_ts.py` 守 typecheck、字节级新鲜度与导出面基线（core 42 函数 + 8 常量；app-editor 46 函数 + 12 词法绑定；app-env 6 函数 + 3 绑定；drag-reorder 1 函数 + 3 常量；splitter 13 函数 + 3 常量）。TS 源保持 classic script：不得出现 `import`/`export`（含 `import type`/`export type`）、`enum`/`namespace`，跨文件函数保持顶层 `function` 声明；注释里不要写 `?w=数字` 或 `.innerHTML = 标识符`（会随产物触发 `test_invariants.py` 扫描）。
 - `editor/vendor/` 是本地化 Bootstrap，不能移进 `js/`（`WEB_DIRECTORY="./js"` 会把所有 `*.js` 注入画布）；`tests/test_invariants.py` 守这条。
 
 ## DOM、安全与 Electron
