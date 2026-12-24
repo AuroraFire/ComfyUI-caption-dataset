@@ -33,7 +33,7 @@ EDITOR_DIR = os.path.join(PKG, "editor")
 TSC_JS = os.path.join(PKG, "node_modules", "typescript", "bin", "tsc")
 
 # 生成产物清单：每次迁移新文件时同步增加（名字 = src/editor/<name>.ts → editor/<name>.js）
-GENERATED = ["core.js", "app-editor.js"]
+GENERATED = ["core.js", "app-editor.js", "splitter.js"]
 
 # Phase 1 core.js 导出面基线（原 core.js 的 42 个顶层函数 + 8 个顶层 const）
 CORE_FUNCTIONS = sorted([
@@ -80,6 +80,19 @@ APP_EDITOR_LEXICALS = [
     "wordPick", "pendingReplace", "replaceToken", "searchEpoch",
     "tagSearchCache", "inputHelpTimer", "findState",
 ]
+
+# Phase 2 热身 splitter.js 导出面基线（原 splitter.js 的 13 个顶层函数 + 3 个顶层 const）
+SPLITTER_FUNCTIONS = sorted([
+    "paneLayoutWide", "clampPaneWidth", "loadPaneWidths", "savePaneWidths",
+    "paneColumnWidths", "setPaneAria", "applyPaneWidths", "setPanePx",
+    "resetPaneWidths", "intendedPaneWidths", "startPaneDrag", "nudgePane",
+    "initPaneSplitters",
+])
+SPLITTER_CONSTS = {
+    "PANE_FIXED_WIDTH": 40,
+    "PANE_WIDTHS_KEY": "captionEditor.paneWidths",
+    "PANE_MIN_WIDTH": {"left": 150, "image": 220, "editor": 340},
+}
 
 failures = []
 
@@ -250,6 +263,53 @@ if app_ok:
                if lex.get(k) not in ("object", "number")}
     check("app-editor 的 12 个顶层词法绑定（selectionBar/pendingReplace/findState 等）仍可解析",
           not bad_lex, str(bad_lex))
+
+# 3c. splitter.js 导出面：带 DOM/localStorage 桩的独立沙箱加载，核对 13 函数 + 3 常量
+probe_splitter = (
+    "const vm=require('vm'),fs=require('fs');"
+    "const store=new Map();"
+    "const sb={"
+    "window:{matchMedia:()=>({matches:true}),addEventListener(){},removeEventListener(){},innerWidth:1280},"
+    "document:{getElementById:()=>null,body:{classList:{add(){},remove(){}}}},"
+    "localStorage:{getItem:(k)=>(store.has(k)?store.get(k):null),"
+    "setItem:(k,v)=>store.set(k,String(v)),removeItem:(k)=>store.delete(k)}"
+    "};"
+    "vm.createContext(sb);"
+    "const base=new Set(Object.keys(sb));"
+    "vm.runInContext(fs.readFileSync(process.env.CD_SPLITTER_JS,'utf8'),sb);"
+    "const keys=Object.keys(sb).filter(k=>!base.has(k));"
+    "const fns=keys.filter(k=>typeof sb[k]==='function').sort();"
+    "const extras=keys.filter(k=>typeof sb[k]!=='function');"
+    "const names=JSON.parse(process.env.CD_SPLITTER_CONST_NAMES);"
+    "const consts={};"
+    "for(const n of names){consts[n]=JSON.parse(vm.runInContext('JSON.stringify('+n+')',sb));}"
+    "console.log(JSON.stringify({fns,extras,consts}));"
+)
+env3 = dict(os.environ)
+env3["CD_SPLITTER_JS"] = os.path.join(EDITOR_DIR, "splitter.js")
+env3["CD_SPLITTER_CONST_NAMES"] = json.dumps(list(SPLITTER_CONSTS.keys()))
+pr3 = subprocess.run(["node", "-e", probe_splitter], cwd=PKG, capture_output=True, text=True,
+                     encoding="utf-8", errors="replace", env=env3)
+surface3 = {}
+sp_ok = pr3.returncode == 0
+if sp_ok:
+    try:
+        surface3 = json.loads((pr3.stdout or "").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        sp_ok = False
+check("vm 加载 splitter 产物并提取导出面", sp_ok, tail(pr3.stdout + "\n" + pr3.stderr))
+if sp_ok:
+    check("splitter 顶层函数名集合等于热身基线（13 个）",
+          surface3.get("fns") == SPLITTER_FUNCTIONS,
+          f"多出 {sorted(set(surface3.get('fns') or []) - set(SPLITTER_FUNCTIONS))} "
+          f"缺少 {sorted(set(SPLITTER_FUNCTIONS) - set(surface3.get('fns') or []))}")
+    check("splitter 没有额外非函数全局（无 tsc helper）",
+          surface3.get("extras") == [], str(surface3.get("extras")))
+    consts3 = surface3.get("consts") or {}
+    bad_consts3 = {k: consts3.get(k) for k, v in SPLITTER_CONSTS.items()
+                   if consts3.get(k) != v}
+    check("splitter 的 3 个顶层 const 值不变（PANE_FIXED_WIDTH=40 等）",
+          not bad_consts3, str(bad_consts3))
 
 # 4. 产物 node --check + 模块痕迹扫描 + 来源注释
 for name in GENERATED:
