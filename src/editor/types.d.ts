@@ -262,5 +262,3 @@ declare function renderTagMode(pane: HTMLElement): void;
 declare function syncTagModeButton(): void;
 declare function buildPair(en: string, i: number, hits?: WordHitTokens | null): HTMLElement;
 declare function updateWordCount(): void;
-
-declare function enableDragReorder(opts: DragReorderOptions): { destroy(): void } | null;
