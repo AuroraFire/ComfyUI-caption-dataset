@@ -370,6 +370,7 @@ if drag_ok:
     bad_consts3 = {k: consts3.get(k) for k, v in DRAG_REORDER_CONSTS.items()
                    if consts3.get(k) != v or (surface3.get("ctypes") or {}).get(k) != "number"}
     check("drag-reorder 的 3 个顶层 const 可解析且值不变",
+          not bad_consts3, str(bad_consts3))
 
 # 3e. splitter.js 导出面：带 DOM/localStorage 桩的独立沙箱加载，核对 13 函数 + 3 常量
 probe_splitter = (
@@ -392,31 +393,31 @@ probe_splitter = (
     "for(const n of names){consts[n]=JSON.parse(vm.runInContext('JSON.stringify('+n+')',sb));}"
     "console.log(JSON.stringify({fns,extras,consts}));"
 )
-env3_sp = dict(os.environ)
-env3_sp["CD_SPLITTER_JS"] = os.path.join(EDITOR_DIR, "splitter.js")
-env3_sp["CD_SPLITTER_CONST_NAMES"] = json.dumps(list(SPLITTER_CONSTS.keys()))
-pr3_sp = subprocess.run(["node", "-e", probe_splitter], cwd=PKG, capture_output=True, text=True,
-                     encoding="utf-8", errors="replace", env=env3_sp)
-surface3_sp = {}
-sp_ok = pr3_sp.returncode == 0
+env4 = dict(os.environ)
+env4["CD_SPLITTER_JS"] = os.path.join(EDITOR_DIR, "splitter.js")
+env4["CD_SPLITTER_CONST_NAMES"] = json.dumps(list(SPLITTER_CONSTS.keys()))
+pr4 = subprocess.run(["node", "-e", probe_splitter], cwd=PKG, capture_output=True, text=True,
+                     encoding="utf-8", errors="replace", env=env4)
+surface4 = {}
+sp_ok = pr4.returncode == 0
 if sp_ok:
     try:
-        surface3_sp = json.loads((pr3_sp.stdout or "").strip().splitlines()[-1])
+        surface4 = json.loads((pr4.stdout or "").strip().splitlines()[-1])
     except (ValueError, IndexError):
         sp_ok = False
-check("vm 加载 splitter 产物并提取导出面", sp_ok, tail(pr3_sp.stdout + "\n" + pr3_sp.stderr))
+check("vm 加载 splitter 产物并提取导出面", sp_ok, tail(pr4.stdout + "\n" + pr4.stderr))
 if sp_ok:
     check("splitter 顶层函数名集合等于热身基线（13 个）",
-          surface3_sp.get("fns") == SPLITTER_FUNCTIONS,
-          f"多出 {sorted(set(surface3_sp.get('fns') or []) - set(SPLITTER_FUNCTIONS))} "
-          f"缺少 {sorted(set(SPLITTER_FUNCTIONS) - set(surface3_sp.get('fns') or []))}")
+          surface4.get("fns") == SPLITTER_FUNCTIONS,
+          f"多出 {sorted(set(surface4.get('fns') or []) - set(SPLITTER_FUNCTIONS))} "
+          f"缺少 {sorted(set(SPLITTER_FUNCTIONS) - set(surface4.get('fns') or []))}")
     check("splitter 没有额外非函数全局（无 tsc helper）",
-          surface3_sp.get("extras") == [], str(surface3_sp.get("extras")))
-    consts3 = surface3_sp.get("consts") or {}
-    bad_consts3 = {k: consts3.get(k) for k, v in SPLITTER_CONSTS.items()
-                   if consts3.get(k) != v}
+          surface4.get("extras") == [], str(surface4.get("extras")))
+    consts4 = surface4.get("consts") or {}
+    bad_consts4 = {k: consts4.get(k) for k, v in SPLITTER_CONSTS.items()
+                   if consts4.get(k) != v}
     check("splitter 的 3 个顶层 const 值不变（PANE_FIXED_WIDTH=40 等）",
-          not bad_consts3, str(bad_consts3))
+          not bad_consts4, str(bad_consts4))
 
 # 4. 产物 node --check + 模块痕迹扫描 + 来源注释
 for name in GENERATED:
