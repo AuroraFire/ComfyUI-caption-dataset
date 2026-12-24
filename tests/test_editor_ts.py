@@ -33,7 +33,7 @@ EDITOR_DIR = os.path.join(PKG, "editor")
 TSC_JS = os.path.join(PKG, "node_modules", "typescript", "bin", "tsc")
 
 # 生成产物清单：每次迁移新文件时同步增加（名字 = src/editor/<name>.ts → editor/<name>.js）
-GENERATED = ["core.js", "app-editor.js"]
+GENERATED = ["core.js", "app-editor.js", "app-env.js"]
 
 # Phase 1 core.js 导出面基线（原 core.js 的 42 个顶层函数 + 8 个顶层 const）
 CORE_FUNCTIONS = sorted([
@@ -80,6 +80,17 @@ APP_EDITOR_LEXICALS = [
     "wordPick", "pendingReplace", "replaceToken", "searchEpoch",
     "tagSearchCache", "inputHelpTimer", "findState",
 ]
+
+# Phase 2 热身 app-env.js 导出面基线（6 个顶层函数 + 3 个顶层 const/let）
+APP_ENV_FUNCTIONS = sorted([
+    "refreshEnvCheck", "renderEnvError", "renderEnvItem",
+    "renderEnvReport", "revealEnvPath", "wireEnvPanel",
+])
+APP_ENV_LEXICALS = {
+    "ENV_STATUS_LABEL": "object",
+    "ENV_STATUS_MARK": "object",
+    "envChecking": "boolean",
+}
 
 failures = []
 
@@ -250,6 +261,55 @@ if app_ok:
                if lex.get(k) not in ("object", "number")}
     check("app-editor 的 12 个顶层词法绑定（selectionBar/pendingReplace/findState 等）仍可解析",
           not bad_lex, str(bad_lex))
+
+# 3c. app-env.js 导出面：独立沙箱加载，核对 6 函数 + 3 词法绑定且无额外全局
+probe_env = (
+    "const vm=require('vm'),fs=require('fs');"
+    "const sb={console,"
+    "document:{getElementById:()=>null,createElement:()=>({classList:{add(){},remove(){}},"
+    "style:{},dataset:{},append(){},addEventListener(){}})},"
+    "window:{},toast(){},api:async()=>({})};"
+    "vm.createContext(sb);"
+    "const base=new Set(Object.keys(sb));"
+    "vm.runInContext(fs.readFileSync(process.env.CD_ENV_JS,'utf8'),sb);"
+    "const keys=Object.keys(sb).filter(k=>!base.has(k));"
+    "const fns=keys.filter(k=>typeof sb[k]==='function').sort();"
+    "const extras=keys.filter(k=>typeof sb[k]!=='function');"
+    "const names=JSON.parse(process.env.CD_ENV_LEX);"
+    "const lex={};"
+    "for(const n of Object.keys(names)){"
+    "try{lex[n]={type:vm.runInContext('typeof '+n,sb),"
+    "value:vm.runInContext('JSON.stringify('+n+')',sb)};}"
+    "catch(e){lex[n]={type:'ERR:'+e.message};}}"
+    "console.log(JSON.stringify({fns,extras,lex}));"
+)
+env3 = dict(os.environ)
+env3["CD_ENV_JS"] = os.path.join(EDITOR_DIR, "app-env.js")
+env3["CD_ENV_LEX"] = json.dumps(APP_ENV_LEXICALS)
+pr3 = subprocess.run(["node", "-e", probe_env], cwd=PKG, capture_output=True, text=True,
+                     encoding="utf-8", errors="replace", env=env3)
+surface3 = {}
+env_ok = pr3.returncode == 0
+if env_ok:
+    try:
+        surface3 = json.loads((pr3.stdout or "").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        env_ok = False
+check("vm 加载 app-env 产物并提取导出面", env_ok, tail(pr3.stdout + "\n" + pr3.stderr))
+if env_ok:
+    check("app-env 顶层函数名集合等于基线（6 个）",
+          surface3.get("fns") == APP_ENV_FUNCTIONS,
+          f"多出 {sorted(set(surface3.get('fns') or []) - set(APP_ENV_FUNCTIONS))} "
+          f"缺少 {sorted(set(APP_ENV_FUNCTIONS) - set(surface3.get('fns') or []))}")
+    check("app-env 没有额外非函数全局", surface3.get("extras") == [],
+          str(surface3.get("extras")))
+    lex3 = surface3.get("lex") or {}
+    bad_lex3 = {k: lex3.get(k) for k, t in APP_ENV_LEXICALS.items()
+                if (lex3.get(k) or {}).get("type") != t}
+    check("app-env 的 3 个顶层词法绑定类型不变", not bad_lex3, str(bad_lex3))
+    check("app-env 的 envChecking 初始值为 false",
+          (lex3.get("envChecking") or {}).get("value") == "false",
+          str(lex3.get("envChecking")))
 
 # 4. 产物 node --check + 模块痕迹扫描 + 来源注释
 for name in GENERATED:
