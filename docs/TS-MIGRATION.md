@@ -373,3 +373,19 @@ type SettingsFieldsInput = Partial<Record<keyof SettingsFieldsSnapshot, Settings
 - strict 检查：原文件顶部补 `'use strict';` 后在 vm 沙箱内执行 `renderEnvReport`（含正常与 `null` 入参）、`renderEnvItem` 路径分支、`renderEnvError`、`refreshEnvCheck`、`wireEnvPanel`，无 `this`/`arguments`/未声明赋值问题。
 - `tests/test_editor_ts.py`：`GENERATED` 增 `app-env.js`，新增 `APP_ENV_FUNCTIONS`（6 个）与 `APP_ENV_LEXICALS`（3 个），独立沙箱探针核对函数名集合、无非函数多余全局、3 个词法绑定类型及 `envChecking === false`。
 - 验证：`npm run build`、`npm run typecheck`、`check_globals.js`（13 文件 / 361 全局函数）、`test_editor_frontend.js`、`test_editor_ts.py`、`test_invariants.py` 全部通过。
+
+## 8. Phase 2 热身实施记录
+
+### drag-reorder.js → drag-reorder.ts
+
+`drag-reorder.js` 已迁到 `src/editor/drag-reorder.ts`，产物 `editor/drag-reorder.js` 原位由 `npm run build` 生成（首行 `"use strict";`，第 2 行紧接 `/*` 来源注释块；源文件省略手写 `'use strict';` 由 tsc 注入，无重复）。
+
+- **导出面基线**：1 个顶层函数声明 `enableDragReorder` + 3 个顶层 `const`（`DRAG_THRESHOLD = 5`、`DRAG_EDGE = 28`、`DRAG_SCROLL_STEP = 14`），无 tsc helper 或额外全局；内部闭包类型 `DragReorderContext` 编译后完全擦除。
+- **ambient 清理**：删掉 `src/editor/types.d.ts` 末尾的 `declare function enableDragReorder(opts: DragReorderOptions): { destroy(): void } | null;`（改由 `drag-reorder.ts` 自身声明），保留并复用 `types.d.ts` 里已有的 `interface DragReorderOptions`（`container: HTMLElement`、`itemSelector: string`、`orientation?: 'vertical' | 'flow' | (() => 'vertical' | 'flow')`、`onCommit: (move: { from: number; to: number }) => void` 等字段未改）。
+- **类型修正点（行为不变）**：
+  - 函数签名标为 `opts: Partial<DragReorderOptions> | null | undefined`（宽容接受脏入参，兼容 `opts || {}` 解构），返回 `{ destroy(): void } | null`；实现里 `if (!container || !itemSelector || typeof onCommit !== 'function') return null` 与解构默认值（`handleSelector = null`、`orientation = 'vertical'`、`lineClass = 'list-line'` 等）原样保留。
+  - 原实现未使用的解构变量 `lineClass` 在 `noUnusedLocals` 下用 `void lineClass;`（纯表达式语句，运行时不产生可观察副作用）避免 TS6133，未改解构本身。
+  - 守卫之后的闭包内 `container` / `itemSelector` / `onCommit` 用局部 `!` 非空断言过 TS 窄化（TS 不对跨函数闭包保留属性窄化）；`list[i]!` 对应 `noUncheckedIndexedAccess`；原代码两处未读的 `let insertAt` 改为 `const insertAt`（仅声明修饰差异，无行为差异）。
+  - 事件参数标 `PointerEvent`（`onPointerDown`/`onPointerMove`/`lineTarget`/`autoScroll`）与 `MouseEvent`（吞 click 的 `swallow`），`onPointerUp()` 保持无参签名以兼容 `pointercancel`/`pointerup` 监听；`ev.target.closest` 按原代码鸭子类型写法标 `{ closest?: (selector: string) => Element | null }`（不强加 `Element` 转换，保留 `ev.target.closest && ...` 判断顺序）；`autoScroll` 的 `box` 标 `Element | null`（使用 `scrollHeight`/`clientHeight`/`scrollTop`/`parentElement`）；内部 `ctx.drop` 的 `target` 字段保留写入但 `onPointerUp` 只读 `from`/`to`，与原逻辑一致。
+  - sloppy-mode 检查：原文件已带 `'use strict'`，全文无 `this`/`arguments`、无未声明赋值、无重复参数名；额外用旧 `HEAD:editor/drag-reorder.js` 与编译产物在模拟 pointer 事件序列下对比 DOM class、监听器、定时器与 `onCommit` 调用日志，结果完全一致。
+- **验证结果**：`npm run build`、`npm run typecheck` 通过；`node tests/check_globals.js` 仍为 13 文件 / 361 全局函数；`node tests/test_editor_frontend.js` 全绿；`test_editor_ts.py`（`GENERATED` 增 `drag-reorder.js`，新增 `DRAG_REORDER_FUNCTIONS`/`DRAG_REORDER_CONSTS` 与 vm 导出面探针）与 `test_invariants.py` 通过；ComfyUI `.venv` Python 跑 `tests/run_all.py` 共 22 套全部通过（0 失败 0 跳过）。

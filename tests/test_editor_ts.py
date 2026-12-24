@@ -33,7 +33,7 @@ EDITOR_DIR = os.path.join(PKG, "editor")
 TSC_JS = os.path.join(PKG, "node_modules", "typescript", "bin", "tsc")
 
 # 生成产物清单：每次迁移新文件时同步增加（名字 = src/editor/<name>.ts → editor/<name>.js）
-GENERATED = ["core.js", "app-editor.js", "app-env.js"]
+GENERATED = ["core.js", "app-editor.js", "app-env.js", "drag-reorder.js"]
 
 # Phase 1 core.js 导出面基线（原 core.js 的 42 个顶层函数 + 8 个顶层 const）
 CORE_FUNCTIONS = sorted([
@@ -91,6 +91,10 @@ APP_ENV_LEXICALS = {
     "ENV_STATUS_MARK": "object",
     "envChecking": "boolean",
 }
+
+# Phase 2 热身 drag-reorder.js 导出面基线（1 个顶层函数 + 3 个顶层 const）
+DRAG_REORDER_FUNCTIONS = ["enableDragReorder"]
+DRAG_REORDER_CONSTS = {"DRAG_THRESHOLD": 5, "DRAG_EDGE": 28, "DRAG_SCROLL_STEP": 14}
 
 failures = []
 
@@ -310,6 +314,50 @@ if env_ok:
     check("app-env 的 envChecking 初始值为 false",
           (lex3.get("envChecking") or {}).get("value") == "false",
           str(lex3.get("envChecking")))
+
+# 3c. drag-reorder.js 导出面：带 window/document 桩的沙箱，核对 1 函数 + 3 常量且无额外全局
+probe_drag = (
+    "const vm=require('vm'),fs=require('fs');"
+    "const sb={console,window:{addEventListener(){},removeEventListener(){}},"
+    "document:{body:{}},setTimeout:()=>0};"
+    "vm.createContext(sb);"
+    "const base=new Set(Object.keys(sb));"
+    "vm.runInContext(fs.readFileSync(process.env.CD_DRAG_JS,'utf8'),sb);"
+    "const keys=Object.keys(sb).filter(k=>!base.has(k));"
+    "const fns=keys.filter(k=>typeof sb[k]==='function').sort();"
+    "const extras=keys.filter(k=>typeof sb[k]!=='function');"
+    "const names=JSON.parse(process.env.CD_DRAG_CONST_NAMES);"
+    "const consts={},ctypes={};"
+    "for(const n of names){"
+    "consts[n]=JSON.parse(vm.runInContext('JSON.stringify('+n+')',sb));"
+    "ctypes[n]=vm.runInContext('typeof '+n,sb);}"
+    "console.log(JSON.stringify({fns,extras,consts,ctypes}));"
+)
+env3 = dict(os.environ)
+env3["CD_DRAG_JS"] = os.path.join(EDITOR_DIR, "drag-reorder.js")
+env3["CD_DRAG_CONST_NAMES"] = json.dumps(list(DRAG_REORDER_CONSTS.keys()))
+pr3 = subprocess.run(["node", "-e", probe_drag], cwd=PKG, capture_output=True, text=True,
+                     encoding="utf-8", errors="replace", env=env3)
+surface3 = {}
+drag_ok = pr3.returncode == 0
+if drag_ok:
+    try:
+        surface3 = json.loads((pr3.stdout or "").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        drag_ok = False
+check("vm 加载 drag-reorder 产物并提取导出面", drag_ok,
+      tail(pr3.stdout + "\n" + pr3.stderr))
+if drag_ok:
+    check("drag-reorder 顶层函数名集合等于基线（仅 enableDragReorder）",
+          surface3.get("fns") == DRAG_REORDER_FUNCTIONS,
+          f"实际 {surface3.get('fns')}")
+    check("drag-reorder 没有额外非函数全局（无 tsc helper）",
+          surface3.get("extras") == [], str(surface3.get("extras")))
+    consts3 = surface3.get("consts") or {}
+    bad_consts3 = {k: consts3.get(k) for k, v in DRAG_REORDER_CONSTS.items()
+                   if consts3.get(k) != v or (surface3.get("ctypes") or {}).get(k) != "number"}
+    check("drag-reorder 的 3 个顶层 const 可解析且值不变",
+          not bad_consts3, str(bad_consts3))
 
 # 4. 产物 node --check + 模块痕迹扫描 + 来源注释
 for name in GENERATED:
