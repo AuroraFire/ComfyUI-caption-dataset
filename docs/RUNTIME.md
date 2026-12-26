@@ -87,6 +87,7 @@
   - `whitebg`：`qwen_whitebg_9step.api.json`（提示词变体，换纯白背景；节点 id/槽位与 wash 保持一致）
   - `localedit`：`qwen_localedit_9step.api.json`（局部编辑）
   注册表 `BUILTIN_WORKFLOWS` 是唯一来源；`BUILTIN_TEMPLATE` 只是默认 `wash` 的兼容别名，别处不要拼 `qwen_*.api.json`。旧的 8 步 `wash_api.json` 不是内置模板。
+- **内置模板的前置条件**：三个内置 9 步模板都要求 **ComfyUI ≥ v0.37.0**（`TextEncodeQwenImage21`、`QwenImage21Cache` 自 v0.37.0 引入），且依赖第三方节点包 `ComfyUI-GGUF` 的 `UnetLoaderGGUF`（非 ComfyUI 原生节点）及对应的 Qwen-Image-2.1 GGUF/CLIP/VAE 权重；输出槽位优先 `SaveImageAdvanced`（v0.23.0 起）并回退 `SaveImage`。编辑器核心功能不要求 ComfyUI 版本（`PromptServer.instance.routes` + `WEB_DIRECTORY` 早期即有），但推荐新前端（≥ v0.20）。
 - **槽位**：`resolve_slots()` 按 `class_type` 找输入 `LoadImage`、输出 `SaveImageAdvanced/SaveImage`（都没有才回退 `PreviewImage`）、可选 `RandomNoise`；不写死 node id。同类多个拒绝并列出候选 id；**先数个数再决定回退**（旧写法用 `except ComfyError` 回退会把“有多个保存节点”的歧义吞掉，误报找不到输出）。局部编辑用 `resolve_local_edit_slots()`：按 `LoadImage` 的 `_meta.title` 找 `source`/`marked`、`LoadImageMask` 找 `mask`，并校验 `TextEncodeQwenImage21` 的 `images.image_1/2`、`ImageScale`、`VAEEncode`、`SetLatentNoiseMask` 连接关系；局部编辑固定用内置模板，自定义模板只服务普通加工。
 - **裁剪**：`prune_to_output()` 从输出节点 BFS 沿 `inputs` 中形如 `["id", slot]` 的连接找闭包；只有 id 在节点表里存在才算连接；裁剪只改内存副本，不回写模板文件。展示节点（MarkdownNote/对比器）会被剔除。
 - **临时文件**：ComfyUI 没有可用删除接口（`DELETE /api/assets/{id}` 只删引用、文件仍在磁盘），所以中间文件只落 `temp`，由 ComfyUI 启动清空：上传 `POST /upload/image` 带 `type=temp`、文件名前缀 `_caption_wash_`，模板输入写 `<name> [temp]`；输出把保存节点换成 `PreviewImage`（同样写 temp，`outputs.<id>.images[0]` 形状一致），`fetch_output()` 按 `type=temp` 取。**绝不改用 output 目录，也绝不 `os.remove`**。

@@ -9,6 +9,14 @@
 
 适用于 ComfyUI 便携版或桌面版（Windows）。仓库本身不包含任何模型权重或你的凭据。
 
+### 运行环境与 ComfyUI 版本要求
+
+| 你想用的功能 | 最低 / 推荐版本与前提 |
+|---|---|
+| **字幕节点 + 编辑器核心**（逐句/Tag 校对、词库、收藏、触发词、历史版本、格式转换、批量删除） | **代码无硬版本下限**（`WEB_DIRECTORY`、aiohttp 路由、`OUTPUT_IS_LIST` 均为早期接口），老前端有浮动按钮 / `Ctrl+Alt+E` / 直链 `/caption-editor` 多重兜底；但老前端未实测，**推荐 ComfyUI ≥ v0.20（2025 年后新前端）**，建议直接用最新版 |
+| **本地翻译 / 本地重描述**（Hy-MT3 / ToriiGate GGUF） | 不依赖 ComfyUI 版本高低，需另装 `llama-cpp-python` 与模型 `.gguf`（可在「设置 → 模型准备」一键下载预设或填自己的 `.gguf`） |
+| **工作流加工**（内置去水印 / 换白底 / 局部编辑模板） | **ComfyUI ≥ v0.37.0**（模板用到 `TextEncodeQwenImage21` 与 `QwenImage21Cache`，均在 v0.37.0 引入；输出 `SaveImageAdvanced` 自 v0.23.0 起提供且代码有 `SaveImage` 回退）+ **安装第三方节点包 `ComfyUI-GGUF`**（模板用了非原生的 `UnetLoaderGGUF`）+ 下载对应的 Qwen-Image-2.1 模型/CLIP/VAE 权重。用「自定义模板」则按你自己导出的 API JSON 节点要求为准 |
+
 ```bash
 # 1. 克隆到 ComfyUI 的 custom_nodes 目录（注意目录名保持 ComfyUI-caption-dataset）
 cd <你的 ComfyUI 根目录>/custom_nodes
