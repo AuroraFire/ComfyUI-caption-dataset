@@ -237,6 +237,8 @@ declare const bootstrap: {
 
 declare function api<T = any>(path: string, options?: RequestInit): Promise<T>;
 declare function toast(message: string, kind?: string): void;
+declare function selectSettingsTab(name: string): void;
+declare function applyEngineFields(cfg: Record<string, unknown>): void;
 declare function setSaveState(text: string, isDirty: boolean): void;
 declare function markDirty(): void;
 declare function bodyText(): string;

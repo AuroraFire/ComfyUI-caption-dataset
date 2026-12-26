@@ -654,19 +654,40 @@ TORIIGATE_MODEL_NAME = "ToriiGate-0.5_Q5_K_L.gguf"
 TORIIGATE_MMPROJ_NAME = "mmproj_BF16.gguf"
 
 
-def model_paths() -> tuple[str, str]:
+ENV_MODEL = "CAPTION_RECAPTION_MODEL"
+ENV_MMPROJ = "CAPTION_RECAPTION_MMPROJ"
+ENV_CHAT_HANDLER = "CAPTION_RECAPTION_CHAT_HANDLER"
+
+VALID_CHAT_HANDLERS = ("qwen35", "mtmd")
+
+
+def model_paths(cfg: dict | None = None) -> tuple[str, str]:
     """本地重新描述要用的两个 gguf 路径：(模型权重, mmproj)。
 
-    环境变量逐个优先、缺一个就单独回退到 models/LLM/ 下的约定名。抽成函数是因为
-    环境检查需要和推理看到**同一份路径推导**：检查在 envcheck.py 里自己拼一遍，
-    会让「检查说文件在、推理说找不到」这种最难查的症状有机会出现。
+    优先级：环境变量（子进程 `CAPTION_RECAPTION_*` 或外部 `RECAPTION_*`）
+    > cfg 中的 `recaption_model_path` / `recaption_mmproj_path` > models/LLM 默认名。
     """
+    cfg = cfg or {}
     models_dir = _models_dir()
-    model_path = os.environ.get("RECAPTION_MODEL") or os.path.join(
-        models_dir, TORIIGATE_MODEL_NAME)
-    mmproj = os.environ.get("RECAPTION_MMPROJ") or os.path.join(
-        models_dir, TORIIGATE_MMPROJ_NAME)
+    model_path = (os.environ.get(ENV_MODEL)
+                  or os.environ.get("RECAPTION_MODEL")
+                  or str(cfg.get("recaption_model_path") or "").strip()
+                  or os.path.join(models_dir, TORIIGATE_MODEL_NAME))
+    mmproj = (os.environ.get(ENV_MMPROJ)
+              or os.environ.get("RECAPTION_MMPROJ")
+              or str(cfg.get("recaption_mmproj_path") or "").strip()
+              or os.path.join(models_dir, TORIIGATE_MMPROJ_NAME))
     return model_path, mmproj
+
+
+def child_env(cfg: dict, model_path: str, mmproj: str) -> dict:
+    """本地重描述子进程环境变量（只传模型路径与 handler，不传凭据）。"""
+    env = os.environ.copy()
+    env[ENV_MODEL] = model_path
+    env[ENV_MMPROJ] = mmproj
+    handler = str(cfg.get("recaption_chat_handler") or "qwen35").strip().lower()
+    env[ENV_CHAT_HANDLER] = handler if handler in VALID_CHAT_HANDLERS else "qwen35"
+    return env
 
 
 def _caption_local(prompt: str, image_path: str) -> str:
@@ -674,13 +695,28 @@ def _caption_local(prompt: str, image_path: str) -> str:
     # Imported lazily: llama_cpp prints 4 banner lines to stdout on import, and the
     # module must stay importable by tests without that noise or the heavy load.
     from llama_cpp import Llama
-    from llama_cpp.llama_chat_format import Qwen35ChatHandler
+    from llama_cpp import llama_chat_format as fmt
 
     model_path, mmproj = model_paths()
+    handler_kind = (os.environ.get(ENV_CHAT_HANDLER) or "qwen35").strip().lower()
 
     try:
-        handler = Qwen35ChatHandler(clip_model_path=mmproj, verbose=False,
-                                    enable_thinking=False)
+        if handler_kind == "mtmd":
+            cls = getattr(fmt, "MTMDChatHandler", None)
+            if cls is None:
+                print("recaption failed: 当前 llama-cpp-python 不支持 MTMDChatHandler，"
+                      "请升级 llama-cpp-python，或切回 qwen35 handler",
+                      file=sys.stderr)
+                sys.exit(1)
+            handler = cls(clip_model_path=mmproj, verbose=False)
+        else:
+            cls = getattr(fmt, "Qwen35ChatHandler", None)
+            if cls is None:
+                print("recaption failed: 当前 llama-cpp-python 缺少 Qwen35ChatHandler，"
+                      "请升级 llama-cpp-python", file=sys.stderr)
+                sys.exit(1)
+            handler = cls(clip_model_path=mmproj, verbose=False,
+                          enable_thinking=False)
         llm = Llama(model_path=model_path, chat_handler=handler,
                     n_gpu_layers=-1, n_ctx=4096, verbose=False)
         result = llm.create_chat_completion(

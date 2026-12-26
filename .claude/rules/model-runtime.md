@@ -14,6 +14,8 @@ paths:
   - "routes.py"
   - "config.example.json"
   - "scripts/setup_similarity_env.ps1"
+  - "model_catalog.py"
+  - "model_setup.py"
   - "data/workflows/*.json"
 ---
 
@@ -25,7 +27,8 @@ paths:
 
 - `routes._recaption_lock` + `_inference_task` 串行化本地重描述、API 重描述、工作流加工和相似度构建；占用时新任务返回 409（相似度构建另有 `_sim_build.running`）。`_inference_task` 取值 `recaption_local` / `recaption_api` / `wash` / `similarity`，环境检查据此点亮运行状态，不要凭锁忙推断。
 - 本地重描述、工作流加工、相似度构建前调用 `_release_localmt_for_recaption()` 卸载本地翻译模型（相似度只有 `todo` 非空时才需要启动模型，仅剔除/改名不要卸载）；卸载失败只记日志，不阻断主任务；API 重描述在服务端推理，**不**卸载本地翻译模型。
-- 8 GB 卡上 ToriiGate、Hy-MT3、相似度模型与 ComfyUI 画布模型会争显存；不要依赖 Windows 换页。`localmt` 加载前有 5.8 GB 预检（显存测不到返回 `None` 不阻断）；重描述与相似度没有对称预检，因为它们没有降级路径。相似度构建不调用 ComfyUI `/free`，不自动下载模型/装依赖；队列忙在拿锁/卸载之前拒绝。
+- 8 GB 卡上 ToriiGate、Hy-MT3、相似度模型与 ComfyUI 画布模型会争显存；不要依赖 Windows 换页。`localmt` 预检阈值默认 5.8 GB（实测），可由预设阈值或 `localmt_min_free_vram_gb` 覆盖（`0` = 跳过预检，界面标为估算时须如实说明）；重描述与相似度没有对称预检，因为它们没有降级路径。相似度构建不调用 ComfyUI `/free`，不自动装依赖或从非白名单源下载模型；队列忙在拿锁/卸载之前拒绝。
+- 模型下载只走 `model_catalog.py` 的白名单条目与 pin 死的 commit + SHA256（`model_setup.py`），禁止接收请求传来的任意 URL/repo/落盘路径；下载写 `.part` 校验通过才原子落盘。`localmt`/`recaption` 自定义 `.gguf` 路径与 `download_source` 等配置在 `api_save_config` 任何 `_save_config` 之前统一校验；环境检查与重描述推理共用 `recaption.model_paths(cfg)`。模型准备面板只读状态接口（`/api/setup/status`）零外网、不加载模型，只用 `quick_status()`。
 - 显存读数读不到时返回 `None`，界面可改显示整机已用；不要把未知写成 0。`localmt.py` 的 PDH 状态码必须按无符号 32 位比较（`& 0xFFFFFFFF`）。
 
 ## 本地子进程

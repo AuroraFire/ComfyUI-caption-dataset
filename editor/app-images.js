@@ -303,6 +303,9 @@ async function recaptionCurrent() {
     }
   } catch (e) {
     toast(`重新描述失败：${e.message}`, 'danger');
+    if (/模型|gguf|显存|model|mmproj|CUDA|memory/i.test(String(e.message || ''))) {
+      toast('如需下载或更换本地模型，可打开「设置 › 模型准备」', 'info');
+    }
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = origText; }
   }

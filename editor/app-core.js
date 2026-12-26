@@ -2240,6 +2240,8 @@ function bindEvents() {
   // 刻意不参与 settingsDirtyFields —— 它不修改任何可保存字段，纳入会让
   // 「打开设置立刻关窗」误报有改动。
   wireEnvPanel();
+  // 模型准备面板（实现在 app-env.js）：多档/自定义模型下载与环境引导
+  wireModelSetupPanel();
 
   document.getElementById('btnBrowse').onclick = () => {
     const start = document.getElementById('rootInput').value.trim();

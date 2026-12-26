@@ -432,10 +432,15 @@
             缓存
           </button>
 
-          <!-- 环境检查不属于「存储」也不属于「生成」：它回答的是「这台机器现在
-               能不能跑那些功能」。所以单开一组，且列在最末——它是排查用的，
-               不是日常要改的东西。 -->
           <div class="settings-nav-label">状态</div>
+          <button type="button" class="settings-nav-item" role="tab"
+                  aria-selected="false" data-tab="setup">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v12m0 0l-4-4m4 4l4-4"/><path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
+            </svg>
+            模型准备
+          </button>
           <button type="button" class="settings-nav-item" role="tab"
                   aria-selected="false" data-tab="env">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
@@ -882,6 +887,128 @@
 
           <!-- 环境检查：只读的静态体检。不加载模型、不联网、不计费，
                所以随便点多少次都行——文案里要说清这一点，否则用户不敢点。 -->
+          <div class="settings-panel" role="tabpanel" data-panel="setup" hidden>
+            <div class="settings-group-head">
+              <h6>模型准备</h6>
+              <p>下载内置预设（含低显存档），或直接指定你本地已有的 <code>.gguf</code>。
+                 本组设置点各自按钮后<b>立即保存生效</b>，不依赖底部「保存设置」。</p>
+            </div>
+
+            <div class="settings-note" style="margin-bottom:12px">
+              <span>本机建议只监听 127.0.0.1；下载与配置接口只接受内置条目，不接受外部任意链接。</span>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">下载源</p>
+                <p class="settings-row-desc">国内网络直连 HuggingFace 慢时选镜像站；第三方量化仓库若镜像缺档，连通性探测会如实提示。</p>
+                <div class="input-group input-group-sm" style="max-width:420px">
+                  <select class="form-select" id="setupSourceSelect">
+                    <option value="huggingface">HuggingFace 官方（huggingface.co）</option>
+                    <option value="hf-mirror">镜像站（hf-mirror.com）</option>
+                  </select>
+                  <button class="btn btn-outline-secondary" id="btnSetupApplySource">应用</button>
+                  <button class="btn btn-outline-secondary" id="btnSetupProbeSource">测试源连通性</button>
+                </div>
+                <p class="settings-row-desc" id="setupSourceMsg" style="margin-top:6px"></p>
+              </div>
+            </div>
+
+            <div class="settings-row" id="setupActiveTaskRow" hidden>
+              <div class="settings-row-main">
+                <p class="settings-row-title" id="setupActiveTaskTitle">正在下载…</p>
+                <div class="progress" style="height:8px;margin:6px 0">
+                  <div class="progress-bar progress-bar-striped progress-bar-animated"
+                       id="setupActiveProgressBar" style="width:0%"></div>
+                </div>
+                <p class="settings-row-desc" id="setupActiveTaskDetail"></p>
+              </div>
+              <div class="settings-row-ctl">
+                <button type="button" class="btn btn-sm btn-outline-danger" id="btnSetupCancelActive">取消下载</button>
+              </div>
+            </div>
+
+            <div id="setupPresetGroups"></div>
+
+            <div class="settings-group-head" style="margin-top:20px">
+              <h6>使用自己的本地 .gguf 文件</h6>
+              <p>不必用上面的预设：从任意来源下载好的 <code>.gguf</code> 都能直接填绝对路径使用。
+                 Windows 下可在资源管理器右键文件「复制为路径」后粘贴（引号可带可不带）。</p>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">本地翻译模型（.gguf）</p>
+                <input type="text" class="form-control form-control-sm mono" id="setupLocalmtModelInput"
+                       placeholder="例如 D:\models\LLM\your_model.gguf（留空恢复默认 7B）">
+                <div class="input-group input-group-sm" style="max-width:420px;margin-top:6px">
+                  <span class="input-group-text">空闲显存预检阈值 (GB)</span>
+                  <input type="number" class="form-control" id="setupLocalmtVramInput"
+                         min="0" max="24" step="0.1" placeholder="留空 = 自动估算">
+                </div>
+                <p class="settings-row-desc" style="margin-top:4px">0 = 跳过预检直接加载；留空 = 预设用预设阈值、自定义文件按大小估算。</p>
+                <button type="button" class="btn btn-sm btn-primary" id="btnSetupApplyLocalmtCustom" style="margin-top:8px">保存本地翻译设置</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary" id="btnSetupUseLocalmtCustomAndEngine" style="margin-top:8px;margin-left:6px">保存并切到本地翻译引擎</button>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">本地重描述模型与视觉投影（.gguf）</p>
+                <input type="text" class="form-control form-control-sm mono" id="setupRecaptionModelInput"
+                       placeholder="模型 .gguf 路径（留空用默认 ToriiGate-0.5_Q5_K_L.gguf）">
+                <input type="text" class="form-control form-control-sm mono" id="setupRecaptionMmprojInput"
+                       placeholder="mmproj .gguf 路径（留空用默认 mmproj_BF16.gguf）" style="margin-top:6px">
+                <div class="input-group input-group-sm" style="max-width:420px;margin-top:6px">
+                  <label class="input-group-text" for="setupRecaptionHandlerSelect">多模态 Handler</label>
+                  <select class="form-select" id="setupRecaptionHandlerSelect">
+                    <option value="qwen35">qwen35（默认，ToriiGate 原配置）</option>
+                    <option value="mtmd">mtmd（通用多模态，实验性）</option>
+                  </select>
+                </div>
+                <p class="settings-row-desc" style="margin-top:4px">非 ToriiGate 模型属于实验性支持，提示词模板与清洗链均为 ToriiGate 调校。</p>
+                <button type="button" class="btn btn-sm btn-primary" id="btnSetupApplyRecaptionCustom" style="margin-top:8px">保存重描述模型设置</button>
+              </div>
+            </div>
+
+            <div class="settings-group-head" style="margin-top:20px">
+              <h6>运行环境与依赖引导</h6>
+              <p>以下环境不会自动改动 ComfyUI 主 Python 环境；相似度环境只装在独立的 <code>.venv_similarity</code>。</p>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">llama-cpp-python（本地翻译与本地重描述都需要）</p>
+                <p class="settings-row-desc" id="setupLlamaStatus">检测中…</p>
+                <div class="input-group input-group-sm" style="margin-top:6px">
+                  <input type="text" class="form-control mono" id="setupLlamaPipCmd" readonly
+                         value=".venv\Scripts\python.exe -m pip install llama-cpp-python">
+                  <button class="btn btn-outline-secondary" type="button" id="btnCopyLlamaCmd">复制命令</button>
+                </div>
+                <p class="settings-row-desc" style="margin-top:4px">
+                  需与 Python / CUDA 版本匹配（本机 Python 与 CUDA 版本见右侧状态）；官方安装说明见 llama-cpp-python 的 GitHub Releases / 文档。</p>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">图像相似度独立环境（.venv_similarity）</p>
+                <p class="settings-row-desc">WeMM 模型硬要求 <code>transformers==5.11.0</code>，因此装在独立环境，不影响 ComfyUI 主环境。也可手动在包目录运行 <code>pwsh -File scripts/setup_similarity_env.ps1</code>。</p>
+                <button type="button" class="btn btn-sm btn-primary" id="btnSetupSimilarityEnv" style="margin-top:8px">一键配置相似度独立环境</button>
+                <pre class="mono" id="setupSimEnvLog" style="max-height:150px;overflow:auto;white-space:pre-wrap;margin-top:8px;font-size:12px" hidden></pre>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <p class="settings-row-title">语义检索（本机 Ollama，可选，默认关闭）</p>
+                <p class="settings-row-desc">1. 安装并启动 Ollama（ollama.com）；2. 拉取嵌入模型（默认纯 CPU 跑，不占显存）；3. 在「设置 › 语义检索」开启。本面板不自动安装 Ollama。</p>
+                <div class="input-group input-group-sm" style="margin-top:6px">
+                  <input type="text" class="form-control mono" id="setupOllamaCmd" readonly value="ollama pull qwen3-embedding:0.6b">
+                  <button class="btn btn-outline-secondary" type="button" id="btnCopyOllamaCmd">复制拉取命令</button>
+                </div>
+              </div>
+            </div>
+            <div style="margin-top:12px">
+              <button type="button" class="btn btn-sm btn-outline-secondary" id="btnSetupRecheckEnv">去「环境检查」重新体检 →</button>
+            </div>
+          </div>
+
           <div class="settings-panel" role="tabpanel" data-panel="env" hidden>
             <div class="settings-group-head">
               <h6>环境检查</h6>

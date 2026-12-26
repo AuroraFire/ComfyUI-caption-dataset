@@ -252,11 +252,15 @@ class LocalMT:
     """Owns one worker process. All public methods are thread-safe."""
 
     def __init__(self, model_path: str, idle_timeout: float = DEFAULT_IDLE_TIMEOUT,
-                 n_ctx: int = 4096, n_gpu_layers: int = -1):
+                 n_ctx: int = 4096, n_gpu_layers: int = -1,
+                 min_free_vram_gb: float | None = None):
         self.model_path = model_path
         self.idle_timeout = float(idle_timeout or DEFAULT_IDLE_TIMEOUT)
         self.n_ctx = int(n_ctx)
         self.n_gpu_layers = int(n_gpu_layers)
+        # None = 兼容旧默认 5.8 GB；0 = 跳过预检；正数 = 自定义阈值（小模型/手动覆盖）
+        self.min_free_vram_gb = (float(min_free_vram_gb)
+                                 if min_free_vram_gb is not None else MIN_FREE_VRAM_GB)
         self._proc: subprocess.Popen | None = None
         self._lock = threading.RLock()
         self._req_id = 0
@@ -305,11 +309,12 @@ class LocalMT:
         if not os.path.isfile(self.model_path):
             raise LocalMTError(f"模型文件不存在：{self.model_path}")
 
-        free = probe_free_vram_gb()
-        if free is not None and free < MIN_FREE_VRAM_GB:
+        min_free = self.min_free_vram_gb
+        free = probe_free_vram_gb() if min_free > 0 else None
+        if min_free > 0 and free is not None and free < min_free:
             raise LocalMTError(
-                f"显存不足：当前空闲 {free:.1f} GB，模型需要约 {MIN_FREE_VRAM_GB:.1f} GB。"
-                f"请先在 ComfyUI 中卸载出图模型，或改用百度引擎。")
+                f"显存不足：当前空闲 {free:.1f} GB，当前模型预检要求约 {min_free:.1f} GB。"
+                f"请先卸载出图模型、换更小的模型档，或在「模型准备」里调低预检阈值。")
 
         creationflags = 0
         if os.name == "nt":
@@ -321,7 +326,7 @@ class LocalMT:
                  "--n-ctx", str(self.n_ctx),
                  "--n-gpu-layers", str(self.n_gpu_layers),
                  "--idle-timeout", str(self.idle_timeout),
-                 "--min-free-vram-gb", str(MIN_FREE_VRAM_GB)],
+                 "--min-free-vram-gb", str(min_free)],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True, encoding="utf-8", bufsize=1,
@@ -494,6 +499,7 @@ class LocalMT:
                 "vram_used_gb": round(used_gb, 2) if used_gb is not None else None,
                 "idle_seconds": round(idle, 1),
                 "idle_timeout": self.idle_timeout,
+                "min_free_vram_gb": self.min_free_vram_gb,
                 "unload_in_seconds": (round(max(0.0, self.idle_timeout - idle), 1)
                                       if alive else None),
                 "uptime_seconds": (round(now - self._loaded_at, 1)

@@ -2385,12 +2385,92 @@ const envAsyncChecks = (async () => {
   check('30b 未抛异常', false, String(e));
 });
 
+const runModelSetupChecks = async () => {
+  const realFetch = sandbox.fetch;
+  const posts = [];
+  const payload = {
+    download_source: 'hf-mirror',
+    items: [
+      { id: 'localmt_1_8b_q4', group: 'localmt', name: '本地翻译 · Hy-MT3-1.8B', tagline: '约需空闲 3 GB',
+        recommended: true, total_bytes: 1348432160, min_free_vram_gb: 3.0, installed: true,
+        paths: ['D:/models/LLM/Hy-MT3-1.8B-Q4_K_M.gguf'], note: '安全文本 <script>x</script>' },
+      { id: 'localmt_7b_q4', group: 'localmt', name: '本地翻译 · Hy-MT3-7B', tagline: '约需 5.8 GB',
+        total_bytes: 5145531232, min_free_vram_gb: 5.8, installed: false,
+        paths: ['D:/models/LLM/Hy-MT3-7B-Q4_K_M.gguf'], note: '' },
+    ],
+    task: { state: 'idle', downloaded_bytes: 0, total_bytes: 0 },
+    similarity_env: { running: false, exit_code: null, log_tail: '' },
+    runtime: { llama_cpp_available: false, python_version: '3.13.12' },
+  };
+  sandbox.fetch = async (url, opts) => {
+    const u = String(url);
+    if (opts && opts.method === 'POST') posts.push({ url: u, body: JSON.parse(opts.body || '{}') });
+    if (u.includes('/env/check')) {
+      return { ok: true, status: 200, text: async () => '{"groups":[],"summary":{"healthy":true,"total":0}}' };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify(payload) };
+  };
+  const htmlBefore = innerHTMLLog.length;
+  await get('refreshModelSetupStatus')();
+  check('31.1 模型准备渲染预设分组（本地翻译）',
+    el('setupPresetGroups').children.length >= 1, String(el('setupPresetGroups').children.length));
+  check('31.2 下载源下拉同步镜像站', el('setupSourceSelect').value === 'hf-mirror',
+    String(el('setupSourceSelect').value));
+  check('31.3 未安装 llama-cpp-python 时显示黄色提示',
+    el('setupLlamaStatus').className.includes('text-warning'), el('setupLlamaStatus').textContent);
+  check('31.4 模型准备渲染全程未写 innerHTML', innerHTMLLog.length === htmlBefore,
+    String(innerHTMLLog.length - htmlBefore));
+
+  // 已安装的预设卡片点击「设为当前翻译模型」 -> 提交 localmt_model 与引擎
+  const cards = [];
+  const walk = (n) => {
+    for (const c of n.children || []) {
+      if (c.dataset && c.dataset.setupItem) cards.push(c);
+      walk(c);
+    }
+  };
+  walk(el('setupPresetGroups'));
+  const btns = [];
+  const findBtns = (n) => {
+    for (const c of n.children || []) {
+      if (c.tagName === 'BUTTON') btns.push(c);
+      findBtns(c);
+    }
+  };
+  if (cards.length) findBtns(cards[0]);
+  const useBtn = btns.find((b) => b.textContent === '设为当前翻译模型');
+  check('31.5 已安装翻译预设提供「设为当前翻译模型」按钮', !!useBtn);
+  if (useBtn) await useBtn.click();
+  const cfgPost = posts.find((p) => p.url.endsWith('/api/config'));
+  check('31.6 设为当前翻译模型走 POST /api/config 提交路径与本地引擎',
+    !!cfgPost && cfgPost.body.localmt_model === 'D:/models/LLM/Hy-MT3-1.8B-Q4_K_M.gguf'
+    && cfgPost.body.translate_engine === 'local', JSON.stringify(cfgPost));
+
+  // 自定义路径保存：输入框填路径与阈值，点击按钮走 POST /api/config
+  el('setupLocalmtModelInput').value = 'E:/my_models/custom_3b.gguf';
+  el('setupLocalmtVramInput').value = '4.2';
+  posts.length = 0;
+  get('wireModelSetupPanel')();
+  const applyBtn = el('btnSetupApplyLocalmtCustom');
+  await applyBtn.onclick();
+  const customPost = posts.find((p) => p.url.endsWith('/api/config'));
+  check('31.7 自定义翻译模型与显存阈值保存提交对应字段',
+    !!customPost && customPost.body.localmt_model === 'E:/my_models/custom_3b.gguf'
+    && customPost.body.localmt_min_free_vram_gb === 4.2, JSON.stringify(customPost));
+  sandbox.fetch = realFetch;
+};
+let modelSetupAsyncChecks = Promise.resolve();
+
 // 28.8 放弃改动关窗后，界面要回到服务端的真实值。
 // 这一节要等异步的 syncSettingsAfterClose 落定，所以是异步自执行；文件末尾的汇总
 // 改由它收尾后调用 finish()，否则汇总会抢在断言之前打印。
 // 它先 await 30b 的异步检查，保证 30b 的断言在 finish 之前跑完。
 (async () => {
   await envAsyncChecks;
+  modelSetupAsyncChecks = runModelSetupChecks().catch((e) => {
+    check('31 未抛异常', false, String(e));
+  });
+  await modelSetupAsyncChecks;
   const realFetch = sandbox.fetch;
   const serverCfg = {
     root: 'D:/data', translate_engine: 'api', baidu_configured: true,

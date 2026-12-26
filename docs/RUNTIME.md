@@ -50,7 +50,7 @@
 ## 3. 本地翻译引擎（Hy-MT3）
 
 - `localmt.py: LocalMT` 管理一个长期子进程 `localmt_worker.py`（默认空闲 120s 自动退出）；首次翻译或显式 `/api/localmt/load` 才启动（惰性），可显式卸载；进程崩溃后下次请求重建。不用在线程内加载模型：llama.cpp 权重无法在宿主进程内可靠释放，终止子进程是归还几 GB 显存的唯一保证。
-- 预检：`MIN_FREE_VRAM_GB = 5.8`，父进程 `_start()` 与 worker 各检查一次（`parent/worker --min-free-vram-gb`）；显存测不到（`None`）不阻断加载。阈值 5.8 是实测 5.6 GB 占用 + KV/临时空间得出，不能降成 5.5（会在推理中 OOM）。缺模型报清楚错误。
+- 预检：`LocalMT` 支持 `min_free_vram_gb` 参数（`None` 回退旧默认 `MIN_FREE_VRAM_GB = 5.8`；`0` 跳过预检；正数为指定阈值），父子进程 `_start()` 与 worker 各检查一次 `--min-free-vram-gb`。路由 `_localmt_min_vram(cfg)` 按「`localmt_min_free_vram_gb` 手动值（0–24，非法 400）→ 内置预设阈值（1.8B 估算 3.0 GB、7B 实测 5.8 GB）→ 自定义文件大小估算 `max(2.0, GiB*1.25+0.8)` → 文件缺失回退 5.8」计算；阈值变化会触发 `_get_localmt()` 卸载旧 worker 重建，状态接口返回实例实际阈值。显存测不到（`None`）不阻断加载。缺模型报清楚错误。
 - worker 启动时隔离 stdout 协议通道（顺序重要）：复制原 stdout 为私有 `_proto_out` → `os.dup2(2, 1)` → `sys.stdout = sys.stderr` → `stdin`/`stderr` 显式 `utf-8`。原因：`import llama_cpp` 在导入期由 C 扩展直接向 fd 1 打横幅，`verbose=False` 管不住；父进程同时仍跳过不可解析行并校验响应 `id`，防止崩溃/三 fork 噪声。Windows 父子管道都显式 `encoding="utf-8"`，否则中文译文按 GBK 解码会炸。请求/响应行 JSON 含 `id`、`op`（`translate`/`ping`/`exit`），协议串位时父进程杀掉 worker 报错，绝不返回别人的译文。
 - 空闲卸载由 worker 自己的 daemon 看门狗线程计时（`for line in sys.stdin` 空闲永久阻塞，不能把计时放在循环体），超时先 flush 协议再 `os._exit(0)`；不能 `sys.exit()`（只退线程）也不能让父进程计时（ComfyUI 重启留下孤儿占显存）。`last_active` 在每次请求（含失败）后更新。
 - 显存/内存状态：`_proc_memory_mb(pid)` 返回 `(rss_mb, vram_mb | None)`；Windows/WDDM 下进程级读数常不可得，返回 `None`，UI 改显示整机已用 `vram_used_gb`，绝不把 `None` 变 0.0。PDH 的 `PdhExpandWildCardPathW` 等必须显式声明 argtypes；状态码按 `& 0xFFFFFFFF` 比较（`wintypes.LONG` 是有符号的，`PDH_MORE_DATA` 会变负数）。`status()` 用于界面/`/api/localmt/status`（会探测显存），环境检查必须用 `quick_status()`（非阻塞锁，不启动 worker、不探测显存）。
@@ -60,6 +60,13 @@
 - `recaption.py` 是一次性子进程（`python -I`），不是常驻服务；每次点击重新描述重读 `recaption_prompts.json`，改提示词不用重启 ComfyUI。提示词覆盖只存覆盖项：空串/删键回默认，文件坏退默认；三种 mode `system/character/style`。
 - 本地后端 `_caption_local`：惰性 import `llama_cpp`，用 `Qwen35ChatHandler` 加载 ToriiGate-0.5_Q5_K_L + mmproj（`Qwen35ChatHandler`、seed 1234、`max_tokens 1536`），模型路径只在 `recaption.model_paths()`（默认 `<ComfyUI>/models/LLM/`，`RECAPTION_MODEL` / `RECAPTION_MMPROJ` 环境变量优先；`TORIIGATE_MODEL_NAME` / `TORIIGATE_MMPROJ_NAME` 常量同处）。异常打印 `recaption failed: ...` 并以非零退出。
 - API 后端 `_caption_api`：同一套提示词/图片缩放，使用 `oa.vision_message()` + `oa.chat()`；缺任何连接项时非零退出且不发请求。**API 后端不卸载本地翻译模型**（推理在服务端）。
+- 本地重描述自定义模型与 handler：`recaption.model_paths(cfg)` 按 `CAPTION_RECAPTION_*` / `RECAPTION_*` 环境变量 > `cfg` 的 `recaption_model_path` / `recaption_mmproj_path` > 默认 `models/LLM/` 约定名解析（非空配置须为已存在的 `.gguf`）；`recaption_chat_handler` 支持 `qwen35`（默认 `Qwen35ChatHandler`）与 `mtmd`（`MTMDChatHandler`，实验性，缺失时清晰报错不回退错误架构）。`_run_recaption_subprocess` 通过 `rc.child_env` 把这些值经环境变量传给 `-I` 子进程；`routes._env_paths` 与 `api_env_check` 调用同一 `model_paths(cfg)` 保证环境检查与推理一致。
+
+## 12. 模型准备与一键下载
+
+- **模型目录 `model_catalog.py`**：5 个固定预设 ID（`localmt_1_8b_q4`、`localmt_7b_q4`、`recaption_q4`、`recaption_q5`、`similarity`），全部 pin 死 commit revision、精确字节数与 SHA256。WeMM 只下 23 个必需文件（含 LICENSE），落 `<ComfyUI>/models/LLM/WeMM-Embedding-Omni-0.9B/`；其余 GGUF 落 `models/LLM/` 下。
+- **下载引擎 `model_setup.py`**：`DownloadManager` 同进程全局一次只跑一个任务（不占 `_recaption_lock` 推理锁，但覆盖正在使用的本地翻译文件时若推理锁占用返回 409，否则先卸载 `_localmt`）。`httpx` 流式写入 `.part`：Range 续传 `206` 追加 / `200` 截断重写 / `416` 且大小吻合转校验；开始前检查磁盘剩余 ≥ 待下字节 + 1 GiB；完成后核对 size + SHA256 再 `os.replace` 原子落盘。哈希结果按 `(path, size, mtime_ns)` 缓存在 `runtime/model_downloads.json`，安装状态快速判断只看 `size + GGUF 魔数`。
+- **下载源与接口**：`download_source` 仅接受 `huggingface`（默认）或 `hf-mirror`；所有新增模型配置字段与模型路径在 `api_save_config` **最开头统一校验**，杜绝半保存。路由：`GET /api/setup/status`（只读、零外网、用 `quick_status`）、`POST /api/setup/download`、`POST /api/setup/cancel`、`POST /api/setup/probe-source`（显式元数据探测）、`POST /api/setup/similarity-env`（固定参数调 `scripts/setup_similarity_env.ps1`，不含 `-Recreate`）。前端面板在 `src/editor/app-env.ts`，「设为当前」直接调现有 `POST /api/config`。
 - 两种后端都经过同一清洗链 `run_recaption → process(text, keep_paragraphs=True)`（剥思考段/开头冒号、CaptionClean 后处理）；清洗链只用于重新描述，**不能用于逐句翻译**（会改坏中文）。
 - 路由编排（`api_recaption`）：root 存在、stem 从 `_pair` 查回真实项、`_safe_join`；锁忙返回 409；锁内 `_inference_task` 设 `recaption_local`/`recaption_api`；本地后端先 `_release_localmt_for_recaption()`（失败只记日志不阻断），API 不卸载；子进程 `asyncio.to_thread` 执行，300s 超时（常量 `DEFAULT_RECAPTION_TIMEOUT`），结果只从 `--out` 临时文件读取，成功/失败都删除临时文件；stdout 不可当结果（llama.cpp 加载横幅）。结果作为未保存草稿返回前端，不直接改 `.txt`。
 - 重新描述没有对称的显存预检（无降级路径；失败就是失败，不像翻译可降级百度）；卸载本地 MT 是单向的，重写后不自动装回（空闲自卸载按需重建即可）。

@@ -43,6 +43,8 @@ from . import localedit as le
 from . import captionstore as cs
 from . import imageconvert as ic
 from . import similarity as simi
+from . import model_catalog as mcat
+from . import model_setup as msetup
 from .nodes import IMAGE_EXTS
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -283,6 +285,62 @@ def _translate_engine(cfg: dict) -> str:
 
 def _localmt_model(cfg: dict) -> str:
     return str(cfg.get("localmt_model") or "").strip() or DEFAULT_LOCALMT_MODEL
+
+
+VALID_DOWNLOAD_SOURCES = ("huggingface", "hf-mirror")
+VALID_RECAPTION_CHAT_HANDLERS = ("qwen35", "mtmd")
+
+
+def _download_source(cfg: dict) -> str:
+    v = str(cfg.get("download_source") or "").strip()
+    return v if v in VALID_DOWNLOAD_SOURCES else mcat.DEFAULT_SOURCE
+
+
+def _recaption_chat_handler(cfg: dict) -> str:
+    v = str(cfg.get("recaption_chat_handler") or "").strip()
+    return v if v in VALID_RECAPTION_CHAT_HANDLERS else "qwen35"
+
+
+def _localmt_min_vram(cfg: dict) -> float:
+    """当前本地翻译生效的空闲显存预检阈值（0 表示关闭预检）。"""
+    raw = cfg.get("localmt_min_free_vram_gb")
+    if raw is not None and str(raw).strip() != "":
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            pass
+    model = _localmt_model(cfg)
+    base = os.path.basename(model).lower()
+    for p in mcat.PRESETS:
+        if p["group"] == "localmt":
+            if os.path.normcase(model) == os.path.normcase(
+                    msetup.target_path_for(p, p["files"][0]["name"])):
+                return float(p["min_free_vram_gb"])
+            if base == p["files"][0]["name"].lower():
+                return float(p["min_free_vram_gb"])
+    try:
+        size_gib = os.path.getsize(model) / (1024 ** 3)
+        return max(2.0, round(size_gib * 1.25 + 0.8, 1))
+    except OSError:
+        return float(mcat.get_preset("localmt_7b_q4")["min_free_vram_gb"])
+
+
+def _localmt_min_bytes(cfg: dict) -> int:
+    return mcat.localmt_min_bytes_for(_localmt_model(cfg))
+
+
+def _model_setup_manager() -> msetup.DownloadManager:
+    """惰性创建全局下载管理器；测试替换 RUNTIME_DIR 时按缓存路径重建。"""
+    global _model_setup_mgr, _model_setup_cache_file
+    want = os.path.join(RUNTIME_DIR, msetup.HASH_CACHE_FILENAME)
+    if _model_setup_mgr is None or _model_setup_cache_file != want:
+        _model_setup_mgr = msetup.DownloadManager(models_root=None, cache_path=want)
+        _model_setup_cache_file = want
+    return _model_setup_mgr
+
+
+_model_setup_mgr: msetup.DownloadManager | None = None
+_model_setup_cache_file = ""
 
 
 def _openai_settings(cfg: dict) -> dict:
@@ -601,6 +659,12 @@ async def api_config(request):
         # 不会因为模型文件丢了就完全没有中文可看。
         "translate_engine": _translate_engine(cfg),
         "localmt_enabled": bool(_localmt_model(cfg)),
+        "localmt_model": _localmt_model(cfg),
+        "localmt_min_free_vram_gb": _localmt_min_vram(cfg),
+        "download_source": _download_source(cfg),
+        "recaption_model_path": str(cfg.get("recaption_model_path") or "").strip(),
+        "recaption_mmproj_path": str(cfg.get("recaption_mmproj_path") or "").strip(),
+        "recaption_chat_handler": _recaption_chat_handler(cfg),
         **_openai_public(cfg),
         **_comfy_public(cfg),
         **_embedding_public(cfg),
@@ -610,7 +674,7 @@ async def api_config(request):
 
 def _env_paths(cfg: dict) -> dict:
     """环境检查与目录定位共用的固定目标，路径知识仍只在既有推导函数里。"""
-    model, mmproj = rc.model_paths()
+    model, mmproj = rc.model_paths(cfg)
     return {
         "localmt_model": _localmt_model(cfg),
         "recaption_model": model,
@@ -651,11 +715,99 @@ async def api_env_check(request):
         localmt_enabled=_translate_engine(cfg) == "local",
         local_recaption_enabled=_recaption_backend(cfg) == "local",
         localmt_status=lm.quick_status() if lm else None,
+        localmt_min_bytes=_localmt_min_bytes(cfg),
+        recaption_model=paths["recaption_model"],
+        recaption_mmproj=paths["recaption_mmproj"],
         local_recaption_running=_inference_task == "recaption_local",
         wash_running=_inference_task == "wash",
         semantic_status=_semantic_snapshot(cfg),
         similarity_status=_similarity_snapshot(cfg),
     ))
+
+
+def _localmt_quick_snapshot() -> dict:
+    lm = _localmt
+    return lm.quick_status() if lm is not None else {}
+
+
+async def api_setup_status(request):
+    """模型准备面板快照：只读、零外网、不加载模型、不探测显存。"""
+    cfg = _load_config()
+    mgr = _model_setup_manager()
+    st = await asyncio.to_thread(
+        mgr.status, cfg, _localmt_quick_snapshot(), _localmt_model(cfg))
+    st["ok"] = True
+    st["download_source"] = _download_source(cfg)
+    st["similarity_python"] = _similarity_python(cfg)
+    st["similarity_model_dir"] = _similarity_model(cfg)
+    return web.json_response(st)
+
+
+async def api_setup_download(request):
+    body = await request.json()
+    item = str(body.get("item") or "").strip()
+    if mcat.get_preset(item) is None:
+        return web.json_response({"ok": False, "error": f"未知的模型条目：{item}"},
+                                 status=400)
+    overwrite = bool(body.get("overwrite"))
+    cfg = _load_config()
+    # 覆盖本地翻译模型文件时先检查推理锁并卸载驻留 worker，避免边写边读
+    preset = mcat.get_preset(item)
+    mgr = _model_setup_manager()
+    touches_localmt = preset["group"] == "localmt"
+    if touches_localmt:
+        cur_mt = os.path.normcase(os.path.abspath(_localmt_model(cfg)))
+        for f in preset["files"]:
+            t = os.path.normcase(os.path.abspath(
+                msetup.target_path_for(preset, f["name"])))
+            if t == cur_mt and _recaption_lock.locked():
+                return web.json_response({"ok": False,
+                                          "error": "当前有推理任务正在运行，不能覆盖本地翻译模型"},
+                                         status=409)
+            if t == cur_mt and _localmt is not None and _localmt.loaded:
+                await asyncio.to_thread(_localmt.unload)
+    try:
+        mgr.start(item, overwrite=overwrite, source=_download_source(cfg))
+    except msetup.SetupError as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=e.status)
+    return web.json_response({"ok": True, "started": True}, status=202)
+
+
+async def api_setup_cancel(request):
+    body = await request.json()
+    item = str(body.get("item") or "").strip()
+    if mcat.get_preset(item) is None:
+        return web.json_response({"ok": False, "error": f"未知的模型条目：{item}"},
+                                 status=400)
+    cancelled = _model_setup_manager().cancel(item)
+    return web.json_response({"ok": True, "cancelled": cancelled})
+
+
+async def api_setup_probe_source(request):
+    body = await request.json()
+    item = str(body.get("item") or "").strip()
+    source = str(body.get("source") or _download_source(_load_config())).strip()
+    if source not in VALID_DOWNLOAD_SOURCES:
+        source = mc_default_source()
+    mgr = _model_setup_manager()
+    try:
+        result = await asyncio.to_thread(mgr.probe_source, item, source)
+    except msetup.SetupError as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=e.status)
+    return web.json_response({"ok": True, **result})
+
+
+def mc_default_source() -> str:
+    return mcat.DEFAULT_SOURCE
+
+
+async def api_setup_similarity_env(request):
+    """运行包内固定相似度环境脚本；忽略 body 中任何路径/参数。"""
+    try:
+        _model_setup_manager().start_similarity_env()
+    except msetup.SetupError as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=e.status)
+    return web.json_response({"ok": True, "started": True}, status=202)
 
 
 def _similarity_snapshot(cfg: dict) -> dict:
@@ -1190,47 +1342,31 @@ async def api_favorite_use(request):
 async def api_save_config(request):
     body = await request.json()
     cfg = _load_config()
-    root = str(body.get("root") or "").strip().strip('"')
-    if root:
-        root = os.path.abspath(root)
-        if not os.path.isdir(root):
-            return web.json_response({"ok": False, "error": f"目录不存在: {root}"}, status=400)
-        cfg["root"] = root
-        recent = [r for r in cfg.get("recent_roots", []) if r != root]
-        cfg["recent_roots"] = ([root] + recent)[:8]
-        _save_config(cfg)
 
-    # 工作流模板的路径校验必须在**所有字段之前**。
-    # 每个字段分支各自 _save_config，如果校验放在 comfy_wash_template 那一段里，
-    # 它后面的字段（API Key、百度凭据）会因为提前 return 400 而整批丢掉 ——
-    # 用户填了 Key 又填了坏路径，Key 就白填了。与上面 root 的校验同一模式。
+    # 所有可能 400 的校验一律放在任何 _save_config 之前，杜绝半保存。
+    root = str(body.get("root") or "").strip().strip('"')
+    if root and not os.path.isdir(os.path.abspath(root)):
+        return web.json_response({"ok": False, "error": f"目录不存在: {os.path.abspath(root)}"}, status=400)
     want_tpl = ""
     if "comfy_wash_template" in body:
         want_tpl = str(body.get("comfy_wash_template") or "").strip().strip('"')
         if want_tpl:
-            # 归一成绝对路径再验存在：相对路径按 ComfyUI 的 cwd 解析，
-            # 那与用户心里的位置未必是同一个地方。
             want_tpl = os.path.abspath(want_tpl)
             if not os.path.isfile(want_tpl):
                 return web.json_response(
                     {"ok": False, "error": f"模板文件不存在：{want_tpl}"}, status=400)
 
-    # 工作流选择。非法 id 按「没填」处理（沿用原值），与 translate_engine 同一契约；
-    # `custom` 需要模板路径：本次提交的、或配置里已有的，两者都没有就拒绝。
-    # 校验放在所有字段之前，避免提前 return 丢掉后面的 Key / 凭据（§5.24 ⑫）。
     want_wf = ""
     if "comfy_wash_workflow" in body:
         want_wf = str(body.get("comfy_wash_workflow") or "").strip().lower()
         if want_wf == "custom":
-            if not (want_tpl or _comfy_wash_template(cfg)):
+            existing_tpl = os.path.abspath(str(body.get("comfy_wash_template") or cfg.get("comfy_wash_template") or "").strip().strip('"')) if (want_tpl or cfg.get("comfy_wash_template")) else ""
+            if not (want_tpl or existing_tpl or _comfy_wash_template(cfg)):
                 return web.json_response(
                     {"ok": False, "error": "选择自定义工作流前，请先填写模板路径"}, status=400)
         elif want_wf not in cc.BUILTIN_WORKFLOWS:
             want_wf = ""
 
-    # 语义检索的服务地址只接受回环地址：这个值会被服务端拿去发请求，
-    # 接受任意主机等于开了 SSRF 面（与 api_reveal 的路径白名单同一思路）。
-    # 校验与 want_tpl 一样放在所有字段之前，避免提前 return 把它后面的字段整批丢掉。
     want_ollama = ""
     if "ollama_base_url" in body:
         want_ollama = str(body.get("ollama_base_url") or "").strip().rstrip("/")
@@ -1240,6 +1376,56 @@ async def api_save_config(request):
                  "error": "语义检索的服务地址只支持本机（127.0.0.1 / localhost / ::1）"},
                 status=400)
 
+    want_download_source = ""
+    if "download_source" in body:
+        want_download_source = str(body.get("download_source") or "").strip()
+        if want_download_source not in VALID_DOWNLOAD_SOURCES:
+            return web.json_response({"ok": False,
+                                      "error": f"不支持的下载源：{want_download_source}"},
+                                     status=400)
+    want_mt_min_vram = None
+    if "localmt_min_free_vram_gb" in body:
+        try:
+            v = float(body.get("localmt_min_free_vram_gb"))
+        except (TypeError, ValueError):
+            v = -1
+        if v != 0 and not (1.0 <= v <= 24.0):
+            return web.json_response(
+                {"ok": False,
+                 "error": "显存预检阈值须为 0（跳过预检）或 1.0–24.0 GB 之间的数值"},
+                status=400)
+        want_mt_min_vram = v
+    gguf_fields = {}
+    for field in ("localmt_model", "recaption_model_path", "recaption_mmproj_path"):
+        if field in body:
+            raw = str(body.get(field) or "").strip().strip('"')
+            if raw:
+                full = os.path.abspath(raw)
+                if not full.lower().endswith(".gguf"):
+                    return web.json_response(
+                        {"ok": False, "error": f"路径必须是 .gguf 文件：{full}"},
+                        status=400)
+                if not os.path.isfile(full):
+                    return web.json_response(
+                        {"ok": False, "error": f"模型文件不存在：{full}"}, status=400)
+                gguf_fields[field] = full
+            else:
+                gguf_fields[field] = ""
+    want_handler = ""
+    if "recaption_chat_handler" in body:
+        want_handler = str(body.get("recaption_chat_handler") or "").strip().lower()
+        if want_handler not in VALID_RECAPTION_CHAT_HANDLERS:
+            return web.json_response({"ok": False,
+                                      "error": f"不支持的 chat handler：{want_handler}"},
+                                     status=400)
+
+    # 校验全部通过，开始写盘
+    if root:
+        cfg["root"] = os.path.abspath(root)
+        recent = [r for r in cfg.get("recent_roots", []) if r != cfg["root"]]
+        cfg["recent_roots"] = ([cfg["root"]] + recent)[:8]
+        _save_config(cfg)
+
     # 翻译引擎选择。非法值不落盘（沿用原值），并回报实际生效的值。
     # 单独判断"字段是否出现"而不是"值是否非空"：切回 baidu 时必须能保存，
     # 若按非空判断就永远切不回去。
@@ -1248,12 +1434,20 @@ async def api_save_config(request):
         if want in VALID_ENGINES:
             cfg["translate_engine"] = want
             _save_config(cfg)
-    if "localmt_model" in body:
-        want = str(body.get("localmt_model") or "").strip()
-        if want:
-            cfg["localmt_model"] = want
+    if want_download_source:
+        cfg["download_source"] = want_download_source
+        _save_config(cfg)
+    if want_mt_min_vram is not None:
+        cfg["localmt_min_free_vram_gb"] = want_mt_min_vram
+        _save_config(cfg)
+    if want_handler:
+        cfg["recaption_chat_handler"] = want_handler
+        _save_config(cfg)
+    for field, value in gguf_fields.items():
+        if value:
+            cfg[field] = value
         else:
-            cfg.pop("localmt_model", None)
+            cfg.pop(field, None)
         _save_config(cfg)
     if "localmt_idle_timeout" in body:
         try:
@@ -2491,16 +2685,25 @@ def _run_recaption_subprocess(image_path, mode, backend="local", cfg=None):
     # 缩略图缓存重定向到临时区而临时改写它（且不恢复）。script 必须始终指向
     # 真实插件目录，否则子进程找不到 recaption.py。
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "recaption.py")
+    cfg = cfg or _load_config()
     fd, out_path = tempfile.mkstemp(suffix=".txt")
     os.close(fd)
     try:
         try:
+            if backend == "api":
+                child_env = oa.child_env(RUNTIME_DIR, cfg, timeout=RECAPTION_TIMEOUT)
+            else:
+                m_path, mp_path = rc.model_paths(cfg)
+                child_env = rc.child_env(cfg, m_path, mp_path)
+                for k in ("RECAPTION_MODEL", "RECAPTION_MMPROJ"):
+                    if os.environ.get(k) and not cfg.get(
+                            "recaption_model_path" if k == "RECAPTION_MODEL" else "recaption_mmproj_path"):
+                        child_env[k] = os.environ[k]
             proc = subprocess.run(
                 [sys.executable, "-I", script, "--image", image_path,
                  "--mode", mode, "--out", out_path, "--backend", backend],
                 capture_output=True, text=True, timeout=RECAPTION_TIMEOUT,
-                env=(oa.child_env(RUNTIME_DIR, cfg, timeout=RECAPTION_TIMEOUT)
-                     if backend == "api" else None))
+                env=child_env)
         except subprocess.TimeoutExpired:
             raise web.HTTPInternalServerError(text="重新描述超时（超过 300 秒）")
         if proc.returncode != 0:
@@ -4134,6 +4337,12 @@ ROUTES = [
     # 环境检查：只读、无参数，路径全部来自本机配置（见 api_env_check）
     ("GET", "/caption-editor/api/env/check", api_env_check),
     ("POST", "/caption-editor/api/env/reveal", api_env_reveal),
+    # 模型准备：预设下载/取消/源探测/相似度独立环境（条目白名单，不接收任意路径或 URL）
+    ("GET", "/caption-editor/api/setup/status", api_setup_status),
+    ("POST", "/caption-editor/api/setup/download", api_setup_download),
+    ("POST", "/caption-editor/api/setup/cancel", api_setup_cancel),
+    ("POST", "/caption-editor/api/setup/probe-source", api_setup_probe_source),
+    ("POST", "/caption-editor/api/setup/similarity-env", api_setup_similarity_env),
     ("GET", "/caption-editor/api/tags/search", api_tags_search),
     ("GET", "/caption-editor/api/tags/lookup", api_tags_lookup),
     ("GET", "/caption-editor/api/tags/info", api_tags_info),

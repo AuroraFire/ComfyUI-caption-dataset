@@ -259,13 +259,19 @@ def run_check(*, localmt_model: str, template_path: str,
               localmt_enabled: bool, local_recaption_enabled: bool,
               localmt_status: dict | None, local_recaption_running: bool,
               wash_running: bool, semantic_status: dict | None = None,
-              similarity_status: dict | None = None) -> dict:
+              similarity_status: dict | None = None,
+              recaption_model: str | None = None,
+              recaption_mmproj: str | None = None,
+              localmt_min_bytes: int | None = None) -> dict:
     """跑一遍全部检查，返回可直接渲染的结构；从不抛异常。
 
     semantic_status / similarity_status 由 routes 组装（只读快照）。
     本模块不认识服务地址、不发网络请求——这是检查「只读」边界的一部分。
     """
-    model, mmproj = rc.model_paths()
+    default_model, default_mmproj = rc.model_paths()
+    model = recaption_model if recaption_model is not None else default_model
+    mmproj = recaption_mmproj if recaption_mmproj is not None else default_mmproj
+    mt_min_bytes = MIN_BYTES["localmt"] if localmt_min_bytes is None else localmt_min_bytes
 
     if localmt_status and localmt_status.get("busy"):
         localmt_runtime = {"state": "running", "label": "加载或翻译中"}
@@ -286,10 +292,10 @@ def run_check(*, localmt_model: str, template_path: str,
     models = [
         _run_one(_check_model, item_id="localmt_model", name="本地翻译模型",
                  group="models", path=localmt_model,
-                 min_bytes=MIN_BYTES["localmt"], enabled=localmt_enabled,
+                 min_bytes=mt_min_bytes, enabled=localmt_enabled,
                  runtime=localmt_runtime,
-                 fix_hint="把 Hy-MT3 的 .gguf 放到 models/LLM/ 下，"
-                          "或在设置 › 翻译 › 引擎里把模型路径改到实际位置。"),
+                 fix_hint="可在「设置 › 模型准备」一键下载低显存 1.8B 或质量档 7B，"
+                          "也可填入本地已有的 .gguf 路径。"),
         _run_one(_check_model, item_id="recaption_model",
                  name="重新描述模型（ToriiGate）", group="models", path=model,
                  min_bytes=MIN_BYTES["torii"], enabled=local_recaption_enabled,

@@ -86,11 +86,16 @@ APP_EDITOR_LEXICALS = [
 APP_ENV_FUNCTIONS = sorted([
     "refreshEnvCheck", "renderEnvError", "renderEnvItem",
     "renderEnvReport", "revealEnvPath", "wireEnvPanel",
+    "applyPresetPaths", "copyTextFromInput", "openModelSetupTab",
+    "refreshModelSetupStatus", "renderModelSetupStatus", "renderSetupPresetCard",
+    "fmtSetupBytes", "startPresetDownload", "wireModelSetupPanel",
 ])
 APP_ENV_LEXICALS = {
     "ENV_STATUS_LABEL": "object",
     "ENV_STATUS_MARK": "object",
     "envChecking": "boolean",
+    "setupTimer": "object",
+    "setupLastData": "object",
 }
 
 # Phase 2 热身 drag-reorder.js 导出面基线（1 个顶层函数 + 3 个顶层 const）

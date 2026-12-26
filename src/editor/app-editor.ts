@@ -1178,6 +1178,9 @@ async function translateRange(indices: number[], force: boolean): Promise<void> 
     }
   } catch (e) {
     toast('翻译失败：' + (e as Error).message, 'danger');
+    if (/模型|gguf|显存|model|memory/i.test((e as Error).message || '')) {
+      toast('可打开「设置 › 模型准备」下载低显存模型或切换本地模型路径', 'info');
+    }
   } finally {
     btn.disabled = false;
     btn.textContent = old;
