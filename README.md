@@ -5,6 +5,37 @@
 > 改代码之前先读 [AGENTS.md](AGENTS.md)：文件地图、核心不变量、前端陷阱、改动流程。
 > 这份 README 面向使用者，那份面向改动者。
 
+## 快速开始（5 分钟用上基础版）
+
+适用于 ComfyUI 便携版或桌面版（Windows）。仓库本身不包含任何模型权重或你的凭据。
+
+```bash
+# 1. 克隆到 ComfyUI 的 custom_nodes 目录（注意目录名保持 ComfyUI-caption-dataset）
+cd <你的 ComfyUI 根目录>/custom_nodes
+git clone https://github.com/AuroraFire/ComfyUI-caption-dataset.git
+```
+
+```powershell
+# 2. 安装运行依赖（用 ComfyUI 自己的 Python 环境，不要装进系统 Python）
+cd <你的 ComfyUI 根目录>
+# ComfyUI 桌面版/自带 venv 通常是 .venv\Scripts\python.exe：
+.venv\Scripts\python.exe -m pip install -r custom_nodes/ComfyUI-caption-dataset/requirements.txt
+# 如果是便携版（python_embeded 目录）：
+# .\python_embeded\python.exe -m pip install -r custom_nodes\ComfyUI-caption-dataset\requirements.txt
+```
+
+3. **重启 ComfyUI**（自定义节点和 HTTP 路由只在启动时注册，不重启不会生效）。
+4. 在画布上点击可拖拽的「字幕编辑器」浮动按钮，或按 `Ctrl+Alt+E`（也可直接访问 `http://127.0.0.1:8188/caption-editor`）。
+5. 在设置里选择数据集目录（存放成对 `.png`/`.txt` 的文件夹），开始校对。译文管理页在 `http://127.0.0.1:8188/caption-editor/manage`。
+
+### 零模型就能用的功能 vs 需要额外准备的模型
+
+- **零模型开箱即用**：逐句英文/中文对照校对、Tag 审阅模式（含本地 14 万条 Danbooru 词库与中文释义）、查词替换、词汇收藏夹、版本历史与双栏差异回滚、触发词批量前置/移除、图片格式转换、带快照撤销的批量删除（进系统回收站）、导出/清理译文缓存。
+- **百度翻译**：需要你在百度翻译开放平台申请 APP ID 和密钥（有免费额度），在设置里填入即可使用，**不配 Key 也能正常手改字幕**。API Key（OpenAI 兼容接口）填了即可做云端翻译和云端看图重描述。
+- **本地模型（可选增强，按你的显卡选配）**：本地翻译（默认 Hy-MT3-7B）、本地看图重描述（ToriiGate）、图像相似度（WeMM-Embedding）、语义检索（Ollama）。显存不够或没显卡时，**完全不装本地模型也能正常使用编辑器**，改用百度翻译或 API 接口即可；装了以后可在「设置 → 环境检查」只读自查文件与环境是否就绪。
+
+> 安全提醒：本编辑器面向本机（`127.0.0.1`）使用，没有内置登录鉴权。请勿把 ComfyUI 的 `8188` 端口直接暴露到公网；如需远程访问请使用 SSH 隧道。
+
 ## 组成
 
 ### 节点（`nodes.py`）
@@ -189,9 +220,9 @@ tag 模式下工具栏的「翻译本图 / 重翻」会变成 **「补中文 / �
 渲染时的临时视图，保存时按原样拼回。所以 `seps` 保真、版本历史、撤销全部照旧。
 
 已知限制：不解析权重语法（`:1.2`）和 `[]`/`{}` 嵌套——实测 177 张里 0 张用到。
-不支持拖拽重排，靠浮条按钮移动。
+支持直接拖拽 chip 重排（插入语义，可撤销），也可用浮条 `←` `→` `置顶` 按钮移动。
 
-行为契约见 [行为规格](openspec/specs/tag-review/spec.md)；设计取舍记录在 `AGENTS.md` §5.9。
+行为契约见 [行为规格](openspec/specs/tag-review/spec.md) 与 [拖拽规格](openspec/specs/drag-reorder/spec.md)。
 
 ## 重新描述（ToriiGate 重写）
 
@@ -563,7 +594,7 @@ GET /caption-editor/api/history/overview?root=<dir>   body: {unsaved: ["001", ..
 `index.tsv` 的 md5/ext（没有索引不会新建），并清除该图的人工审阅标记。
 **不提供一键撤销**，需要回退时从 `original/` 人工拷回。
 
-行为契约见 [图片格式转换规格](openspec/changes/add-image-format-conversion/specs/dataset-image-management/spec.md)。
+行为契约见 [图片格式转换规格](openspec/specs/dataset-image-management/spec.md)。
 
 ## 备份文件在哪
 
@@ -611,7 +642,7 @@ GET /caption-editor/api/history/overview?root=<dir>   body: {unsaved: ["001", ..
 python custom_nodes/ComfyUI-caption-dataset/tests/run_all.py --fast
 ```
 
-在 ComfyUI 根目录执行。测试清单不维护在这里——`tests/run_all.py` 自动发现；各套覆盖范围看各自文件头部的 docstring（`tests/test_*.py`、`tests/test_editor_frontend.js`）。前端脚本一律走 `tests/script_order.js` 声明的加载顺序，共享一个 `node:vm` 沙箱。详细约定见 [AGENTS.md](AGENTS.md) §4。
+在 ComfyUI 根目录执行。测试清单不维护在这里——`tests/run_all.py` 自动发现；各套覆盖范围看各自文件头部的 docstring（`tests/test_*.py`、`tests/test_editor_frontend.js`）。前端脚本一律走 `tests/script_order.js` 声明的加载顺序，共享一个 `node:vm` 沙箱。详细约定见 [AGENTS.md](AGENTS.md) 第 5 节。
 
 `editor/core.js`、`app-editor.js`、`app-env.js`、`drag-reorder.js`、`splitter.js` 由 `src/editor/` 下对应的 5 个 `.ts` 源文件经 TypeScript 编译生成（产物入库，运行时不依赖 Node/npm）。开发时改 `src/editor/*.ts`：在包根 `npm ci`（首次）→ `npm run build` → 跑测试；`tests/test_editor_ts.py` 负责 typecheck 与产物新鲜度校验（缺本地 TypeScript 会失败并提示 `npm ci`）。
 
@@ -653,6 +684,14 @@ ComfyUI-caption-dataset/
 
 ---
 
+## 开源许可与第三方来源
+
+- **本插件代码**：MIT License（见 [LICENSE](LICENSE)）。
+- **词库数据**：`data/danbooru.csv` 与 `data/Tags-zh-full-pack.csv` 整理自开源项目 [a1111-sd-webui-tagcomplete](https://github.com/DominikDoom/a1111-sd-webui-tagcomplete) 的 tags 数据，请一并遵守其上游许可与声明。
+- **前端库**：`editor/vendor/` 内置本地化 Bootstrap，遵循 MIT License（仅本地加载，不访问 CDN）。
+- **模型权重**：本仓库**不分发也不捆绑任何模型权重**。本地翻译 Hy-MT3 上游为 Apache-2.0；ToriiGate 上游模型为 MIT（本机使用的 GGUF 量化文件来自第三方量化仓库，其页面亦标注 MIT）；图像相似度模型 `WeMM-Embedding-Omni-0.9B` 为 Apache-2.0；Ollama 嵌入模型遵循各自模型卡许可。使用前请自行确认上游模型许可证是否满足你的用途。
+- **安全提醒**：`runtime/` 目录保存你的数据集路径、百度 APP ID/密钥、OpenAI API Key 等私密数据，已整体写入 `.gitignore`。如果你 fork 本仓库，切勿取消 `runtime/` 的忽略规则。
+
 ## 关于 AI 参与
 
 这个项目的代码和文档主要由 AI 编程助手生成，我负责提需求、审查、测试和
@@ -660,7 +699,7 @@ ComfyUI-caption-dataset/
 
 - **每一样都跑过测试。** 测试由 `tests/run_all.py` 统一发现，覆盖切句、分隔符保真、路径安全、
   版本历史、前端纯逻辑。`AGENTS.md` 记录了每个踩过的坑和为什么那样修。
-- **边界是写明的。** `AGENTS.md` 第 9 节列了所有还没做的事，没有假装做完了。
+- **边界是写明的。** 还没做的事统一列在 [TODO.md](TODO.md)，核心契约写在 `openspec/specs/` 与 `AGENTS.md`，没有假装做完了。
 - **有人回应。** 我不能保证一次写对，但能保证 issue 有人看。
 
 发现明显是 AI 幻觉产出的错误代码，欢迎直接指出——这是最有价值的 issue。

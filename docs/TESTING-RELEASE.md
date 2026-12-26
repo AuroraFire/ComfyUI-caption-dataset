@@ -19,7 +19,7 @@ python custom_nodes/ComfyUI-caption-dataset/tests/run_all.py --fast
   node custom_nodes/ComfyUI-caption-dataset/tests/test_editor_frontend.js
   ```
 - `tests/audit_captions.py` 没有断言、是诊断工具，`run_all.py` 不收它。
-- 已知环境细节：当前 `tests/run_all.py` 的 `COMFY_ROOT = dirname³(PKG)` 比实际内层 ComfyUI 根高一层，`.venv` 实际在包根上两级；`_python()` 找不到 `.venv` 时回退当前 `sys.executable`。所以用 `.venv` 的 Python 启动即可正常工作；若用系统 Python 跑 `--fast`，是否具备非 torch 依赖取决于环境。修复 `COMFY_ROOT` 已记入 [../TODO.md](../TODO.md)，本次文档重构未改源码。
+- `COMFY_ROOT` 由 `tests/run_all.py` 的 `_find_comfy_root()` 向上查找含 `custom_nodes` 的目录得出，兼容 ComfyUI Desktop 多层嵌套目录；找不到 `.venv` 时 `_python()` 回退当前 `sys.executable`。
 
 ## 2. 测试目录与职责
 

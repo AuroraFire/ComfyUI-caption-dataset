@@ -43,3 +43,7 @@ Thumbs.db
 # TypeScript 开发依赖（不提交；产物 editor/*.js 提交入库）
 node_modules/
 *.tsbuildinfo
+
+# 本机预览调试配置（含本机绝对路径）
+.claude/launch.json
+.claude/preview-proxy.py

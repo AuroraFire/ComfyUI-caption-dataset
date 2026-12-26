@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change add-drag-reorder. Update Purpose after archive.
+定义编辑器内拖拽重排的交互语义：句/段顺序调整与 Tag 模式 chip 拖拽如何重排文本，同时保持段落分隔符保真、可撤销且不破坏底层数据格式。
 
 ## Requirements
 

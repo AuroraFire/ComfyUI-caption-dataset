@@ -25,7 +25,22 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))       # tests/
 PKG = os.path.dirname(HERE)                              # 包根
-COMFY_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(PKG)))  # ComfyUI 根
+
+
+def _find_comfy_root(pkg: str) -> str:
+    """向上查找含 custom_nodes 的 ComfyUI 根目录（兼容 Desktop 多层嵌套目录）。"""
+    cur = pkg
+    for _ in range(8):
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+        if os.path.isdir(os.path.join(cur, "custom_nodes")):
+            return cur
+    return os.path.dirname(os.path.dirname(os.path.dirname(pkg)))
+
+
+COMFY_ROOT = _find_comfy_root(PKG)                       # ComfyUI 根
 
 
 def _python() -> str:
